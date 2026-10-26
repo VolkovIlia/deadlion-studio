@@ -56,9 +56,10 @@ Steps:
    ```
 4. `browser_evaluate` the APCA scan from
    `${CLAUDE_SKILL_DIR}/../ux-design/references/apca.md` at 375 and 1280; any `items` is a
-   failure. If the product has a dark scheme, run it again after
-   `browser_evaluate(() => document.documentElement.style.colorScheme = 'dark')` or after
-   switching the theme the way the product does.
+   failure. If the product has a dark scheme, run it again under `prefers-color-scheme: dark`
+   (`browser_run_code` with `async (page) => page.emulateMedia({ colorScheme: 'dark' })`, or
+   `browser.contextOptions.colorScheme: 'dark'` in the MCP config) or after switching the
+   theme the way the product does; setting `style.colorScheme` does not change the media query.
 5. `browser_evaluate` the touch-target check at 375 px:
    ```js
    () => [...document.querySelectorAll('button,a,input,select,textarea,[role=button]')]

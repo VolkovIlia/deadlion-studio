@@ -128,6 +128,7 @@ elements below their Bronze level, worst first.
     if (!bg || !fg) { skipped += 1; continue; }
     let alpha = fg.a;
     for (let e = el; e; e = e.parentElement) alpha *= parseFloat(getComputedStyle(e).opacity);
+    if (alpha < 0.05) continue;
     const sizePx = parseFloat(s.fontSize), weight = Number(s.fontWeight);
     const lines = new Set(rects.map((r) => Math.round(r.top))).size;
     const disabled = Boolean(el.closest(':disabled, [aria-disabled="true"]'));
