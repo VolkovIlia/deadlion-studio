@@ -8,13 +8,13 @@ directive line starts with MARK, after optional indentation and a comment
 leader (// /* <!-- # ; * % -), followed by the foreground and background
 token names and an optional minimum: a number is a WCAG 2 contrast ratio,
 `LcN` (e.g. Lc60) is a minimum APCA |Lc| (0.0.98G-4g, FG as text). MARK in
-the middle of a line, as
-in prose or messages, is ignored. Tokens are `NAME = "#rrggbb"`-style
-definitions in any language (Rust/C constants, CSS custom properties, sh
-variables, JSON keys); 3-digit hex is accepted and the last definition of a
-name wins. Prints `path:line: message` per violation on stdout. Exit 0
-clean, 1 violations, 2 usage or IO error. `--hook` reads Claude hook JSON on
-stdin, checks tool_input.file_path, prints violations on stderr, exits 2.
+the middle of a line, as in prose or messages, is ignored. Tokens are
+`NAME = "#rrggbb"`-style definitions in any language (Rust/C constants, CSS
+custom properties, sh variables, JSON keys); 3-digit hex is accepted and the
+last definition of a name wins. Prints `path:line: message` per violation on
+stdout. Exit 0 clean, 1 violations, 2 usage or IO error. `--hook` reads Claude
+hook JSON on stdin, checks tool_input.file_path, prints violations on stderr,
+exits 2.
 """
 
 import importlib.machinery
