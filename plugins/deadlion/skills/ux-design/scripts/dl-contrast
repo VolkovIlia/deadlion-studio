@@ -6,7 +6,9 @@ Usage: dl-contrast [--hook] [PATH...]
 Only files containing the directive marker (MARK below) are parsed. A
 directive line starts with MARK, after optional indentation and a comment
 leader (// /* <!-- # ; * % -), followed by the foreground and background
-token names and an optional minimum ratio; MARK in the middle of a line, as
+token names and an optional minimum: a number is a WCAG 2 contrast ratio,
+`LcN` (e.g. Lc60) is a minimum APCA |Lc| (0.0.98G-4g, FG as text). MARK in
+the middle of a line, as
 in prose or messages, is ignored. Tokens are `NAME = "#rrggbb"`-style
 definitions in any language (Rust/C constants, CSS custom properties, sh
 variables, JSON keys); 3-digit hex is accepted and the last definition of a
@@ -29,6 +31,15 @@ from pathlib import Path
 #   MAX_BYTES    1 MiB    larger files are skipped
 #   DL_HOOKS     1        env; 0 makes --hook exit 0 immediately
 DEFAULT_MIN = 4.5
+
+# APCA 0.0.98G-4g constants (sRGB coefficients, exponents, clamps, scale).
+APCA_RGB = (0.2126729, 0.7151522, 0.0721750)
+APCA_TRC = 2.4
+APCA_BLK_THRS, APCA_BLK_CLMP = 0.022, 1.414
+APCA_DELTA_Y_MIN = 0.0005
+APCA_NORM_BG, APCA_NORM_TXT = 0.56, 0.57
+APCA_REV_BG, APCA_REV_TXT = 0.65, 0.62
+APCA_SCALE, APCA_LO_CLIP, APCA_OFFSET = 1.14, 0.1, 0.027
 MAX_BYTES = 1 << 20
 
 MARK = "dl-contrast:"
@@ -39,7 +50,7 @@ TOKEN_RE = re.compile(
 # diagnostics that mention the tool are not taken for directives.
 DIRECTIVE_RE = re.compile(
     r"^\s*(?:(?://|/\*|<!--|[#;*%-]+)\s*)?" + re.escape(MARK)
-    + r"\s*(\S+)\s+(\S+)(?:\s+(\d+(?:\.\d+)?))?")
+    + r"\s*(\S+)\s+(\S+)(?:\s+(Lc\d+(?:\.\d+)?|\d+(?:\.\d+)?))?")
 
 
 def load_dl_size():
@@ -106,16 +117,40 @@ def ratio(fg, bg):
     return (hi + 0.05) / (lo + 0.05)
 
 
+def apca_y(rgb):
+    """APCA screen luminance of an (r, g, b) byte triple, black-clamped."""
+    y = sum(k * (c / 255) ** APCA_TRC for k, c in zip(APCA_RGB, rgb))
+    if y < APCA_BLK_THRS:
+        y += (APCA_BLK_THRS - y) ** APCA_BLK_CLMP
+    return y
+
+
+def apca_lc(text, bg):
+    """Signed APCA lightness contrast Lc of TEXT on BG (positive: dark text)."""
+    yt, yb = apca_y(text), apca_y(bg)
+    if abs(yb - yt) < APCA_DELTA_Y_MIN:
+        return 0.0
+    if yb > yt:
+        s = (yb ** APCA_NORM_BG - yt ** APCA_NORM_TXT) * APCA_SCALE
+        return 0.0 if s < APCA_LO_CLIP else (s - APCA_OFFSET) * 100
+    s = (yb ** APCA_REV_BG - yt ** APCA_REV_TXT) * APCA_SCALE
+    return 0.0 if s > -APCA_LO_CLIP else (s + APCA_OFFSET) * 100
+
+
 def parse(text):
-    """Return ({token: rgb}, [(line, fg, bg, min)]) for TEXT."""
+    """Return ({token: rgb}, [(line, fg, bg, kind, min)]) for TEXT."""
     tokens, directives = {}, []
     for n, line in enumerate(text.splitlines(), 1):
         for match in TOKEN_RE.finditer(line):
             tokens[match["name"]] = expand(match["hex"])
         found = DIRECTIVE_RE.search(line)
         if found:
-            minimum = float(found[3]) if found[3] else DEFAULT_MIN
-            directives.append((n, found[1], found[2], minimum))
+            arg = found[3]
+            if arg and arg.startswith("Lc"):
+                kind, minimum = "apca", float(arg[2:])
+            else:
+                kind, minimum = "wcag", float(arg) if arg else DEFAULT_MIN
+            directives.append((n, found[1], found[2], kind, minimum))
     return tokens, directives
 
 
@@ -126,10 +161,16 @@ def check_file(path):
         return []
     tokens, directives = parse(text)
     found = []
-    for n, fg, bg, minimum in directives:
+    for n, fg, bg, kind, minimum in directives:
         unknown = [name for name in (fg, bg) if name not in tokens]
         if unknown:
             found.append((path, n, f"{path}:{n}: unknown token {unknown[0]}"))
+            continue
+        if kind == "apca":
+            lc = abs(apca_lc(tokens[fg], tokens[bg]))
+            if lc < minimum:
+                found.append((path, n, f"{path}:{n}: APCA {fg}/{bg} is Lc "
+                              f"{lc:.1f} (min Lc {minimum:g})"))
             continue
         r = ratio(tokens[fg], tokens[bg])
         if r < minimum:
@@ -163,7 +204,8 @@ def hook():
 
 
 def usage():
-    print("dl-contrast: usage: dl-contrast [--hook] [PATH...]", file=sys.stderr)
+    print("dl-contrast: usage: dl-contrast [--hook] [PATH...]\n"
+          "  directive: dl-contrast: FG BG [MIN|LcN]", file=sys.stderr)
     return 2
 
 

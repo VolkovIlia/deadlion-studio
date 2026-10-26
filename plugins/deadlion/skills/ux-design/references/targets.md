@@ -28,7 +28,7 @@ headless (a CLI, library or back end with a contract).
 | Resize | redrawn within 100 ms |
 | Keys | every action by keyboard; filter: arrows + Ctrl-n/Ctrl-p, Enter, Esc/Ctrl-c; TUI: arrows + hjkl, Enter, q, `?` help |
 | Help | filter: key help always in the status line; TUI: on `?` |
-| Colour | every fg/bg token pair ≥4.5:1 (dl-contrast); state never shown by colour alone (marker, reverse video or text) |
+| Colour | every fg/bg token pair ≥4.5:1 (dl-contrast); state never shown by colour alone (marker, reverse video or text); text pairs also ≥ Lc 60 (dl-contrast LcN) |
 | NO_COLOR | non-empty NO_COLOR → no colour sequences, still fully usable |
 | Output | UI on /dev/tty; only the result on stdout; errors `NAME: cause` on stderr |
 | Restore | terminal mode and screen restored on every exit path |
@@ -39,7 +39,7 @@ headless (a CLI, library or back end with a contract).
 
 | Gate | Threshold |
 |---|---|
-| Contrast | text ≥4.5:1, UI boundaries ≥3:1 (dl-contrast) |
+| Contrast | text ≥4.5:1, UI boundaries ≥3:1 (dl-contrast); text pairs also ≥ Lc 60 (dl-contrast LcN) |
 | Keys | full keyboard operation, visible focus |
 | Sizes | correct at 1280×800, usable at 640×400, no clipping at 320×200 |
 | Scale | fonts and spacing from config tokens; honour `Xft.dpi` or the Wayland scale factor |
@@ -54,6 +54,7 @@ headless (a CLI, library or back end with a contract).
 | Items per group | 5–7, then chunk |
 | Touch targets | ≥44×44 px; ≥8 px between adjacent targets (WCAG 2.5.8 floor is 24×24) |
 | Text contrast | ≥4.5:1; large text (≥18px or 14px bold) and UI components/focus ring ≥3:1 |
+| APCA (Bronze) | text \|Lc\| ≥75 body (≥3 lines), ≥60 other text, ≥45 text >36 px, ≥30 disabled; every token pair (dl-contrast LcN) and every rendered text element (references/apca.md) |
 | Body text | ≥16 px, line height ≥1.5 |
 | Focus | visible, ≥2 px outline, never removed |
 | LCP / INP / CLS | <2.5 s / <200 ms / <0.1 |

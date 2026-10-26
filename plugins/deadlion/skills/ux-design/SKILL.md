@@ -30,7 +30,9 @@ into design.md `## Accessibility gates`. WCAG detail: `${CLAUDE_SKILL_DIR}/refer
      spacing scale on a 4 or 8 px grid, or the cell grid.
    - C/Rust programs keep tokens as constants in `config.def.h`/`config.def.rs` (dwm
      colour-scheme style); web keeps CSS custom properties in the master token file.
-   - Every fg/bg pair gets a `dl-contrast: FG BG [MIN]` comment line next to the tokens.
+   - Every text pair gets two comment lines next to the tokens: `dl-contrast: FG BG`
+     (WCAG) and `dl-contrast: FG BG Lc60` (APCA); body-text pairs get `Lc75`. Other
+     pairs get `dl-contrast: FG BG [MIN]`. Levels: `${CLAUDE_SKILL_DIR}/references/apca.md`.
    - Run `${CLAUDE_SKILL_DIR}/scripts/dl-contrast <file>` until it is silent.
 4. **ASCII wireframes** for each screen. Terminal: 80×24, then 40×12. GUI: 1280×800,
    then 640×400. Web: 375 first. Mark the primary action.
@@ -60,8 +62,9 @@ After implementation, run the `ui-verify` skill against the rung's gates.
 ${CLAUDE_SKILL_DIR}/scripts/dl-contrast [PATH...]   # default PATH is .
 ```
 - Directive: a line that starts, after an optional comment leader (`//`, `/*`, `<!--`,
-  `#`, `;`, `*`, `%`, `-`), with `dl-contrast:` then FG, BG and an optional MIN
-  (default 4.5). The marker mid-line (prose, messages) is ignored. Only files holding
+  `#`, `;`, `*`, `%`, `-`), with `dl-contrast:` then FG, BG and an optional MIN: a
+  number is a WCAG ratio (default 4.5), `LcN` a minimum APCA |Lc|. The marker mid-line
+  (prose, messages) is ignored. Only files holding
   the marker are parsed; the last definition of a token name wins.
 - Token forms: `pub const FG: &str = "#rrggbb";`, `static const char fg[] = "#rrggbb";`,
   `--fg: #rgb;` (several per line), `FG='#rrggbb'`, `"fg": "#rrggbb"`. In design.md
@@ -69,6 +72,7 @@ ${CLAUDE_SKILL_DIR}/scripts/dl-contrast [PATH...]   # default PATH is .
 - Output, one line per directive, silent when clean:
   ```
   path:LINE: contrast FG/BG is 4.48:1 (min 4.5)
+  path:LINE: APCA FG/BG is Lc 53.0 (min Lc 60)
   path:LINE: unknown token NAME
   ```
 - Exit: `0` clean, `1` violations, `2` usage/IO error (stderr, prefixed `dl-contrast:`).

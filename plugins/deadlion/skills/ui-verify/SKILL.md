@@ -1,6 +1,6 @@
 ---
 name: ui-verify
-description: Verifies a running UI against the gates in design.md — web pages in a real browser via the Playwright MCP (screenshots at 375/768/1280 px, console errors, axe scan, touch targets), terminal programs through dl-tui in a headless tmux (screens at 80×24, 40×12 and 20×5, NO_COLOR, key scripts per state, terminal restore, stdout purity), and token contrast with dl-contrast. Use after implementing or changing any UI, or when the user asks to check how a screen looks or works.
+description: Verifies a running UI against the gates in design.md — web pages in a real browser via the Playwright MCP (screenshots at 375/768/1280 px, console errors, axe scan, APCA text scan, touch targets), terminal programs through dl-tui in a headless tmux (screens at 80×24, 40×12 and 20×5, NO_COLOR, key scripts per state, terminal restore, stdout purity), and token contrast with dl-contrast. Use after implementing or changing any UI, or when the user asks to check how a screen looks or works.
 ---
 
 # UI verify
@@ -27,6 +27,8 @@ verification without a browser.
 Default gates:
 - 0 console errors.
 - 0 axe violations of impact `critical`, `serious` or `moderate`.
+- 0 text elements below their APCA Bronze level (scan in ../ux-design/references/apca.md),
+  in every colour scheme the product ships.
 - Every interactive element ≥44×44 px.
 - Every control has an accessible name and role (from `browser_snapshot`).
 - No horizontal scroll at 375 px; layout adapts at 768 and 1280.
@@ -52,18 +54,23 @@ Steps:
        nodes: v.nodes.map(n => n.target.join(' ')) }));
    }
    ```
-4. `browser_evaluate` the touch-target check at 375 px:
+4. `browser_evaluate` the APCA scan from
+   `${CLAUDE_SKILL_DIR}/../ux-design/references/apca.md` at 375 and 1280; any `items` is a
+   failure. If the product has a dark scheme, run it again after
+   `browser_evaluate(() => document.documentElement.style.colorScheme = 'dark')` or after
+   switching the theme the way the product does.
+5. `browser_evaluate` the touch-target check at 375 px:
    ```js
    () => [...document.querySelectorAll('button,a,input,select,textarea,[role=button]')]
      .map(e => [e, e.getBoundingClientRect()])
      .filter(([, r]) => r.width && (r.width < 44 || r.height < 44))
      .map(([e, r]) => `${e.tagName}${e.id ? '#' + e.id : ''} ${r.width}x${r.height}`)
    ```
-5. States: drive the UI (`browser_click`, `browser_type`, `browser_press_key` Tab/Enter)
+6. States: drive the UI (`browser_click`, `browser_type`, `browser_press_key` Tab/Enter)
    to reach each state; check keyboard focus order is logical and visible.
-6. All gates pass → report and stop. Otherwise fix the code, then repeat from step 1.
+7. All gates pass → report and stop. Otherwise fix the code, then repeat from step 1.
 
-Typical fixes: missing name → `aria-label` or `<label for>`; low contrast → change the
+Typical fixes: missing name → `aria-label` or `<label for>`; low contrast (WCAG or APCA) → change the
 token, not the one element; small target → `min-height/min-width: 44px` or padding;
 mobile overflow → find the fixed width, don't hide overflow; CLS → explicit image and
 container dimensions; missing focus → `:focus-visible` style.
@@ -113,7 +120,7 @@ Web:
 ```
 UI VERIFY: PASS|FAIL after N iteration(s) — <url>
 375: <ok | issues>   768: <…>   1280: <…>
-console errors: N   axe: N (critical a, serious b, moderate c)   small targets: N
+console errors: N   axe: N (critical a, serious b, moderate c)   apca: N   small targets: N
 states checked: empty, loading, error, success
 FIXED: <file:line — what>
 REMAINING: <gate — element — why not fixed>

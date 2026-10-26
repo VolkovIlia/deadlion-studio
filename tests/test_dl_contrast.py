@@ -107,3 +107,36 @@ def test_marker_mid_line_is_not_a_directive(tmp_path):
     result = run(["notes.md"], cwd=tmp_path)
     assert result.returncode == 1
     assert result.stdout == "notes.md:3: unknown token FG\n"
+
+
+MID = 'pub const FG: &str = "#888888";\npub const BG: &str = "#ffffff";\n'
+
+
+def test_apca_pair_meets_lc(tmp_path):
+    (tmp_path / "cfg.rs").write_text(MID + "// dl-contrast: FG BG Lc60\n")
+    result = run(["cfg.rs"], cwd=tmp_path)
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_apca_pair_below_lc(tmp_path):
+    (tmp_path / "cfg.rs").write_text(MID + "// dl-contrast: FG BG Lc75\n")
+    result = run(["cfg.rs"], cwd=tmp_path)
+    assert result.returncode == 1
+    assert result.stdout == "cfg.rs:3: APCA FG/BG is Lc 63.1 (min Lc 75)\n"
+
+
+def test_apca_reverse_polarity(tmp_path):
+    light = 'pub const FG: &str = "#ffffff";\npub const BG: &str = "#888888";\n'
+    (tmp_path / "cfg.rs").write_text(light + "// dl-contrast: FG BG Lc68\n")
+    assert run(["cfg.rs"], cwd=tmp_path).returncode == 0
+    (tmp_path / "cfg.rs").write_text(light + "// dl-contrast: FG BG Lc69\n")
+    result = run(["cfg.rs"], cwd=tmp_path)
+    assert result.returncode == 1
+    assert result.stdout == "cfg.rs:3: APCA FG/BG is Lc 68.5 (min Lc 69)\n"
+
+
+def test_apca_black_on_white(tmp_path):
+    black = 'pub const FG: &str = "#000000";\npub const BG: &str = "#ffffff";\n'
+    (tmp_path / "cfg.rs").write_text(black + "// dl-contrast: FG BG Lc107\n")
+    assert run(["cfg.rs"], cwd=tmp_path).stdout == "cfg.rs:3: APCA FG/BG is Lc 106.0 (min Lc 107)\n"
