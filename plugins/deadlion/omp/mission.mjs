@@ -22,7 +22,8 @@ export async function advanceMission(controller, task, ctx, reason, signal) {
 }
 
 export async function startMission(controller, task, ctx, plan, signal) {
-  if (!plan || task.refactor || task.refactorFinal) throw new Error("Provide the project-relative Markdown plan before implementation.");
+  if (!plan || task.refactor || task.refactorFinal)
+    throw new Error("Provide a project-relative Markdown plan path with path (or plan) before implementation.");
   task.baselineCapture = true;
   const report = await controller.fullCheck(task, signal, ctx);
   const message = await startRefactor(ctx, plan, task, report.receipt, true, signal);

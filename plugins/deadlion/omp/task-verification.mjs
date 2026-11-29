@@ -61,7 +61,7 @@ export function registerVerifier(pi, controller) {
   const running = new WeakSet();
   pi.registerTool({
     name: "deadlion_verify", label: "Deadlion verification",
-    description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a Markdown plan path. verify advances a passing milestone, defer selects independent work, replan adds prerequisites, and characterize_imports prepares a native import test check.",
+    description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a project-relative Markdown plan path (path, or plan as an alias). verify advances a passing milestone, defer selects independent work, replan adds prerequisites, and characterize_imports prepares a native import test check.",
     parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports"]).optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
@@ -80,7 +80,7 @@ export function registerVerifier(pi, controller) {
 async function runVerifier(controller, task, ctx, args, signal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
-    case "campaign": return result({ next: await startMission(controller, task, ctx, args.path, signal) });
+    case "campaign": return result({ next: await startMission(controller, task, ctx, campaignPlanPath(args), signal) });
     case "replan": return replan(controller, task, ctx, args, signal);
     case "defer": return defer(controller, task, ctx, signal);
     case "characterize_imports": {
@@ -101,6 +101,10 @@ async function runVerifier(controller, task, ctx, args, signal) {
       return result({ status, receipt, scaling, guidance, failures: failures?.slice(0, 5), receiptNotes, next });
     }
   }
+}
+
+export function campaignPlanPath(args) {
+  return args.path ?? args.plan;
 }
 
 async function replan(controller, task, ctx, args, signal) {

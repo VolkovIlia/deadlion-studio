@@ -118,7 +118,7 @@ function currentStatus(task) {
 async function doctor(cwd, available, task) {
   const info = await inventory(cwd);
   const checks = task?.last?.receipt ? (await read(task.last.receipt)).checks : [];
-  return { integration: "ACTIVE", omp: info.omp, capabilities: compatibility(info.omp), core: info.core, tools: info.tools,
+  return { integration: "ACTIVE", omp: info.omp, capabilities: compatibility(info.omp, task?.enforcement), core: info.core, tools: info.tools,
     lsp: available ? await servers(cwd).catch(() => "NOT VERIFIED") : "inactive",
     gate: task?.last?.status ?? "NOT VERIFIED", receipt: task?.last?.receipt,
     checked: checks.map(check => ({ name: check.name, status: check.status })) };

@@ -375,8 +375,11 @@ export async function verifyToolInputs(task, options) {
 }
 
 async function verifiedInputs(task, options) {
-  if (task.enforcement === false || compatibility(task.tools.omp).lifecycle !== "VERIFIED")
-    throw new Error("Mandatory OMP lifecycle enforcement is NOT VERIFIED for " + task.tools.omp);
+  if (compatibility(task.tools.omp, task.enforcement).lifecycle !== "VERIFIED") {
+    const reason = task.enforcement === false ? "required lifecycle APIs are unavailable in the active runtime" :
+      "the version is outside the compatibility matrix and active lifecycle APIs were not detected";
+    throw new Error(`OMP lifecycle enforcement is unavailable: ${reason} (${task.tools.omp}); use a runtime with the required lifecycle hooks`);
+  }
   const tools = await verifyToolInputs(task, options);
   const baseline = await read(join(task.directory, "baseline.json"));
   if (task.baselineHash !== digest(JSON.stringify(baseline))) throw new Error("baseline receipt changed");

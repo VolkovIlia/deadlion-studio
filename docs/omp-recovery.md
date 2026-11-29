@@ -51,7 +51,7 @@ Recovery tells the agent which file needs native `lsp` diagnostics and directs i
 
 ## Campaigns, independent work and replanning
 
-The agent writes a Markdown DAG with `Status: active` and passes its project-relative `path` to `deadlion_verify` with `action: "campaign"` before implementation. The user's original goal and baseline are retained. The agent verifies each milestone with the same tool and receives the next ready stage. A campaign reaches `VERIFIED` when every required milestone and the final cumulative gate pass.
+The agent writes a Markdown DAG with `Status: active` and passes its project-relative `path` (or the documented `plan` alias) to `deadlion_verify` with `action: "campaign"` before implementation. Milestone validation identifies missing required fields by name. The user's original goal and baseline are retained. The agent verifies each milestone with the same tool and receives the next ready stage. A campaign reaches `VERIFIED` when every required milestone and the final cumulative gate pass.
 
 Campaign state carries the original goal, base snapshot, policy, content-hashed stage receipts, checkpoints, current plan and budget. Each stage has its own task ID and the same campaign ID. Per-stage checks run when they cover the stage or an affected interface. Named required checks still run. Unscoped checks and final cumulative checks remain applicable. Verified stages are immutable. The original overall baseline is preserved even when a new plan checkpoint is recorded.
 

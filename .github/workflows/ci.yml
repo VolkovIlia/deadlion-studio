@@ -64,11 +64,13 @@ jobs:
       matrix:
         scenario: [engineering_smoke, engineering_evolution, autoresearch_smoke, refactoring_smoke, stability_smoke, recovery_smoke, lsp_matrix]
         include:
+          - version: 19.3.0
+            sha256: 426c08121237d300912ae86359bc3d5c56feb52e0b8b2159d7ec782468faed96
           - version: 19.2.1
             sha256: e8b937f9bf023baa147bdd300ad5421af0a6ef8b1f350c47a9a93d5fca94feca
           - version: 19.2.0
             sha256: 74cb641d3fcdc22fa3f2141dafa4e66c9fc581d7d2d71753e690160980472c31
-        version: [19.2.1, 19.2.0]
+        version: [19.3.0, 19.2.1, 19.2.0]
     steps:
       - uses: actions/checkout@v7
         with:

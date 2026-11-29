@@ -5,9 +5,13 @@ const verified = new Map([
     lsp: "PARTIALLY VERIFIED", subagents: "VERIFIED", evolution: "VERIFIED" }],
 ]);
 
-export function compatibility(version) {
-  return verified.get(version) ?? { core: "NOT VERIFIED", lifecycle: "NOT VERIFIED", rpc: "NOT VERIFIED",
-    lsp: "NOT VERIFIED", subagents: "NOT VERIFIED", evolution: "NOT VERIFIED" };
+const unknown = { core: "NOT VERIFIED", lifecycle: "NOT VERIFIED", rpc: "NOT VERIFIED",
+  lsp: "NOT VERIFIED", subagents: "NOT VERIFIED", evolution: "NOT VERIFIED" };
+
+export function compatibility(version, lifecycleEnforced) {
+  const capabilities = verified.get(version) ?? unknown;
+  return lifecycleEnforced === undefined ? { ...capabilities } :
+    { ...capabilities, lifecycle: lifecycleEnforced ? "VERIFIED" : "NOT VERIFIED" };
 }
 
 export function lifecycleContext(pi, ctx) {

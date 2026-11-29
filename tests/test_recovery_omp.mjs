@@ -11,6 +11,8 @@ import { mergeDiagnostic, observedDiagnostic } from "../plugins/deadlion/omp/lsp
 import { activeRefactor, bindMilestone, refactorStatus, startRefactor } from "../plugins/deadlion/omp/refactor.mjs";
 import { reservation, state } from "../plugins/deadlion/omp/refactor-state.mjs";
 import { parsePlan, validateTechnicalRevision } from "../plugins/deadlion/omp/refactor-plan.mjs";
+import { compatibility } from "../plugins/deadlion/omp/omp-compat.mjs";
+import { campaignPlanPath } from "../plugins/deadlion/omp/task-verification.mjs";
 
 async function structuralFixture(t) {
   const fixture = await mkdtemp(join(tmpdir(), "deadlion-structural-"));
@@ -33,6 +35,22 @@ async function structuralFixture(t) {
   git("-c", "user.name=Smoke", "-c", "user.email=smoke@fixture", "commit", "-qm", "fixture");
   return ctx;
 }
+
+test("unknown OMP versions use active lifecycle evidence without inheriting untested capabilities", () => {
+  const unknownVersion = compatibility("omp/19.3.0");
+  assert.equal(unknownVersion.lifecycle, "NOT VERIFIED");
+  assert.equal(compatibility("omp/19.3.0", true).lifecycle, "VERIFIED");
+  assert.equal(compatibility("omp/19.3.0", true).core, "NOT VERIFIED");
+  assert.equal(compatibility("omp/19.3.0", true).rpc, "NOT VERIFIED");
+  assert.equal(compatibility("omp/19.2.1", false).lifecycle, "NOT VERIFIED");
+});
+
+test("campaign accepts the documented plan alias and reports the missing milestone field", () => {
+  assert.equal(campaignPlanPath({ action: "campaign", plan: "reports/campaign.md" }), "reports/campaign.md");
+  assert.equal(campaignPlanPath({ action: "campaign", path: "reports/path.md", plan: "reports/plan.md" }), "reports/path.md");
+  assert.throws(() => parsePlan("Status: active\n\n### T1: Change\nFiles: module.py\nChange: Refactor\nTest: Preserve behavior\nDepends: —\n"),
+    /Milestone T1: missing required field: Verify/);
+});
 
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
   const ctx = await structuralFixture(t);

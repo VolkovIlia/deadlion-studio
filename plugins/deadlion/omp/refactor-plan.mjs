@@ -18,9 +18,12 @@ export function parsePlan(text) {
     const [, id, title] = match;
     const fields = Object.fromEntries(lines.map(line => /^([A-Za-z]+):\s*(.+)$/.exec(line))
       .filter(Boolean).map(([, key, value]) => [key, value]));
+    const missing = ["Files", "Change", "Test", "Verify", "Depends"].filter(name => !fields[name]);
+    if (missing.length)
+      throw new Error(`Milestone ${id}: missing required field${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
+    if (steps[id]) throw new Error("Duplicate milestone " + id);
     const scope = entries(fields.Files ?? "");
-    if (!scopeList(scope) || ["Verify", "Change", "Test", "Depends"].some(name => !fields[name]) || steps[id])
-      throw new Error("Invalid or incomplete milestone " + id);
+    if (!scopeList(scope)) throw new Error(`Milestone ${id}: invalid Files scope`);
     const owners = assignOwners(fields.Owners ?? "", scope, id);
     steps[id] = { id, title, scope, owners, depends: entries(fields.Depends), verify: fields.Verify, change: fields.Change,
       test: fields.Test, ...planRequirements(fields) };

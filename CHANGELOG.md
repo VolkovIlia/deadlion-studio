@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+[4.6.9] - 2026-11-29
+
+- Accept lifecycle capability evidence from the active OMP runtime instead of blocking unknown OMP versions on a static version allowlist. Other compatibility capabilities remain unverified unless independently tested. [Issue #5](https://github.com/VolkovIlia/deadlion-studio/issues/5)
+- Accept `plan` as a campaign plan path alias, retain `path`, and report missing milestone fields by name. [Issue #6](https://github.com/VolkovIlia/deadlion-studio/issues/6)
+
 ## [4.6.8] - 2026-11-28
 
 - Use `operationSeconds` and the remaining campaign budget for structural baseline and comparison scans. Pass OMP cancellation into campaign setup and milestone transitions, and reuse matching final structure measurements in the comparison report. [Issue #4](https://github.com/VolkovIlia/deadlion-studio/issues/4)
@@ -104,7 +109,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.8...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.9...HEAD
+[4.6.9]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.9
 [4.6.8]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.8
 [4.6.7]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.7
 [4.6.6]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.6
