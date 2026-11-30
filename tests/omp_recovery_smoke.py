@@ -1,6 +1,7 @@
 """Exercise engineering recovery through real OMP and a loopback scripted provider."""
 from http.server import HTTPServer
 import json
+import os
 import queue
 import shutil
 import time
@@ -113,12 +114,13 @@ def campaign(root, server, replan=False, dirty=False):
 
     head = "# Recovery\nGoal: Preserve the answer across independent changes\nStatus: approved\n\n"
     unavailable = {"name": "external suite", "type": "functional", "scope": ["broken.txt"],
-                   "argv": ["missing-slopzero-fixture"]}
+                   "argv": ["deadlion-recovered-fixture-tool"]}
     good = checks_for("good.txt", 1)
-    configuration = {"checks": [unavailable, good], "protectedPaths": ["storage-contract.json"]}
+    later = checks_for("later.txt", 1)
+    configuration = {"checks": [unavailable, good, later], "protectedPaths": ["storage-contract.json"]}
     first = stage("T1", "broken.txt", "Verify the blocked component", "—", unavailable["name"])
     second = stage("T2", "good.txt", "Improve the independent component", "—", good["name"])
-    waiting = stage("T3", "later.txt", "Integrate dependencies", "T1, T2", good["name"])
+    waiting = stage("T3", "later.txt", "Integrate dependencies", "T1, T2", later["name"])
     text = head + first + "\n" + second + "\n" + waiting
     if replan:
         first = stage("T1", "parts", "Integrate scalable computation", "—", "parts")
@@ -153,19 +155,29 @@ def campaign(root, server, replan=False, dirty=False):
         assert "Unverified milestone edits remain" in verdict["reason"]
         assert (source / "broken.txt").read_text() == "unverified candidate\n"
     else:
-        sent = False
+        bin = root / "recovered-bin"
+        bin.mkdir()
+        env["PATH"] = str(bin) + os.pathsep + env["PATH"]
+        sent = {"T2": False, "T3": False}
 
         def steps(_step, request):
-            nonlocal sent
-            if not sent and "Same mission" in json.dumps(request["messages"]):
-                sent = True
-                return write("good.txt", "good independent result\n")
+            messages = json.dumps(request["messages"])
+            if not sent["T2"] and "Improve the independent component" in messages:
+                sent["T2"] = True
+                tool = bin / "deadlion-recovered-fixture-tool"
+                command = f"printf '#!/bin/sh\\nexit 0\\n' > {tool}; chmod +x {tool}; printf 'good independent result\\n' > good.txt"
+                return "bash", {"command": command}
+            if not sent["T3"] and "Integrate dependencies" in messages:
+                sent["T3"] = True
+                return write("later.txt", "integrated result\n")
 
-        run(steps, "INCOMPLETE")
+        run(steps, "VERIFIED")
         current = json.loads((directory / "plan-state.json").read_bytes())
-        assert current["status"] == "ACTIVE" and set(current["results"]) == {"T2"}, current
-        assert current["milestones"]["T1"] == "DEFERRED" and "T3" not in current["results"]
-        assert not (directory / "final-receipt.json").exists()
+        assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3"}, current
+        assert all(current["milestones"][stage] == "VERIFIED" for stage in ("T1", "T2", "T3"))
+        assert sent == {"T2": True, "T3": True}
+        assert list((directory / "reactivations").glob("*.json"))
+        assert (directory / "final-receipt.json").is_file()
     assert initial["id"] == current["id"] and initial["baseline"] == current["baseline"]
     assert (directory / "global.json").read_bytes() == baseline
     assert (source / "operator-notes.txt").read_text() == "uncommitted user changes\n"

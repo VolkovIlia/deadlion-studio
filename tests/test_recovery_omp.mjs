@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import { digest, openTask, read, save, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
 import { exhausted, executionLimits, migrateExecution, updateBudget } from "../plugins/deadlion/omp/execution.mjs";
@@ -173,9 +173,9 @@ test("only a changed recorded blocker reactivates an eligible deferred milestone
     last: { failures: [{ name: "plan: suite", reason: "No such file: settings.txt" }] } };
   let tree = await snapshot(ctx.cwd);
   const inputs = blockerInputs(task, tree);
-  assert.deepEqual(inputs, { "settings.txt": null });
-  const blocker = { record: "deferrals/original.json", inputs };
-  const current = { id: "campaign", root: ctx.cwd, status: "ACTIVE", checkpoint: digest(JSON.stringify(tree)), results: {},
+  assert.deepEqual(inputs, { paths: { "settings.txt": null }, commands: [] });
+  const blocker = { record: "deferrals/original.json", inputs: { "settings.txt": null } };
+  const current = { id: "campaign", root: ctx.cwd, status: "ACTIVE", checkpoint: digest(JSON.stringify(tree)),
     steps: { T1: { id: "T1", depends: [] }, T2: { id: "T2", depends: [] },
       T3: { id: "T3", depends: ["T1"] } },
     milestones: { T1: "DEFERRED", T2: "CANCELLED", T3: "DEFERRED" }, blockers: { T1: blocker, T2: blocker, T3: blocker } };
@@ -202,10 +202,47 @@ test("missing check inputs are recorded relative to the check working directory"
   const task = { policy: { checks: [
     { name: "suite", cwd: "worker", argv: ["python3", "-c", "read()", "settings.txt"] },
   ] }, last: { failures: [{ name: "plan: suite", reason: "No such file: settings.txt" }] } };
-  assert.deepEqual(blockerInputs(task, { files: {} }), { "worker/settings.txt": null });
+  assert.deepEqual(blockerInputs(task, { root: "/project", files: {} }),
+    { paths: { "worker/settings.txt": null }, commands: [] });
   task.policy.checks[0].argv[3] = "../other.txt";
   task.last.failures[0].reason = "No such file: ../other.txt";
-  assert.deepEqual(blockerInputs(task, { files: {} }), {});
+  assert.deepEqual(blockerInputs(task, { root: "/project", files: {} }), { paths: {}, commands: [] });
+});
+
+test("a missing executable reactivates only after it becomes available", async t => {
+  const ctx = await structuralFixture(t);
+  const directory = join(ctx.cwd, "..", "campaign-tool");
+  const bin = join(ctx.cwd, "..", "external-bin");
+  const command = "deadlion-missing-fixture-tool";
+  const previousPath = process.env.PATH;
+  await mkdir(bin);
+  t.after(async () => {
+    process.env.PATH = previousPath;
+    await rm(bin, { recursive: true, force: true });
+  });
+  const task = { root: ctx.cwd, policy: { checks: [{
+    name: "suite", argv: [command],
+  }] }, last: { failures: [{ name: "plan: suite", reason: `${command}: command not found` }] } };
+  const tree = await snapshot(ctx.cwd);
+  const inputs = blockerInputs(task, tree);
+  assert.deepEqual(inputs, { paths: {}, commands: [{ command, cwd: ctx.cwd }] });
+  const blocker = { record: "deferrals/original.json", inputs };
+  const current = { id: "campaign", root: ctx.cwd, status: "ACTIVE", checkpoint: digest(JSON.stringify(tree)),
+    steps: { T1: { id: "T1", depends: [] }, T2: { id: "T2", depends: [] },
+      T3: { id: "T3", depends: ["T1"] } },
+    milestones: { T1: "DEFERRED", T2: "VERIFIED", T3: "WAITING" },
+    results: { T2: { status: "VERIFIED" } }, blockers: { T1: blocker } };
+  await save(state(directory), current);
+  await reconsiderDeferred(directory, ctx.cwd);
+  assert.equal((await read(state(directory))).milestones.T1, "DEFERRED");
+  await writeFile(join(bin, command), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  process.env.PATH = bin + delimiter + previousPath;
+  await reconsiderDeferred(directory, ctx.cwd);
+  const next = await read(state(directory));
+  assert.equal(next.milestones.T1, "READY");
+  assert.equal(next.milestones.T3, "WAITING");
+  assert.deepEqual(next.blockers.T1, blocker);
+  assert.equal((await readdir(join(directory, "reactivations"))).length, 1);
 });
 
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
