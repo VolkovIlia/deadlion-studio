@@ -42,7 +42,7 @@ async function checkSemantics(task, files, source, checks, options, probe) {
 async function probeSemantic(task, { file, p, item, source, probe, timeout, signal }) {
   try {
     const budget = AbortSignal.timeout(Math.max(1, Math.min(5000, timeout)));
-    const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget);
+    const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget, task.tools?.omp);
     if (!report) return item;
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
     if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;

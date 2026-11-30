@@ -96,25 +96,29 @@ export async function feedback(task, event, ctx, seen, lookup, signal) {
   if (summary.new) return { content: [...event.content, { type: "text", text: JSON.stringify({ ...summary, report: path }) }] };
 }
 
-export function lspObservation(event) {
+export function lspObservation(event, runtime) {
   if (event.toolName !== "lsp" || event.input?.action !== "diagnostics" || !event.input.file) return;
   const output = event.content.filter(c => c.type === "text").map(c => c.text).join("\n");
   const server = event.details?.serverName;
   const status = server && event.details?.success ?
-    semanticVerdict(server, event.input.file, output, event.details) : "INCONCLUSIVE";
+    semanticVerdict(server, event.input.file, output, event.details, runtime) : "INCONCLUSIVE";
   return { source: "omp:lsp", file: event.input.file, server, output,
     status, reason: status === "INCONCLUSIVE" ? "Complete fresh diagnostics are unconfirmed" : undefined };
 }
 
-function semanticVerdict(server, file, output, details = {}) {
+// A clean Rust result is accepted only for the host contract validated end to end.
+// Client readiness or caller-supplied flags are not proof that diagnostics completed.
+export function cleanRustReport(file, output, details, runtime) {
+  return runtime === "omp/19.3.0" && file.endsWith(".rs") &&
+    details?.serverName === "rust-analyzer" && details.success === true &&
+    output.trim() === "OK";
+}
+
+function semanticVerdict(server, file, output, details = {}, runtime) {
   const summary = output.split("\n", 1)[0];
   if (/\b[1-9]\d* errors?\b/.test(summary)) return "FAIL";
-  if (file.endsWith(".rs") && /\brust-analyzer\b/.test(server)) {
-    if (output.trim() === "OK" &&
-        (details.ready === true || details.complete === true || details.diagnosticsComplete === true))
-      return "PASS";
-    return "INCONCLUSIVE";
-  }
+  if (file.endsWith(".rs") && /\brust-analyzer\b/.test(server))
+    return cleanRustReport(file, output, details, runtime) ? "PASS" : "INCONCLUSIVE";
   if (output.trim() === "OK") return "PASS";
   if (/\d+ (warnings?|info|hints?)\b/.test(summary) &&
       !/unreported|still pending|some servers failed|no (?:fresh|diagnostics) report/i.test(output)) return "WARNING";

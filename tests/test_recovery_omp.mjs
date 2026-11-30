@@ -258,15 +258,17 @@ test("campaign scans use the configured operation deadline and the remaining sha
   assert.deepEqual(timeouts, []);
 });
 
-test("rust-analyzer accepts only complete fresh clean diagnostics", () => {
-  const report = (text, details = {}) => lspObservation({
+test("rust-analyzer accepts only validated complete clean diagnostics", () => {
+  const report = (text, details = {}, runtime = "omp/19.3.0") => lspObservation({
     toolName: "lsp", input: { action: "diagnostics", file: "src/lib.rs" },
     content: [{ type: "text", text }], details: { serverName: "rust-analyzer", success: true, ...details },
-  });
-  assert.equal(report("OK").status, "INCONCLUSIVE");
-  assert.equal(report("OK", { ready: true }).status, "PASS");
+  }, runtime);
+  assert.equal(report("OK").status, "PASS");
+  assert.equal(report("OK", { ready: false }).status, "PASS");
   assert.equal(report("1 error\nsrc/lib.rs:1:1 mismatched types").status, "FAIL");
-  assert.equal(report("OK", { ready: false }).status, "INCONCLUSIVE");
+  assert.equal(report("OK", {}, null).status, "INCONCLUSIVE");
+  assert.equal(report("OK", {}, "omp/19.2.1").status, "INCONCLUSIVE");
+  assert.equal(report("OK\nunreported diagnostics still pending").status, "INCONCLUSIVE");
 });
 
 test("clearing a semantic failure requires a complete observation from the required server on one snapshot", async () => {
