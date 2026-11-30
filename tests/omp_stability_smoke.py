@@ -131,11 +131,21 @@ def cargo_library_scope(source, env, server):
     assert rust["coverage"]["scopeBasis"] == "operator-attested"
     artifact = next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")
     assert artifact["status"] == "NOT VERIFIED" and "does not demonstrate" in artifact["reason"]
-    config["checks"] = [{"name": "package", "type": "functional", "argv": ["sh", "scripts/package.sh"],
+    checker = ("import subprocess, tarfile; "
+               "subprocess.run(['sh', 'scripts/package.sh'], check=True); "
+               "archive = tarfile.open('target/package.tar'); "
+               "assert archive.getnames() == ['artifact']; "
+               "assert archive.extractfile('artifact').read() == b'payload\\n'")
+    config["checks"] = [{"name": "package", "type": "functional", "argv": ["python3", "-c", checker],
                          "scope": ["scripts/package.sh"]}]
     policy.write_text(json.dumps(config))
     report = trial(source, run_env, server, {}, "INCOMPLETE", None)
     assert next(c for c in report["checks"] if c["name"] == "plan: package")["status"] == "FAIL"
+    script = "#!/bin/sh\nset -eu\nmkdir -p target\nprintf 'payload\\n' > target/artifact\ntar -cf target/package.tar -C target artifact\n"
+    report = trial(source, run_env, server, {0: write("scripts/package.sh", script)}, "VERIFIED", None)
+    check = next(c for c in report["checks"] if c["name"] == "plan: package")
+    assert check["status"] == "PASS" and check["coverage"]["argv"] == ["python3", "-c", checker]
+    assert next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")["status"] == "VERIFIED"
 
 
 if __name__ == "__main__":
