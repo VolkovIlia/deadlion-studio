@@ -1,8 +1,10 @@
 import { read, persist } from "./evidence.mjs";
 import { activeRefactor, finalRefactorTask, milestonePrompt, saveCampaignFinal, startRefactor } from "./refactor.mjs";
 import { activateMilestone, deferMilestone, readyMilestones, reservation, state, withCampaignLock, optional } from "./refactor-state.mjs";
+import { reconsiderDeferred } from "./deferred-inputs.mjs";
 
 export async function advanceMission(controller, task, ctx, reason, signal) {
+  await reconsiderDeferred(task.refactor.directory, task.root, signal);
   const current = await read(state(task.refactor.directory));
   const [next] = readyMilestones(current);
   if (next) {

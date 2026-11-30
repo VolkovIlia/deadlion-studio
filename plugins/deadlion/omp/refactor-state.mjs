@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { changes, digest, read, save, snapshot } from "./evidence.mjs";
 import { executionSnapshot, migrateExecution } from "./execution.mjs";
+import { blockerInputs } from "./blocker-inputs.mjs";
 
 export const state = directory => join(directory, "plan-state.json");
 export const reservation = directory => join(directory, "active.json");
@@ -204,8 +205,16 @@ export async function deferMilestone(task, reason, ctx) {
     current.milestones ??= {};
     current.milestones[id] = "DEFERRED";
     current.execution = executionSnapshot(task);
-    await save(join(directory, "milestone-" + id + "-deferred.json"), {
-      task: task.id, reason, receipt: task.last?.receipt, checkpoint: current.checkpoint,
+    const record = join("deferrals", randomUUID() + ".json");
+    const evidence = task.last?.receipt && await read(task.last.receipt);
+    if (evidence && (digest(JSON.stringify(evidence)) !== task.last.receiptHash ||
+        evidence.task !== task.id || evidence.source !== task.last.source))
+      throw new Error("Deferred milestone receipt changed");
+    const inputs = blockerInputs(task, tree, evidence);
+    current.blockers ??= {};
+    current.blockers[id] = { record, inputs };
+    await save(join(directory, record), {
+      milestone: id, task: task.id, reason, receipt: task.last?.receipt, checkpoint: current.checkpoint, inputs,
     });
     await save(state(directory), current);
     await unlink(reservation(directory));
