@@ -95,3 +95,10 @@ export function recoveryMessage(task, record) {
 export function advisory(message) {
   return { continue: true, additionalContext: message };
 }
+
+export function recoveryContinuation(message, key, continuations) {
+  const count = continuations.get(key) ?? 0;
+  if (count >= 8) return advisory(message);
+  continuations.set(key, count + 1);
+  return { decision: "block", reason: message };
+}

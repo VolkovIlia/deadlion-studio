@@ -60,6 +60,13 @@ def productive(root, server):
     assert task["corrections"] == 3 and sum(r["progress"] for r in task["recovery"]["recent"]) == 2
     assert (source / "candidate").read_text() == "abc\n"
 
+    policy.write_text(json.dumps({"checks": [checks_for("candidate", 4)]}))
+    report = trial(source, options, server, {0: write("candidate", "bad"), 3: write("candidate", "good")},
+                   "VERIFIED", 5)
+    task = json.loads((root / "state/deadlion" / report["task"] / "task.json").read_bytes())
+    assert [item["strategy"] for item in task["recovery"]["recent"]] == ["INVESTIGATE", "REPLACE"]
+    assert "REPLACE" in server.context[3]
+
     policy.write_text(json.dumps({"checks": [checks_for("candidate", 10)]}))
     report = trial(source, options, server, {0: write("candidate", "a"), 2: write("candidate", "b"),
                                             4: write("candidate", "a")}, "INCOMPLETE", None)

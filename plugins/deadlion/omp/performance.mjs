@@ -12,7 +12,7 @@ import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePromp
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
 import { interrupted, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
-import { advisory, recoveryDecision, recoveryMessage } from "./recovery.mjs";
+import { advisory, recoveryContinuation, recoveryDecision, recoveryMessage } from "./recovery.mjs";
 import { advanceMission, commitMission, continueAfterFailure } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
@@ -26,10 +26,8 @@ function locateParent(ctx) {
 
 const entry = "deadlion.engineering.task", transitionEntry = "deadlion.engineering.transition";
 const terminal = new Set(["VERIFIED", "BLOCKED", "AWAITING_APPROVAL", "AWAITING_RESTART", "CANCELLED", "INCOMPLETE"]);
-class EngineeringSession {
-  constructor(pi) {
-    this.pi = pi;
-  }
+export class EngineeringSession {
+  constructor(pi) { this.pi = pi; }
 
   tasks = new Map();
   unavailable = new Set();
@@ -41,6 +39,7 @@ class EngineeringSession {
   active = new Map();
   selections = new Map();
   nativeGoals = new Map();
+  blockingContinuations = new Map();
   session(ctx) { return ctx.sessionManager?.getSessionId() ?? ctx.cwd; }
 
   async taskFor(ctx, prompt = "", newRequest = false, existingOnly = false) {
@@ -201,6 +200,7 @@ class EngineeringSession {
   async before_agent_start(event, ctx) {
     if (ctx.agent?.kind === "sub") return;
     const key = this.session(ctx);
+    this.blockingContinuations.set(key, 0);
     this.unavailable.delete(key);
     showTaskStatus(ctx, "Deadlion: preparing request…");
     let task;
@@ -370,6 +370,7 @@ class EngineeringSession {
     this.unavailable.delete(key);
     this.selections.delete(key);
     this.nativeGoals.delete(key);
+    this.blockingContinuations.delete(key);
     await parkMilestone(task);
     if (task && !terminal.has(task.state)) await persist(task);
   }
@@ -468,9 +469,8 @@ class EngineeringSession {
       return outcome(task, ctx);
     }
     const recovery = recoveryDecision(task, task.last);
-    const semantic = task.last.failures?.some(check => check.name.startsWith("lsp "));
     if (!canContinue || task.corrections >= limit(task.maxCorrections) ||
-        (recovery.repeatedState && !semantic) || recovery.cycle || recovery.strategy === "DEFER") {
+        recovery.cycle || recovery.strategy === "DEFER") {
       task.state = event.signal?.aborted ? "CANCELLED" : "INCOMPLETE";
       const next = canContinue && await continueAfterFailure(this, task, ctx, recovery.reason, this.signal(ctx, event.signal));
       await outcome(task, ctx);
@@ -480,7 +480,7 @@ class EngineeringSession {
     task.corrections++;
     task.state = "RECOVERING";
     await outcome(task, ctx);
-    return advisory(recoveryMessage(task, recovery));
+    return recoveryContinuation(recoveryMessage(task, recovery), this.session(ctx), this.blockingContinuations);
   }
 }
 

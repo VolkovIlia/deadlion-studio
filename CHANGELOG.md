@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Use bounded native OMP stop-hook refusals for recovery, and deliver an unused alternative after a repeated non-LSP failure.
+
 [4.6.9] - 2026-11-29
 
 - Accept lifecycle capability evidence from the active OMP runtime instead of blocking unknown OMP versions on a static version allowlist. Other compatibility capabilities remain unverified unless independently tested. [Issue #5](https://github.com/VolkovIlia/deadlion-studio/issues/5)

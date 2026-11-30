@@ -4,9 +4,9 @@ Install or upgrade through OMP Marketplace. For a locally linked release, verify
 
 ## OMP ownership and integration
 
-OMP owns model turns, native Goals, permissions, cancellation and Autoresearch. SlopZero records a separate engineering verdict. An actionable failure supplies recovery context through OMP advisory continuation. A repeated failure with exhausted strategies yields `INCOMPLETE`. Verification setup failures leave native OMP tools available. Explicit cancellation and configured global budget limits still stop the run.
+OMP owns model turns, native Goals, permissions, cancellation and Autoresearch. SlopZero records a separate engineering verdict. An actionable failure refuses completion through OMP's `session_stop` block and supplies recovery context. To avoid an unbounded blocking loop, at most eight such refusals are issued per user prompt; later corrections use advisory continuation. A repeated failure with exhausted strategies yields `INCOMPLETE`. Verification setup failures leave native OMP tools available. Explicit cancellation and configured global budget limits still stop the run.
 
-OMP controls when its Goals continue, including the RPC `goal.continuationModes` setting and the limit of eight advisory continuations. The agent runs `deadlion_verify` during the active turn to receive failures and advance campaigns. An unattended invocation that settles before a complete receipt returns a nonzero code. [OMP extension lifecycle](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/extensions.md) · [OMP RPC goals and settlement](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
+OMP controls when its Goals continue, including the RPC `goal.continuationModes` setting and the limit of eight advisory continuations. OMP's stop-hook continuation is hidden; it does not generate the yellow native todo reminder or modify the user's todo list. The agent runs `deadlion_verify` during the active turn to receive failures and advance campaigns. An unattended invocation that settles before a complete receipt returns a nonzero code. [OMP extension lifecycle](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/extensions.md) · [OMP RPC goals and settlement](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
 
 ## Execution policy and user controls
 
@@ -31,7 +31,7 @@ A new passing check or an improved measured deficit relative to the recorded bes
 
 An expired technical verifier operation produces a local check failure with its actual command name and cause. It does not mark the result verified or expire the mission. The remaining analysis envelope and other applicable checks stay available. Mandatory coverage, structural ratchets, approval identity, performance contracts and final workspace fingerprints still apply.
 
-A repeated LSP failure can still produce an OMP continuation when the recovery strategy has an unused alternative. Repetition after the available strategies are exhausted and detected cycles defer the stage when independent work is available. Otherwise the engineering result stays incomplete. OMP still owns continuation, cancellation and the configured resource limits.
+A repeated failure can still produce an OMP continuation when the recovery strategy has an unused alternative. Repetition after the available strategies are exhausted and detected cycles defer the stage when independent work is available. Otherwise the engineering result stays incomplete. OMP still owns continuation, cancellation and the configured resource limits.
 
 ### Autonomous verification
 

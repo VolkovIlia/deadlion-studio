@@ -13,6 +13,7 @@ import { reservation, state } from "../plugins/deadlion/omp/refactor-state.mjs";
 import { parsePlan, validateTechnicalRevision } from "../plugins/deadlion/omp/refactor-plan.mjs";
 import { compatibility } from "../plugins/deadlion/omp/omp-compat.mjs";
 import { campaignPlanPath } from "../plugins/deadlion/omp/task-verification.mjs";
+import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
 
 async function structuralFixture(t) {
   const fixture = await mkdtemp(join(tmpdir(), "deadlion-structural-"));
@@ -148,6 +149,34 @@ test("alternating evidence and source noise cannot repeatedly renew a failed str
   }
   assert.equal(record.progress, false);
   assert.equal(record.strategy, "DEFER");
+});
+
+test("native stop refusal dispatches an unused strategy and stops when alternatives are exhausted", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-stop-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const controller = new EngineeringSession({});
+  const ctx = { cwd: directory };
+  const task = { directory, corrections: 0, last: { status: "FAIL", source: "same",
+    failures: [{ name: "functional test", status: "FAIL", reason: "assertion failed" }] } };
+  const first = await controller.correction(task, {}, ctx);
+  assert.equal(first.decision, "block");
+  assert.match(first.reason, /INVESTIGATE/);
+  const second = await controller.correction(task, {}, ctx);
+  assert.equal(second.decision, "block");
+  assert.match(second.reason, /REPLACE/);
+  assert.equal(await controller.correction(task, {}, ctx), undefined);
+  assert.equal(task.state, "INCOMPLETE");
+  assert.equal(task.corrections, 2);
+
+  const limited = { directory, corrections: 0, last: task.last };
+  controller.blockingContinuations.set(directory, 8);
+  const fallback = await controller.correction(limited, {}, ctx);
+  assert.equal(fallback.continue, true);
+  assert.equal(fallback.decision, undefined);
+  const cancelled = { directory, corrections: 0, last: task.last };
+  assert.equal(await controller.correction(cancelled, { signal: AbortSignal.abort() }, ctx), undefined);
+  assert.equal(cancelled.state, "CANCELLED");
+  assert.equal(cancelled.corrections, 0);
 });
 
 test("technical plan revisions can add prerequisites while retaining approved checks and scopes", () => {
