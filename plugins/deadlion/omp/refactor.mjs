@@ -440,7 +440,8 @@ function measurementChecks(evidence) {
 
 function captureStatus(evidence) {
   if (!evidence || evidence.status !== "PASS") return evidence?.status ?? "NOT VERIFIED";
-  const functional = evidence.checks.filter(check => check.status === "PASS" && check.coverage?.type === "functional" &&
+  const functional = evidence.checks.filter(check => check.status === "PASS" &&
+    ["functional", "artifact"].includes(check.coverage?.type) &&
     check.coverage.paths?.length);
   return functional.some(check => check.coverage.paths.includes(".")) ? "PASS" :
     functional.length ? "SCOPED PASS" : "NOT VERIFIED";
@@ -485,8 +486,9 @@ function matchesConstraint(name, check, paths, task) {
   if (name === "performance contract") return check.data?.status === "VERIFIED";
   if (name === "approved contracts") return check.data?.status === "VERIFIED" &&
     Boolean(check.data.contracts?.length) && check.data.contracts.every(contract => contract.status === "VERIFIED");
-  if (check.coverage?.type === "functional")
-    return paths.every(path => check.coverage.paths?.some(scope => contains(scope, path)));
+  if (["functional", "artifact"].includes(check.coverage?.type))
+    return paths.every(path => check.coverage.paths?.some(scope =>
+      check.coverage.exact ? scope === path : contains(scope, path)));
   if (name.startsWith("plan: ")) {
     const policy = task.policy.checks?.find(item => name === "plan: " + item.name);
     return Boolean(policy && JSON.stringify(policy.argv) === JSON.stringify(check.coverage?.argv));

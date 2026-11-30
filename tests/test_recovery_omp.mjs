@@ -67,6 +67,26 @@ test("changed LSP configuration identifies the pinned input without accepting it
     error.message.includes(config) && error.message.includes("requalification") && error.message.includes("not yet supported"));
 });
 
+test("artifact evidence requires an exact scope, a stated requirement and an executable check", async t => {
+  const ctx = await structuralFixture(t);
+  const policyFile = join(ctx.cwd, "artifact-policy.json");
+  const previous = process.env.DL_ENGINEERING_POLICY;
+  t.after(() => previous === undefined ? delete process.env.DL_ENGINEERING_POLICY :
+    process.env.DL_ENGINEERING_POLICY = previous);
+  process.env.DL_ENGINEERING_POLICY = policyFile;
+  const check = { name: "artifact", type: "artifact", scope: ["module.py"],
+    argv: ["python3", "-c", "assert True"], requirement: "Validate module artifact." };
+  await writeFile(policyFile, JSON.stringify({ checks: [{ ...check, requirement: undefined }] }));
+  await assert.rejects(openTask(ctx, "Verify artifact."), /artifact checks require exact/);
+  await writeFile(policyFile, JSON.stringify({ checks: [{ ...check, scope: ["."] }] }));
+  await assert.rejects(openTask(ctx, "Verify artifact."), /artifact checks require exact/);
+  await writeFile(policyFile, JSON.stringify({ checks: [{ ...check, argv: ["echo", "ok"] }] }));
+  await assert.rejects(openTask(ctx, "Verify artifact."), /artifact checks require exact/);
+  await writeFile(policyFile, JSON.stringify({ checks: [check] }));
+  const task = await openTask(ctx, "Verify artifact.");
+  assert.equal(task.policy.checks[0].requirement, check.requirement);
+});
+
 test("campaign can capture an unchanged unborn Git snapshot without inventing a revision", async t => {
   const fixture = await mkdtemp(join(tmpdir(), "deadlion-unborn-campaign-"));
   const previous = process.env.XDG_STATE_HOME;

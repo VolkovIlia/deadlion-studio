@@ -44,23 +44,34 @@ function cargoLibraryOnly(claim) {
   return args.includes("test") && args.includes("--lib");
 }
 
+export function verificationMetadata(path) {
+  return /(?:^|\/)\.deadlion(?:\/|$)/i.test(path) ||
+    /(?:^|\/)(?:[^/]*[-_.])?(?:receipt|policy|acceptance|verification)(?:[-_.][^/]*)?\.(?:json|jsonl|ya?ml)$/i.test(path) ||
+    /(?:^|\/)deadlion-(?:pass|complete|blocker|refactor)(?:[-_.][^/]*)?\.(?:json|jsonl)$/i.test(path);
+}
+
 export function coverageFor(area, checks) {
-  const functional = checks.flatMap(check => {
+  const claims = checks.flatMap(check => {
     const claim = check.coverage;
-    if (check.status !== "PASS" || !claim || !["functional", "oracle"].includes(claim.type)) return [];
+    if (check.status !== "PASS" || !claim || !["functional", "oracle", "artifact"].includes(claim.type)) return [];
     return [claim];
   });
   return area.filter(row => !documentation(row.path)).map(row => {
-    const applicable = functional.filter(claim => !cargoLibraryOnly(claim) ||
-      row.path.endsWith(".rs") || /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path)));
+    const applicable = claims.filter(claim =>
+      (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") ||
+        /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&
+      (!verificationMetadata(row.path) || claim.type === "artifact"));
     const covered = row.interface
       ? row.affectedComponents.every(component => applicable.some(({ paths, exact }) =>
         !exact && paths?.some(scope => contains(scope, component))))
       : applicable.some(({ paths, exact }) =>
         paths?.some(scope => exact ? scope === row.path : contains(scope, row.path)));
-    const excluded = !covered && functional.some(claim => !applicable.includes(claim) &&
+    const excluded = !covered && claims.some(claim => !applicable.includes(claim) &&
       claim.paths?.some(scope => claim.exact ? scope === row.path : contains(scope, row.path)));
+    const reason = !covered && verificationMetadata(row.path)
+      ? "Verification metadata requires a separately approved executable artifact check."
+      : excluded ? "A declared Rust library test scope does not demonstrate this non-Rust artifact." : undefined;
     return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED",
-      ...(excluded && { reason: "A declared Rust library test scope does not demonstrate this non-Rust artifact." }) };
+      ...(reason && { reason }) };
   });
 }

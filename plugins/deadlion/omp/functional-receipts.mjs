@@ -25,14 +25,17 @@ export function attachFunctionalReceipt(task, path) {
 }
 
 function directChecks(policy, checks) {
-  const approved = new Map((policy.checks ?? []).filter(check => check.type === "functional")
+  const approved = new Map((policy.checks ?? []).filter(check => ["functional", "artifact"].includes(check.type))
     .map(check => ["plan: " + check.name, check]));
-  if (policy.tests) approved.set("functional tests", { argv: policy.tests, scope: policy.testsScope });
+  if (policy.tests) approved.set("functional tests", { type: "functional", argv: policy.tests, scope: policy.testsScope });
   return checks.flatMap(check => {
     const entry = approved.get(check.name);
     if (!entry || check.status !== "PASS" || check.data?.code !== 0 ||
-        check.coverage?.type !== "functional" || !scopeList(entry.scope) ||
+        check.coverage?.type !== entry.type || !scopeList(entry.scope) ||
         !equal(entry.scope, check.coverage.paths) || !equal(entry.argv, check.coverage.argv)) return [];
+    if (entry.type === "artifact")
+      return typeof entry.requirement === "string" && entry.requirement === check.coverage.requirement &&
+        entry.requirement.trim() ? [check] : [];
     const observed = testResult(entry.argv, [check.data.stdout, check.data.stderr].join("\n"), true);
     return Number.isSafeInteger(observed.passed) && observed.passed > 0 && !observed.incomplete ? [check] : [];
   });
@@ -99,7 +102,11 @@ export async function borrowedFunctionalChecks(task, missing, scope, options, ve
         const paths = coverageFor(covered, [check]).filter(row => row.status === "VERIFIED").map(row => row.path);
         if (!paths.length) continue;
         checks.push({ name: "scoped functional receipt", status: "PASS",
-          coverage: { type: "functional", exact: true, paths, scopeBasis: "imported operator attestation" },
+          coverage: { type: check.coverage.type, exact: true, paths,
+            scopeBasis: check.coverage.type === "artifact" ? "imported approved artifact check" :
+              "imported operator attestation",
+            ...(check.coverage.type === "artifact" && { requirement: check.coverage.requirement,
+              argv: check.coverage.argv, execution: check.coverage.execution }) },
           borrowed: { receipt: donor.path, receiptHash: donor.receiptHash, task: donor.receipt.task, check: check.name,
             testOnly: scope.testOnly } });
       }

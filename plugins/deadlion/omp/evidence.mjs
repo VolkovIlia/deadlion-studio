@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
@@ -205,6 +205,10 @@ function validateCoveragePolicy(policy) {
     throw new Error("check scope requires normalized project-relative paths");
   if (policy.checks?.some(c => c.cwd !== undefined && !scopeList([c.cwd])))
     throw new Error("check cwd requires a normalized project-relative path");
+  if (policy.checks?.some(c => c.type === "artifact" &&
+      (!scopeList(c.scope) || c.scope.includes(".") || typeof c.requirement !== "string" || !c.requirement.trim() ||
+       /^(?:true|echo|printf|:)$/.test(basename(c.argv[0])))))
+    throw new Error("artifact checks require exact project-relative paths, a verifiable requirement and an executable command");
   if (policy.checks && new Set(policy.checks.map(c => c.name)).size !== policy.checks.length)
     throw new Error("check names must be unique");
   for (const name of ["verificationInputs", "performancePaths"])

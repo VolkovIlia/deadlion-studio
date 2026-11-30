@@ -312,6 +312,9 @@ async function approvedCommands(task, checks, run, area) {
     await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional") bindTestEvidence(result, step.argv, step.scope ?? [], step.requireTestCount);
+    else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
+      requirement: step.requirement, scopeBasis: "approved executable artifact check",
+      execution: { exitCode: result.data.code } };
     else result.coverage = { type: step.type ?? "policy", paths: step.scope ?? [], argv: step.argv };
   }
 }

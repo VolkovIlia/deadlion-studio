@@ -47,6 +47,16 @@ test("cargo library scope alone does not certify scripts, data or receipts", asy
   assert.equal(coverageFor(area, [cargo, independent])[1].reason, undefined);
   cargo.coverage.argv = ["cargo", "test", "--", "--lib"];
   assert.equal(coverageFor(area, [cargo])[1].status, "VERIFIED");
+  cargo.coverage.argv = ["cargo", "test", "--workspace", "--lib"];
+  const metadata = ["reports/deadlion-pass.json", "reports/operator-policy.json", "reports/P1/acceptance.json"]
+    .map(path => ({ path }));
+  const broad = { status: "PASS", coverage: { type: "functional", paths: ["reports"] } };
+  const metadataReport = coverageFor(metadata, [broad]);
+  assert.ok(metadataReport.every(row => row.status === "NOT VERIFIED"));
+  assert.ok(metadataReport.every(row => /separately approved executable artifact check/.test(row.reason)));
+  const artifact = { status: "PASS", coverage: { type: "artifact", exact: true, paths: metadata.map(row => row.path),
+    requirement: "validate receipt schema", argv: ["python3", "validate.py"] } };
+  assert.ok(coverageFor(metadata, [artifact]).every(row => row.status === "VERIFIED"));
 });
 
 test("ratchet and DAG reject worsening limits and conflicting owners", async () => {

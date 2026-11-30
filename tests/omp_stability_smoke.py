@@ -136,8 +136,9 @@ def cargo_library_scope(source, env, server):
                "archive = tarfile.open('target/package.tar'); "
                "assert archive.getnames() == ['artifact']; "
                "assert archive.extractfile('artifact').read() == b'payload\\n'")
-    config["checks"] = [{"name": "package", "type": "functional", "argv": ["python3", "-c", checker],
-                         "scope": ["scripts/package.sh"]}]
+    config["checks"] = [{"name": "package", "type": "artifact", "argv": ["python3", "-c", checker],
+                         "scope": ["scripts/package.sh"],
+                         "requirement": "Build an archive and verify its exact payload."}]
     policy.write_text(json.dumps(config))
     report = trial(source, run_env, server, {}, "INCOMPLETE", None)
     assert next(c for c in report["checks"] if c["name"] == "plan: package")["status"] == "FAIL"
@@ -145,6 +146,9 @@ def cargo_library_scope(source, env, server):
     report = trial(source, run_env, server, {0: write("scripts/package.sh", script)}, "VERIFIED", None)
     check = next(c for c in report["checks"] if c["name"] == "plan: package")
     assert check["status"] == "PASS" and check["coverage"]["argv"] == ["python3", "-c", checker]
+    assert check["coverage"]["type"] == "artifact"
+    assert check["coverage"]["requirement"] == "Build an archive and verify its exact payload."
+    assert check["coverage"]["execution"]["exitCode"] == 0
     assert next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")["status"] == "VERIFIED"
 
 

@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 - Label approved functional scopes as operator attestations, and prevent direct Rust library test suites from certifying non-Rust artifacts solely through their declared scope.
+- Require separately approved exact-path artifact checks for verification metadata, recording the checked requirement, command and result in receipts.
 - Analyze opaque edits against the original snapshot in projects without a Git commit, including after the first commit.
 - Start campaigns from unchanged unborn Git snapshots without inventing a comparative revision.
 
