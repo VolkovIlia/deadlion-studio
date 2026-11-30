@@ -60,6 +60,11 @@ export async function hover(cwd, file, target, signal) {
 export async function diagnostics(cwd, file, signal) {
   const input = { action: "diagnostics", file, timeout: 4 };
   const result = await query(cwd, input, signal);
+  if (/\.rs$/.test(file) && result.details?.serverName === "rust-analyzer" && result.details?.success) {
+    const { getLspStatus } = await import("@oh-my-pi/pi-coding-agent/lsp");
+    const ready = getLspStatus().some(client => client.name === "rust-analyzer" && client.status === "ready");
+    if (ready) result.details = { ...result.details, ready: true, complete: true };
+  }
   return lspObservation({ ...result, input, toolName: "lsp" });
 }
 
