@@ -98,7 +98,8 @@ export async function borrowedFunctionalChecks(task, missing, scope, options, ve
       for (const check of donor.checks) {
         const paths = coverageFor(covered, [check]).filter(row => row.status === "VERIFIED").map(row => row.path);
         if (!paths.length) continue;
-        checks.push({ name: "scoped functional receipt", status: "PASS", coverage: { type: "functional", exact: true, paths },
+        checks.push({ name: "scoped functional receipt", status: "PASS",
+          coverage: { type: "functional", exact: true, paths, scopeBasis: "imported operator attestation" },
           borrowed: { receipt: donor.path, receiptHash: donor.receiptHash, task: donor.receipt.task, check: check.name,
             testOnly: scope.testOnly } });
       }

@@ -31,6 +31,22 @@ test("scope checks do not transfer a performance result to other components", as
   assert.ok(coverageFor(area, [oracle, integration]).every(row => row.status === "VERIFIED"));
 });
 
+test("cargo library scope alone does not certify scripts, data or receipts", async () => {
+  const { changedArea, coverageFor } = await import("../plugins/deadlion/omp/coverage.mjs");
+  const paths = ["src/lib.rs", "scripts/package.sh", "tools/corpus/fetch_music.py",
+    "data/music.jsonl", "reports/deadlion-pass.json", "schemas/shared.proto"];
+  const area = changedArea(paths, { "Cargo.toml": [] });
+  const cargo = { status: "PASS", coverage: { type: "functional", paths: ["."],
+    argv: ["/usr/bin/cargo", "test", "--workspace", "--lib"] } };
+  assert.deepEqual(coverageFor(area, [cargo]).map(row => row.status),
+    ["VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED"]);
+  const independent = { status: "PASS", coverage: { type: "functional", paths: ["scripts/package.sh"],
+    argv: ["sh", "verify-package.sh"] } };
+  assert.equal(coverageFor(area, [cargo, independent])[1].status, "VERIFIED");
+  cargo.coverage.argv = ["cargo", "test", "--", "--lib"];
+  assert.equal(coverageFor(area, [cargo])[1].status, "VERIFIED");
+});
+
 test("ratchet and DAG reject worsening limits and conflicting owners", async () => {
   const { parsePlan, ratchet } = await import("../plugins/deadlion/omp/refactor.mjs");
   const section = (id, depends, owners = "") => `### ${id}: Fixture\nFiles: src\nDepends: ${depends}\n` +

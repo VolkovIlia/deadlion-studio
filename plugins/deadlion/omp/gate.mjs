@@ -325,7 +325,7 @@ function neededInMilestone(task, check, area) {
 
 function bindTestEvidence(check, argv, paths, requireCount) {
   const stats = testResult(argv, check.data.stdout + "\n" + check.data.stderr, requireCount);
-  check.coverage = { type: "functional", paths, argv, execution: stats };
+  check.coverage = { type: "functional", paths, scopeBasis: "operator-attested", argv, execution: stats };
   if (check.status === "PASS" && (stats.incomplete || stats.passed === 0)) {
     check.status = "NOT VERIFIED";
     check.reason = "No complete nonempty test run was observed";

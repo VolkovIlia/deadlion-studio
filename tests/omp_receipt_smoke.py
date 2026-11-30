@@ -78,6 +78,7 @@ def transfer(root, server, case="automatic"):
         assert check["borrowed"]["receiptHash"] == prior["report"]["receiptHash"]
         assert receipt["source"] == prior["report"]["source"]
         assert check["coverage"]["paths"] == [paths[0]]
+        assert check["coverage"]["scopeBasis"] == "imported operator attestation"
     else:
         assert not links and receipt["coverage"][0]["status"] == "NOT VERIFIED"
         if case == "stale-input":

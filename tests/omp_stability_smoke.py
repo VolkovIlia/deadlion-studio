@@ -111,6 +111,32 @@ def unborn_incremental(source, env, server):
     assert fixture.git(root, "ls-files", "--others", "--exclude-standard").strip() == "user-notes.txt"
 
 
+def cargo_library_scope(source, env, server):
+    (source / "src").mkdir()
+    (source / "scripts").mkdir()
+    (source / ".gitignore").write_text("/target/\n")
+    (source / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n')
+    (source / "src/lib.rs").write_text("#[test]\nfn invariant() { assert_eq!(2 + 2, 4); }\n")
+    (source / "scripts/package.sh").write_text("#!/bin/sh\nexit 0\n")
+    subprocess.run(["cargo", "test", "--offline", "--lib"], cwd=source, env=env, check=True, capture_output=True)
+    fixture.git(source, "add", ".")
+    fixture.git(source, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "rust fixture")
+    policy = source.parent / "rust-policy.json"
+    config = {"tests": ["cargo", "test", "--offline", "--workspace", "--lib"], "testsScope": ["."], "maxCorrections": 0}
+    policy.write_text(json.dumps(config))
+    run_env = {**env, "DL_ENGINEERING_POLICY": str(policy)}
+    report = trial(source, run_env, server, {0: write("scripts/package.sh", "#!/bin/sh\nexit 1\n")}, "INCOMPLETE", None)
+    rust = next(c for c in report["checks"] if c["name"] == "functional tests")
+    assert rust["status"] == "PASS" and rust["coverage"]["execution"]["passed"] > 0
+    assert rust["coverage"]["scopeBasis"] == "operator-attested"
+    assert next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")["status"] == "NOT VERIFIED"
+    config["checks"] = [{"name": "package", "type": "functional", "argv": ["sh", "scripts/package.sh"],
+                         "scope": ["scripts/package.sh"]}]
+    policy.write_text(json.dumps(config))
+    report = trial(source, run_env, server, {}, "INCOMPLETE", None)
+    assert next(c for c in report["checks"] if c["name"] == "plan: package")["status"] == "FAIL"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Transport) as server:
         server.steps, server.context, server.calls, server.contracts = {}, [], 0, False
@@ -120,3 +146,7 @@ if __name__ == "__main__":
         staged_mismatch(source, env, server)
         ignored_input(source, env, server)
         unborn_incremental(source, env, server)
+        rust_root = Path(tmp) / "rust"
+        rust_root.mkdir()
+        rust_source, rust_env = environment(rust_root, server)
+        cargo_library_scope(rust_source, rust_env, server)

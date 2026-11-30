@@ -37,6 +37,13 @@ export function contractCoverage(spec, cwd, root, workload) {
   return { type: "performance", paths, exact: true, workloads: [workload].filter(Boolean) };
 }
 
+function cargoLibraryOnly(claim) {
+  const argv = claim.argv;
+  if (!Array.isArray(argv) || basename(argv[0] ?? "") !== "cargo") return false;
+  const args = argv.slice(1, argv.indexOf("--") < 0 ? undefined : argv.indexOf("--"));
+  return args.includes("test") && args.includes("--lib");
+}
+
 export function coverageFor(area, checks) {
   const functional = checks.flatMap(check => {
     const claim = check.coverage;
@@ -44,10 +51,12 @@ export function coverageFor(area, checks) {
     return [claim];
   });
   return area.filter(row => !documentation(row.path)).map(row => {
+    const applicable = functional.filter(claim => !cargoLibraryOnly(claim) ||
+      row.path.endsWith(".rs") || /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path)));
     const covered = row.interface
-      ? row.affectedComponents.every(component => functional.some(({ paths, exact }) =>
+      ? row.affectedComponents.every(component => applicable.some(({ paths, exact }) =>
         !exact && paths?.some(scope => contains(scope, component))))
-      : functional.some(({ paths, exact }) =>
+      : applicable.some(({ paths, exact }) =>
         paths?.some(scope => exact ? scope === row.path : contains(scope, row.path)));
     return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED" };
   });
