@@ -14,6 +14,7 @@ import { verifyMilestone } from "./refactor.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
+import { inputDifferences } from "./input-diff.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -356,8 +357,11 @@ function commandEvidence(name, result, json) {
 
 export async function verifyToolInputs(task, options) {
   const tools = await inventory(task.root, task.policy, options);
-  if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools))
-    throw new Error("verification inputs, analyzer installation or Core changed");
+  if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
+    const differences = inputDifferences(task.tools, tools);
+    throw new Error("Verification inputs changed: " + (differences.join("; ") || "unclassified fingerprint") +
+      ". Restore the pinned inputs to resume this task; changed inputs require requalification, which is not yet supported.");
+  }
   if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
   if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
     throw new Error("operator policy changed");

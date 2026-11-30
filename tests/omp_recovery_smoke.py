@@ -346,6 +346,8 @@ def verifier_upgrade(root, server):
     last = max(path.glob("gate-*.json"), key=lambda file: file.stat().st_mtime_ns)
     evidence = json.loads(last.read_bytes())
     assert evidence["status"] == "NOT VERIFIED" and "verification inputs" in evidence["checks"][0]["reason"], result
+    assert str(oracle) in evidence["checks"][0]["reason"] and "requalification" in evidence["checks"][0]["reason"]
+    assert (path / "baseline.json").read_bytes() == baseline
 
 
 def import_recovery(root, server):

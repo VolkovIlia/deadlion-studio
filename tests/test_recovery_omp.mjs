@@ -14,6 +14,7 @@ import { parsePlan, validateTechnicalRevision } from "../plugins/deadlion/omp/re
 import { compatibility } from "../plugins/deadlion/omp/omp-compat.mjs";
 import { campaignPlanPath } from "../plugins/deadlion/omp/task-verification.mjs";
 import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
+import { verifyToolInputs } from "../plugins/deadlion/omp/gate.mjs";
 
 async function structuralFixture(t) {
   const fixture = await mkdtemp(join(tmpdir(), "deadlion-structural-"));
@@ -51,6 +52,17 @@ test("campaign accepts the documented plan alias and reports the missing milesto
   assert.equal(campaignPlanPath({ action: "campaign", path: "reports/path.md", plan: "reports/plan.md" }), "reports/path.md");
   assert.throws(() => parsePlan("Status: active\n\n### T1: Change\nFiles: module.py\nChange: Refactor\nTest: Preserve behavior\nDepends: —\n"),
     /Milestone T1: missing required field: Verify/);
+});
+
+test("changed LSP configuration identifies the pinned input without accepting it", async t => {
+  const ctx = await structuralFixture(t);
+  const task = await openTask(ctx, "Refactor module.");
+  await verifyToolInputs(task, {});
+  await mkdir(join(ctx.cwd, ".omp"));
+  const config = join(ctx.cwd, ".omp", "lsp.json");
+  await writeFile(config, '{"servers":{}}');
+  await assert.rejects(verifyToolInputs(task, {}), error =>
+    error.message.includes(config) && error.message.includes("requalification") && error.message.includes("not yet supported"));
 });
 
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {

@@ -73,6 +73,8 @@ When the installed integration changes during a running OMP process, Deadlion re
 
 The restarted process runs the gate against the original baseline with the updated integration. A fresh receipt records both integration identities. The Core, analyzer executables, pinned policy and verification inputs must still match. If OMP restores a native Goal as paused, resume it with its native control. A campaign's final receipt must match the loaded verifier.
 
+When a pinned tool or verification input changes, the gate identifies the changed tool names or input paths and remains `NOT VERIFIED`. Restore the pinned inputs to continue the same task. Requalifying changed inputs against the original baseline is not yet supported; changing an oracle or policy is never silently approved.
+
 Recovery runs within an active OMP session and its existing permissions. Missing dependencies or unsatisfied requirements leave the result incomplete when available alternatives run out. Scripted transport validates this lifecycle and the evidence checks.
 
 ## Reproduce
