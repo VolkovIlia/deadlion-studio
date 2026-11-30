@@ -1,7 +1,6 @@
 """Exercise engineering recovery through real OMP and a loopback scripted provider."""
 from http.server import HTTPServer
 import json
-import os
 import queue
 import shutil
 import time
@@ -114,8 +113,10 @@ def campaign(root, server, replan=False, dirty=False):
 
     head = "# Recovery\nGoal: Preserve the answer across independent changes\nStatus: approved\n\n"
     unavailable = {"name": "external suite", "type": "functional", "scope": ["broken.txt"],
-                   "argv": ["deadlion-recovered-fixture-tool"]}
-    good = checks_for("good.txt", 1)
+                   "argv": ["python3", "-B", "-c",
+                            "from pathlib import Path; import sys; Path(sys.argv[1]).read_text()",
+                            "recovered-config.txt"]}
+    good = checks_for("recovered-config.txt", 1)
     later = checks_for("later.txt", 1)
     configuration = {"checks": [unavailable, good, later], "protectedPaths": ["storage-contract.json"]}
     first = stage("T1", "broken.txt", "Verify the blocked component", "—", unavailable["name"])
@@ -155,18 +156,13 @@ def campaign(root, server, replan=False, dirty=False):
         assert "Unverified milestone edits remain" in verdict["reason"]
         assert (source / "broken.txt").read_text() == "unverified candidate\n"
     else:
-        bin = root / "recovered-bin"
-        bin.mkdir()
-        env["PATH"] = str(bin) + os.pathsep + env["PATH"]
         sent = {"T2": False, "T3": False}
 
         def steps(_step, request):
             messages = json.dumps(request["messages"])
             if not sent["T2"] and "Improve the independent component" in messages:
                 sent["T2"] = True
-                tool = bin / "deadlion-recovered-fixture-tool"
-                command = f"printf '#!/bin/sh\\nexit 0\\n' > {tool}; chmod +x {tool}; printf 'good independent result\\n' > good.txt"
-                return "bash", {"command": command}
+                return write("recovered-config.txt", "available\n")
             if not sent["T3"] and "Integrate dependencies" in messages:
                 sent["T3"] = True
                 return write("later.txt", "integrated result\n")
