@@ -178,6 +178,16 @@ test("only a changed recorded blocker reactivates an eligible deferred milestone
   await assert.rejects(reconsiderDeferred(directory, ctx.cwd, AbortSignal.abort()), /CANCELLED/);
 });
 
+test("missing check inputs are recorded relative to the check working directory", () => {
+  const task = { policy: { checks: [
+    { name: "suite", cwd: "worker", argv: ["python3", "-c", "read()", "settings.txt"] },
+  ] }, last: { failures: [{ name: "plan: suite", reason: "No such file: settings.txt" }] } };
+  assert.deepEqual(blockerInputs(task, { files: {} }), { "worker/settings.txt": null });
+  task.policy.checks[0].argv[3] = "../other.txt";
+  task.last.failures[0].reason = "No such file: ../other.txt";
+  assert.deepEqual(blockerInputs(task, { files: {} }), {});
+});
+
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
   const ctx = await structuralFixture(t);
   const task = await openTask(ctx, "Refactor module.");

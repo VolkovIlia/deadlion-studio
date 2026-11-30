@@ -93,20 +93,30 @@ def unborn_stage(project, env, session, server, path):
     assert result.returncode == 0 and verdict["state"] == "VERIFIED", (verdict, result.stderr[-1500:])
 
 
-def changed_blocker(root, server):
-    source, env, session = prepare(root, server)
-    blocked = {"name": "configured candidate", "type": "functional", "scope": ["candidate"],
+def configure_blocker(source, env, nested):
+    prefix = "worker/" if nested else ""
+    if nested:
+        (source / "worker").mkdir()
+    candidate, settings = prefix + "candidate", prefix + "settings.txt"
+    blocked = {"name": "configured candidate", "type": "functional", "scope": [candidate],
                "argv": ["python3", "-c",
                         "from pathlib import Path; import sys; assert Path(sys.argv[1]).read_text() == 'ready'",
                         "settings.txt"]}
-    checks = [blocked, checks_for("settings.txt", 1), checks_for("result.txt", 1)]
+    if nested:
+        blocked["cwd"] = "worker"
+    checks = [blocked, checks_for(settings, 1), checks_for("result.txt", 1)]
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
     plan = "# Reconsider blocker\nGoal: Complete the approved stages\nStatus: approved\n\n"
-    plan += stage("T1", "candidate", "Verify configured candidate", "—", blocked["name"]) + "\n"
-    plan += stage("T2", "settings.txt", "Provide settings", "—", checks[1]["name"]) + "\n"
+    plan += stage("T1", candidate, "Verify configured candidate", "—", blocked["name"]) + "\n"
+    plan += stage("T2", settings, "Provide settings", "—", checks[1]["name"]) + "\n"
     plan += stage("T3", "result.txt", "Integrate the result", "T1", checks[2]["name"])
     (source / "plan.md").write_text(plan)
+    return candidate, settings
 
+
+def changed_blocker(root, server, nested=False):
+    source, env, session = prepare(root, server)
+    candidate, settings = configure_blocker(source, env, nested)
     campaign_command(source, env, session, "/deadlion refactor start plan.md")
     directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
     original = json.loads((directory / "plan-state.json").read_bytes())
@@ -122,10 +132,10 @@ def changed_blocker(root, server):
             visited.append(identifier)
         if identifier == "T1" and visited.count("T1") == 2 and identifier not in written:
             written.add(identifier)
-            return write("candidate", "configured\n")
+            return write(candidate, "configured\n")
         if identifier == "T2" and identifier not in written:
             written.add(identifier)
-            return write("settings.txt", "ready")
+            return write(settings, "ready")
         if identifier == "T3" and identifier not in written:
             written.add(identifier)
             return write("result.txt", "complete")
@@ -144,6 +154,8 @@ def changed_blocker(root, server):
     assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3"}
     assert len(list((directory / "deferrals").glob("*.json"))) == 1
     assert len(list((directory / "reactivations").glob("*.json"))) == 1
+    reactivation, = (json.loads(path.read_bytes()) for path in (directory / "reactivations").glob("*.json"))
+    assert reactivation["changed"][0]["paths"] == [settings]
     assert (directory / "final-receipt.json").is_file()
 
 
@@ -350,6 +362,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="deadlion-blocker-") as directory:
             changed_blocker(Path(directory), server)
             print("PASSED reconsideration of a changed blocker", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-nested-blocker-") as directory:
+            changed_blocker(Path(directory), server, nested=True)
+            print("PASSED reconsideration of a nested check blocker", flush=True)
         with tempfile.TemporaryDirectory(prefix="deadlion-unborn-") as directory:
             unborn_campaign(Path(directory), server)
             print("PASSED unborn campaign through first commit", flush=True)

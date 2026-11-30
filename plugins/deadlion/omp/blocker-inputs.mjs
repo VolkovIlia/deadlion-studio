@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { scopeList } from "./coverage.mjs";
 
 function identifiesPath(path, reason) {
   return path && !path.startsWith("-") && !path.startsWith("/") && !path.includes("\\") &&
@@ -15,10 +16,11 @@ export function blockerInputs(task, tree, receipt) {
     const reason = [failure.reason, observed?.reason, observed?.data?.stderr].filter(Boolean).join("\n");
     if (!/ENOENT|no such file|not found/i.test(reason)) continue;
     const check = checks.get(failure.name);
-    if (!check || check.cwd && check.cwd !== ".") continue;
+    if (!check || !scopeList([check.cwd ?? "."])) continue;
     for (const path of check.argv.slice(1)) {
       if (!identifiesPath(path, reason)) continue;
-      inputs[path] = tree.files[path] ?? null;
+      const input = posix.join(check.cwd ?? ".", path);
+      inputs[input] = tree.files[input] ?? null;
     }
   }
   return inputs;
