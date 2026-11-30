@@ -1,4 +1,4 @@
-import { digest } from "./evidence.mjs";
+import { digest, persist } from "./evidence.mjs";
 
 const actions = {
   IMPLEMENTATION: ["CORRECT", "DECOMPOSE"],
@@ -41,7 +41,7 @@ function distinguish(failure) {
 }
 
 function observeProgress(report, history) {
-  const best = history.best ??= { confirmed: [], deficits: {} };
+  const best = structuredClone(history.best ?? { confirmed: [], deficits: {} });
   const confirmed = new Set(best.confirmed);
   let progress = false;
   for (const check of report.confirmed ?? []) {
@@ -55,17 +55,18 @@ function observeProgress(report, history) {
     if (Number.isFinite(prior)) progress = true;
     best.deficits[name] = value;
   }
-  return progress;
+  return { progress, best };
 }
 
-export function recoveryDecision(task, report) {
+export function recoveryDecision(task, report, { dispatch = true } = {}) {
   const failures = report.failures?.length ? report.failures : [{ name: "verification", reason: report.reason }];
   const primary = failures.find(f => f.name !== "verification interrupted") ?? failures[0];
   const cause = category(primary);
   const signature = digest(JSON.stringify(failures.map(f => [f.name, f.status, distinguish(f)]).sort()));
   const history = task.recovery ??= { recent: [], occurrences: {} };
   const previous = history.recent.at(-1);
-  const progress = observeProgress(report, history) && !!previous;
+  const observed = observeProgress(report, history);
+  const progress = observed.progress && !!previous;
   const repeatedState = previous?.source === report.source && previous?.signature === signature;
   const cycle = history.recent.slice(-3).some((entry, index, last) =>
     index < last.length - 1 && entry.source && entry.source === report.source && entry.signature === signature);
@@ -74,12 +75,36 @@ export function recoveryDecision(task, report) {
   const strategy = progress || occurrences === 0 ? initial : occurrences === 1 ? alternative : "DEFER";
   const record = { cause, strategy, signature, source: report.source, receipt: report.receipt,
     reason: primary.reason || primary.name, confirmed: report.confirmed, deficits: report.deficits,
-    progress: Boolean(progress), repeatedState, cycle };
-  history.recent = [...history.recent.slice(-7), record];
-  if (!Object.hasOwn(history.occurrences, signature) && Object.keys(history.occurrences).length >= 64)
-    delete history.occurrences[Object.keys(history.occurrences)[0]];
-  history.occurrences[signature] = progress ? 1 : occurrences + 1;
+    progress: Boolean(progress), repeatedState, cycle, best: observed.best };
+  history.lastDecision = record;
+  if (dispatch) recordRecovery(history, record);
   return record;
+}
+
+function recordRecovery(history, record) {
+  const { best, ...dispatched } = record;
+  history.best = best;
+  history.recent = [...history.recent.slice(-7), dispatched];
+  if (!Object.hasOwn(history.occurrences, record.signature) && Object.keys(history.occurrences).length >= 64)
+    delete history.occurrences[Object.keys(history.occurrences)[0]];
+  const occurrences = history.occurrences[record.signature] ?? 0;
+  history.occurrences[record.signature] = record.progress ? 1 : occurrences + 1;
+}
+
+export async function recoveryContext(controller, event, ctx) {
+  if (ctx.agent?.kind === "sub") return;
+  const task = await controller.tasks.get(controller.session(ctx));
+  const pending = task?.recovery?.pending;
+  if (!pending || !event.messages?.some(message => message.role === "custom" &&
+      message.customType === "session-stop-continuation" && message.content === pending.message)) return;
+  const key = controller.session(ctx);
+  const entry = controller.blockingContinuations.get(key);
+  const count = entry?.task === task.id ? entry.count : 0;
+  controller.blockingContinuations.set(key, { task: task.id, count: pending.record.progress ? 0 : count + 1 });
+  recordRecovery(task.recovery, pending.record);
+  task.corrections++;
+  delete task.recovery.pending;
+  await persist(task);
 }
 
 export function recoveryMessage(task, record) {
@@ -92,6 +117,9 @@ export function recoveryMessage(task, record) {
     guidance[record.strategy] + semantic + receipts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
 }
 
-export function advisory(message) {
-  return { continue: true, additionalContext: message };
+export function recoveryContinuation(message, key, continuations, taskId, progress) {
+  const entry = continuations.get(key);
+  const count = entry?.task === taskId && !progress ? entry.count : 0;
+  if (count >= 8) return;
+  return { decision: "block", reason: message };
 }

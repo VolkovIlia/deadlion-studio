@@ -4,15 +4,19 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { digest, openTask, read, save } from "../plugins/deadlion/omp/evidence.mjs";
+import { digest, openTask, read, save, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
 import { exhausted, executionLimits, migrateExecution, updateBudget } from "../plugins/deadlion/omp/execution.mjs";
-import { recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
+import { recoveryContext, recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
 import { mergeDiagnostic, observedDiagnostic } from "../plugins/deadlion/omp/lsp.mjs";
 import { activeRefactor, bindMilestone, refactorStatus, startRefactor } from "../plugins/deadlion/omp/refactor.mjs";
 import { reservation, state } from "../plugins/deadlion/omp/refactor-state.mjs";
 import { parsePlan, validateTechnicalRevision } from "../plugins/deadlion/omp/refactor-plan.mjs";
 import { compatibility } from "../plugins/deadlion/omp/omp-compat.mjs";
 import { campaignPlanPath } from "../plugins/deadlion/omp/task-verification.mjs";
+import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
+import { verifyToolInputs } from "../plugins/deadlion/omp/gate.mjs";
+import { blockerInputs } from "../plugins/deadlion/omp/blocker-inputs.mjs";
+import { reconsiderDeferred } from "../plugins/deadlion/omp/deferred-inputs.mjs";
 
 async function structuralFixture(t) {
   const fixture = await mkdtemp(join(tmpdir(), "deadlion-structural-"));
@@ -50,6 +54,49 @@ test("campaign accepts the documented plan alias and reports the missing milesto
   assert.equal(campaignPlanPath({ action: "campaign", path: "reports/path.md", plan: "reports/plan.md" }), "reports/path.md");
   assert.throws(() => parsePlan("Status: active\n\n### T1: Change\nFiles: module.py\nChange: Refactor\nTest: Preserve behavior\nDepends: —\n"),
     /Milestone T1: missing required field: Verify/);
+});
+
+test("changed LSP configuration identifies the pinned input without accepting it", async t => {
+  const ctx = await structuralFixture(t);
+  const task = await openTask(ctx, "Refactor module.");
+  await verifyToolInputs(task, {});
+  await mkdir(join(ctx.cwd, ".omp"));
+  const config = join(ctx.cwd, ".omp", "lsp.json");
+  await writeFile(config, '{"servers":{}}');
+  await assert.rejects(verifyToolInputs(task, {}), error =>
+    error.message.includes(config) && error.message.includes("requalification") && error.message.includes("not yet supported"));
+});
+
+test("only a changed recorded blocker reactivates an eligible deferred milestone", async t => {
+  const ctx = await structuralFixture(t);
+  const directory = join(ctx.cwd, "..", "campaign");
+  const task = { policy: { checks: [{ name: "suite", argv: ["python3", "-c", "read()", "settings.txt"] }] },
+    last: { failures: [{ name: "plan: suite", reason: "No such file: settings.txt" }] } };
+  let tree = await snapshot(ctx.cwd);
+  const inputs = blockerInputs(task, tree);
+  assert.deepEqual(inputs, { "settings.txt": null });
+  const blocker = { record: "deferrals/original.json", inputs };
+  const current = { id: "campaign", root: ctx.cwd, status: "ACTIVE", checkpoint: digest(JSON.stringify(tree)), results: {},
+    steps: { T1: { id: "T1", depends: [] }, T2: { id: "T2", depends: [] },
+      T3: { id: "T3", depends: ["T1"] } },
+    milestones: { T1: "DEFERRED", T2: "CANCELLED", T3: "DEFERRED" }, blockers: { T1: blocker, T2: blocker, T3: blocker } };
+  await save(state(directory), current);
+  await reconsiderDeferred(directory, ctx.cwd);
+  await writeFile(join(ctx.cwd, "other.txt"), "unrelated");
+  tree = await snapshot(ctx.cwd);
+  current.checkpoint = digest(JSON.stringify(tree));
+  await save(state(directory), current);
+  await reconsiderDeferred(directory, ctx.cwd);
+  assert.equal((await read(state(directory))).milestones.T1, "DEFERRED");
+  await writeFile(join(ctx.cwd, "settings.txt"), "fixed");
+  tree = await snapshot(ctx.cwd);
+  current.checkpoint = digest(JSON.stringify(tree));
+  await save(state(directory), current);
+  await reconsiderDeferred(directory, ctx.cwd);
+  const next = await read(state(directory));
+  assert.deepEqual(next.milestones, { T1: "READY", T2: "CANCELLED", T3: "DEFERRED" });
+  assert.deepEqual(next.blockers.T1, blocker);
+  await assert.rejects(reconsiderDeferred(directory, ctx.cwd, AbortSignal.abort()), /CANCELLED/);
 });
 
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
@@ -148,6 +195,121 @@ test("alternating evidence and source noise cannot repeatedly renew a failed str
   }
   assert.equal(record.progress, false);
   assert.equal(record.strategy, "DEFER");
+});
+
+test("an undelivered continuation does not consume newly observed progress", () => {
+  const task = {};
+  const failure = { source: "same", failures: [{ name: "suite", status: "FAIL", reason: "failed" }] };
+  recoveryDecision(task, { ...failure, confirmed: ["one"] });
+  const improved = { ...failure, confirmed: ["one", "two"] };
+  assert.equal(recoveryDecision(task, improved, { dispatch: false }).progress, true);
+  assert.equal(recoveryDecision(task, improved, { dispatch: false }).progress, true);
+  assert.equal(task.recovery.occurrences[task.recovery.lastDecision.signature], 1);
+});
+
+test("native stop refusal dispatches an unused strategy and stops when alternatives are exhausted", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-stop-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const controller = new EngineeringSession({});
+  const ctx = { cwd: directory };
+  const task = { id: "original", directory, corrections: 0, last: { status: "FAIL", source: "same",
+    failures: [{ name: "functional test", status: "FAIL", reason: "assertion failed" }] } };
+  controller.tasks.set(directory, task);
+  const first = await controller.correction(task, {}, ctx);
+  assert.equal(first.decision, "block");
+  assert.match(first.reason, /INVESTIGATE/);
+  assert.equal(task.corrections, 0);
+  await recoveryContext(controller, { messages: [] }, ctx);
+  assert.equal(task.corrections, 0);
+  const retried = await controller.correction(task, {}, ctx);
+  assert.match(retried.reason, /INVESTIGATE/);
+  assert.equal(controller.blockingContinuations.has(directory), false);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: first.reason }] }, ctx);
+  assert.equal(task.corrections, 0);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: retried.reason }] }, ctx);
+  const second = await controller.correction(task, {}, ctx);
+  assert.equal(second.decision, "block");
+  assert.match(second.reason, /REPLACE/);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: second.reason }] }, ctx);
+  assert.equal(await controller.correction(task, {}, ctx), undefined);
+  assert.equal(task.state, "INCOMPLETE");
+  assert.equal(task.corrections, 2);
+
+  const limited = { id: "limited", directory, corrections: 0, last: task.last };
+  controller.blockingContinuations.set(directory, { task: limited.id, count: 8 });
+  assert.equal(await controller.correction(limited, {}, ctx), undefined);
+  assert.equal(limited.state, "INCOMPLETE");
+  assert.match(limited.blocker, /no verified progress/);
+  const next = { id: "next", directory, corrections: 0, last: task.last };
+  assert.equal((await controller.correction(next, {}, ctx)).decision, "block");
+});
+
+test("cancelled or budget-limited recovery cannot dispatch a pending correction", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-cancel-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const controller = new EngineeringSession({});
+  const ctx = { cwd: directory };
+  const last = { status: "FAIL", source: "same",
+    failures: [{ name: "functional test", status: "FAIL", reason: "assertion failed" }] };
+  const cancelled = { directory, corrections: 0, last };
+  assert.equal(await controller.correction(cancelled, { signal: AbortSignal.abort() }, ctx), undefined);
+  assert.equal(cancelled.state, "CANCELLED");
+  assert.equal(cancelled.corrections, 0);
+
+  const delayed = { id: "delayed", directory, corrections: 0, last };
+  controller.tasks.set(directory, delayed);
+  const pending = await controller.correction(delayed, {}, ctx);
+  await controller.correction(delayed, { signal: AbortSignal.abort() }, ctx);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: pending.reason }] }, ctx);
+  assert.equal(delayed.state, "CANCELLED");
+  assert.equal(delayed.corrections, 0);
+
+  const capped = { id: "capped", directory, corrections: 1, maxCorrections: 1, last };
+  assert.equal(await controller.correction(capped, {}, ctx), undefined);
+  assert.equal(capped.state, "INCOMPLETE");
+  assert.equal(capped.corrections, 1);
+});
+
+test("native recovery continues with verified progress but stops after eight unproductive dispatches", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-progress-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const controller = new EngineeringSession({});
+  const ctx = { cwd: directory };
+  const task = { id: "progress", directory, corrections: 0 };
+  controller.tasks.set(directory, task);
+
+  for (let n = 0; n < 18; n++) {
+    task.last = { status: "FAIL", source: `source-${n}`, confirmed: Array.from({ length: n }, (_, i) => `check-${i}`),
+      failures: [{ name: `suite-${n}`, status: "FAIL", reason: "assertion failed" }] };
+    const result = await controller.correction(task, {}, ctx);
+    assert.equal(result.decision, "block");
+    await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+      content: result.reason }] }, ctx);
+  }
+  assert.equal(task.corrections, 18);
+  assert.equal(controller.blockingContinuations.get(directory).count, 0);
+
+  const stalled = { id: "stalled", directory, corrections: 0 };
+  controller.tasks.set(directory, stalled);
+  for (let n = 0; n < 9; n++) {
+    stalled.last = { status: "FAIL", source: `stalled-${n}`, confirmed: [],
+      failures: [{ name: `suite-${n}`, status: "FAIL", reason: "assertion failed" }] };
+    const result = await controller.correction(stalled, {}, ctx);
+    if (n === 8) {
+      assert.equal(result, undefined);
+      assert.equal(stalled.state, "INCOMPLETE");
+      assert.match(stalled.blocker, /no verified progress/);
+    } else {
+      assert.equal(result.decision, "block");
+      await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+        content: result.reason }] }, ctx);
+    }
+  }
+  assert.equal(stalled.corrections, 8);
 });
 
 test("technical plan revisions can add prerequisites while retaining approved checks and scopes", () => {

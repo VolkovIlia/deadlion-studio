@@ -60,11 +60,18 @@ def productive(root, server):
     assert task["corrections"] == 3 and sum(r["progress"] for r in task["recovery"]["recent"]) == 2
     assert (source / "candidate").read_text() == "abc\n"
 
+    policy.write_text(json.dumps({"checks": [checks_for("candidate", 4)]}))
+    report = trial(source, options, server, {0: write("candidate", "bad"), 3: write("candidate", "good")},
+                   "VERIFIED", 5)
+    task = json.loads((root / "state/deadlion" / report["task"] / "task.json").read_bytes())
+    assert [item["strategy"] for item in task["recovery"]["recent"]] == ["INVESTIGATE", "REPLACE"]
+    assert "REPLACE" in server.context[3]
+
     policy.write_text(json.dumps({"checks": [checks_for("candidate", 10)]}))
     report = trial(source, options, server, {0: write("candidate", "a"), 2: write("candidate", "b"),
                                             4: write("candidate", "a")}, "INCOMPLETE", None)
     task = json.loads((root / "state/deadlion" / report["task"] / "task.json").read_bytes())
-    assert task["recovery"]["recent"][-1]["cycle"], task["recovery"]
+    assert task["recovery"]["lastDecision"]["cycle"], task["recovery"]
 
     check = checks_for("candidate", 4)
     check["argv"][2] = ("from pathlib import Path; import time; text = Path('candidate').read_text(); "
@@ -339,6 +346,8 @@ def verifier_upgrade(root, server):
     last = max(path.glob("gate-*.json"), key=lambda file: file.stat().st_mtime_ns)
     evidence = json.loads(last.read_bytes())
     assert evidence["status"] == "NOT VERIFIED" and "verification inputs" in evidence["checks"][0]["reason"], result
+    assert str(oracle) in evidence["checks"][0]["reason"] and "requalification" in evidence["checks"][0]["reason"]
+    assert (path / "baseline.json").read_bytes() == baseline
 
 
 def import_recovery(root, server):

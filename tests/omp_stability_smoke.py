@@ -49,13 +49,15 @@ def coverage(source, env, server):
     make_component(source, "backend", 42)
     (source / "schemas").mkdir()
     approve(source, env, ["frontend"])
-    report = trial(source, env, server, {0: write("backend/logic.cjs", "module.exports = 0;\n")}, "INCOMPLETE", 3)
+    report = trial(source, env, server, {0: write("backend/logic.cjs", "module.exports = 0;\n")}, "INCOMPLETE", 4)
     assert report["coverage"][0]["status"] == "NOT VERIFIED"
+    assert "DECOMPOSE" in server.context[-1]
     assert any(c["status"] == "PASS" and c["coverage"]["paths"] == ["frontend"]
                for c in report["checks"] if c["name"].startswith("plan:"))
     (source / "backend/logic.cjs").write_text("module.exports = 42;\n")
-    report = trial(source, env, server, {0: write("schemas/shared.proto", 'syntax = "proto3";\n')}, "INCOMPLETE", 3)
+    report = trial(source, env, server, {0: write("schemas/shared.proto", 'syntax = "proto3";\n')}, "INCOMPLETE", 4)
     assert report["coverage"][0]["affectedComponents"] == ["backend", "frontend"]
+    assert "DECOMPOSE" in server.context[-1]
     approve(source, env, ["frontend", "backend"])
     report = trial(source, env, server, {0: write("backend/logic.cjs", "module.exports = 42; // preserved\n")}, "VERIFIED", None)
     assert report["coverage"][0]["status"] == "VERIFIED"
@@ -93,6 +95,7 @@ def ignored_input(source, env, server):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Transport) as server:
+        server.steps, server.context, server.calls, server.contracts = {}, [], 0, False
         threading.Thread(target=server.serve_forever, daemon=True).start()
         source, env = environment(Path(tmp), server)
         coverage(source, env, server)

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -47,17 +47,27 @@ test("independent verifier can reject a keep even with a claimed improvement", a
 });
 
 
-test("a missing mandatory gate returns diagnostic context through OMP advisory continuation", async () => {
+test("a missing mandatory gate refuses completion with an unverified verdict", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "dl-stop-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const previous = process.env.DL_VERDICT_FILE;
   process.env.DL_PERF_CONTRACT = join(cwd, "missing.json");
+  process.env.DL_VERDICT_FILE = join(cwd, "verdict.json");
   const handlers = {};
   try {
-    performance({ on(name, fn) { handlers[name] = fn; } });
-    const result = await handlers.session_stop({}, { cwd });
-    assert.equal(result.continue, true);
-    assert.equal(result.decision, undefined);
-    assert.match(result.additionalContext, /NOT VERIFIED/);
+    performance({ on(name, fn) { handlers[name] = fn; }, appendEntry() {} });
+    const ctx = { cwd, abort() {}, sessionManager: { getSessionId: () => "test", getBranch: () => [] } };
+    const started = await handlers.before_agent_start({ prompt: "Implement a change." }, ctx);
+    assert.match(started.message.content, /approved contract missing/i);
+    const result = await handlers.session_stop({}, ctx);
+    assert.equal(result.decision, "block");
+    assert.match(result.reason, /NOT VERIFIED/);
+    const verdict = JSON.parse(await readFile(process.env.DL_VERDICT_FILE, "utf8"));
+    assert.equal(verdict.state, "RECOVERING");
+    assert.equal(verdict.report.status, "NOT VERIFIED");
   } finally {
     delete process.env.DL_PERF_CONTRACT;
+    if (previous === undefined) delete process.env.DL_VERDICT_FILE;
+    else process.env.DL_VERDICT_FILE = previous;
   }
 });

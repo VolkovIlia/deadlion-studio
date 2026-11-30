@@ -1,0 +1,191 @@
+"""Exercise a long approved campaign in OMP RPC and native Goal modes."""
+from http.server import HTTPServer
+import json
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+
+from omp_engineering_smoke import PLUGIN, Transport
+from omp_recovery_smoke import checks_for, stage
+from omp_refactoring_smoke import prepare
+from omp_stability_smoke import environment, write
+
+
+def campaign_command(source, env, session, message):
+    result = subprocess.run(["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p", message],
+                            cwd=source, env=env, capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stderr[-1400:]
+
+
+def long_correction(root, server):
+    source, env = environment(root, server)
+    policy = root / "policy.json"
+    policy.write_text(json.dumps({"checks": [checks_for("candidate", n) for n in range(1, 19)]}))
+    env["DL_ENGINEERING_POLICY"] = str(policy)
+    server.steps = {n * 2: write("candidate", "x" * n + "\n") for n in range(19)}
+    server.context, server.calls = [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--seconds", "180",
+                             "Correct the candidate while preserving all approved checks."],
+                            cwd=source, env=env, text=True, capture_output=True, timeout=190)
+    verdict = json.loads(result.stdout)
+    assert result.returncode == 0 and verdict["state"] == "VERIFIED", (verdict, result.stderr[-1500:])
+    task = json.loads((root / "state/deadlion" / verdict["task"] / "task.json").read_bytes())
+    assert task["corrections"] == 18, task["corrections"]
+    assert (source / "candidate").read_text() == "x" * 18 + "\n"
+
+
+def changed_blocker(root, server):
+    source, env, session = prepare(root, server)
+    blocked = {"name": "configured candidate", "type": "functional", "scope": ["candidate"],
+               "argv": ["python3", "-c",
+                        "from pathlib import Path; import sys; assert Path(sys.argv[1]).read_text() == 'ready'",
+                        "settings.txt"]}
+    checks = [blocked, checks_for("settings.txt", 1), checks_for("result.txt", 1)]
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
+    plan = "# Reconsider blocker\nGoal: Complete the approved stages\nStatus: approved\n\n"
+    plan += stage("T1", "candidate", "Verify configured candidate", "—", blocked["name"]) + "\n"
+    plan += stage("T2", "settings.txt", "Provide settings", "—", checks[1]["name"]) + "\n"
+    plan += stage("T3", "result.txt", "Integrate the result", "T1", checks[2]["name"])
+    (source / "plan.md").write_text(plan)
+
+    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
+    original = json.loads((directory / "plan-state.json").read_bytes())
+    campaign_command(source, env, session, "/deadlion refactor run")
+    visited, written = [], set()
+
+    def steps(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        identifier = json.loads(reservation.read_bytes())["id"]
+        if not visited or visited[-1] != identifier:
+            visited.append(identifier)
+        if identifier == "T1" and visited.count("T1") == 2 and identifier not in written:
+            written.add(identifier)
+            return write("candidate", "configured\n")
+        if identifier == "T2" and identifier not in written:
+            written.add(identifier)
+            return write("settings.txt", "ready")
+        if identifier == "T3" and identifier not in written:
+            written.add(identifier)
+            return write("result.txt", "complete")
+
+    server.steps, server.context, server.calls = steps, [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "120",
+                             "Continue the approved engineering mission."],
+                            cwd=source, env=env, capture_output=True, text=True, timeout=130)
+    verdict = json.loads(result.stdout)
+    if result.returncode != 0 or verdict["state"] != "VERIFIED":
+        deferrals = [json.loads(path.read_bytes()) for path in (directory / "deferrals").glob("*.json")]
+        raise AssertionError((verdict, result.stderr[-1500:], visited, deferrals))
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert visited == ["T1", "T2", "T1", "T3"], visited
+    assert current["id"] == original["id"] and current["baseline"] == original["baseline"]
+    assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3"}
+    assert len(list((directory / "deferrals").glob("*.json"))) == 1
+    assert len(list((directory / "reactivations").glob("*.json"))) == 1
+    assert (directory / "final-receipt.json").is_file()
+
+
+def long_campaign(root, server, goal=False):
+    source, env, session = prepare(root, server)
+    checks = [checks_for(f"part-{n:02}.txt", 1) for n in range(1, 13)]
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
+    plan = "# Long mission\nGoal: Verify all independent parts\nStatus: approved\n\n"
+    plan += "\n".join(stage(f"T{n}", f"part-{n:02}.txt", f"Verify part {n}", "—", checks[n - 1]["name"])
+                      for n in range(1, 13))
+    (source / "plan.md").write_text(plan)
+
+    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
+    original = json.loads((directory / "plan-state.json").read_bytes())
+    campaign_command(source, env, session, "/deadlion refactor run")
+    attempts = {}
+
+    def steps(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        active = json.loads(reservation.read_bytes())
+        number = int(active["id"][1:])
+        attempt = attempts.get(number, 0)
+        attempts[number] = attempt + 1
+        if attempt == 0:
+            return write(f"part-{number:02}.txt", "" if number in (1, 6) else "verified\n")
+        if attempt == 2 and number in (1, 6):
+            return write(f"part-{number:02}.txt", "verified\n")
+
+    server.steps, server.context, server.calls = steps, [], 0
+    if goal:
+        verdict = long_goal(source, env, session, root)
+    else:
+        result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "180",
+                                 "Continue the approved engineering mission."],
+                                cwd=source, env=env, text=True, capture_output=True, timeout=190)
+        verdict = json.loads(result.stdout)
+        assert result.returncode == 0, (verdict, result.stderr[-1500:])
+    assert verdict["state"] == "VERIFIED", verdict
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["status"] == "COMPLETED" and len(current["results"]) == 12, current
+    assert current["id"] == original["id"] and current["baseline"] == original["baseline"]
+    assert attempts[1] >= 3 and attempts[6] >= 3
+    assert (directory / "final-receipt.json").is_file()
+
+
+def long_goal(source, env, session, root):
+    profile = Path(env["PI_CODING_AGENT_DIR"]) / "config.yml"
+    with profile.open("a") as stream:
+        stream.write("goal:\n  enabled: true\n  continuationModes: [rpc]\n")
+    verdict = root / "long-goal-verdict.json"
+    events = queue.Queue()
+    process = subprocess.Popen(["omp", "--mode", "rpc", "--offline", "--no-judge", "--no-spotlight", "--resume", session],
+                               cwd=source, env={**env, "DL_VERDICT_FILE": str(verdict)}, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+    def receive():
+        for line in process.stdout:
+            try:
+                events.put(json.loads(line))
+            except ValueError:
+                continue
+
+    def until(predicate):
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            event = events.get(timeout=max(.01, deadline - time.monotonic()))
+            if predicate(event):
+                return event
+        raise AssertionError("No matching OMP goal event")
+
+    threading.Thread(target=receive, daemon=True).start()
+    try:
+        until(lambda event: event.get("type") == "ready")
+        process.stdin.write(json.dumps({"type": "goal", "op": "create", "id": "create",
+                                        "objective": "Continue the approved engineering mission."}) + "\n")
+        process.stdin.flush()
+        response = until(lambda event: event.get("type") == "response" and event.get("id") == "create")
+        assert response["success"], response
+        until(lambda event: event.get("type") == "session_settled" and verdict.exists())
+        return json.loads(verdict.read_bytes())
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    with HTTPServer(("127.0.0.1", 0), Transport) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for goal in (False, True):
+            with tempfile.TemporaryDirectory(prefix="deadlion-long-") as directory:
+                long_campaign(Path(directory), server, goal)
+                print("PASSED", "native Goal" if goal else "unattended RPC", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-correction-") as directory:
+            long_correction(Path(directory), server)
+            print("PASSED 18 productive corrections in one task", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-blocker-") as directory:
+            changed_blocker(Path(directory), server)
+            print("PASSED reconsideration of a changed blocker", flush=True)

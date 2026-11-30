@@ -4,9 +4,9 @@ Install or upgrade through OMP Marketplace. For a locally linked release, verify
 
 ## OMP ownership and integration
 
-OMP owns model turns, native Goals, permissions, cancellation and Autoresearch. SlopZero records a separate engineering verdict. An actionable failure supplies recovery context through OMP advisory continuation. A repeated failure with exhausted strategies yields `INCOMPLETE`. Verification setup failures leave native OMP tools available. Explicit cancellation and configured global budget limits still stop the run.
+OMP owns model turns, native Goals, permissions, cancellation and Autoresearch. SlopZero records a separate engineering verdict. An actionable failure refuses completion through OMP's `session_stop` block and supplies recovery context. At most eight dispatched recovery continuations without verified progress are allowed per task and user prompt; after that, the task is recorded as resumable `INCOMPLETE` or a safe independent milestone is selected. Verified progress resets this consecutive limit. A verified or safely deferred milestone can also refuse completion once to advance to the next approved stage. A repeated failure with exhausted strategies yields `INCOMPLETE`. Verification setup failures leave native OMP tools available. Explicit cancellation and configured global budget limits still stop the run.
 
-OMP controls when its Goals continue, including the RPC `goal.continuationModes` setting and the limit of eight advisory continuations. The agent runs `deadlion_verify` during the active turn to receive failures and advance campaigns. An unattended invocation that settles before a complete receipt returns a nonzero code. [OMP extension lifecycle](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/extensions.md) · [OMP RPC goals and settlement](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
+OMP controls when its Goals continue, including the RPC `goal.continuationModes` setting and the limit of eight advisory continuations. OMP's stop-hook continuation is hidden; it does not generate the yellow native todo reminder or modify the user's todo list. The agent runs `deadlion_verify` during the active turn to receive failures and advance campaigns. An unattended invocation that settles before a complete receipt returns a nonzero code. [OMP extension lifecycle](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/extensions.md) · [OMP RPC goals and settlement](https://github.com/can1357/oh-my-pi/blob/v19.2.1/docs/rpc.md)
 
 ## Execution policy and user controls
 
@@ -27,11 +27,13 @@ Use `/deadlion budget` to inspect the remaining budget. To adjust it between run
 
 The gate persists scoped check outcomes before choosing another action. The record includes the failure category, diagnosis, signature, recommendation, relevant checkout identity and receipt. Failure categories distinguish implementation, verification, performance, architecture, tools, environment, planning and resource interruptions. Recovery recommends correcting the defect, inspecting the environment or oracle, reconsidering the representation or workload, splitting the work, using the long-check tool, replanning or deferring. The main agent can use existing Computer Science, profiling, scaling and LSP tools, or delegate focused investigation through OMP. The independent evaluator and application contracts are unchanged.
 
-A new passing check or an improved measured deficit relative to the recorded best counts as evidence. A first distinct diagnosis can justify investigation. Changed source bytes, reworded messages and alternating already-seen check outcomes cannot renew the same strategy. Normalized diagnostic signatures and a short history detect repeated states and A/B cycles. Bounded recent summaries keep sessions compact. Full gate receipts remain in the existing evidence store. Recovery derives its recommendations from the result and leaves the engineering choice to the agent. Scripted tests exercise the mechanism and do not evaluate a model's reasoning.
+A new passing check or an improved measured deficit relative to the recorded best counts as evidence. A first distinct diagnosis can justify investigation. Changed source bytes, reworded messages and alternating already-seen check outcomes cannot renew the same strategy. Normalized diagnostic signatures and a short history detect repeated states and A/B cycles. A selected strategy counts as dispatched only when its uniquely identified continuation appears in OMP's model context; a continuation the host does not schedule does not consume an attempt. Bounded recent summaries keep sessions compact. Full gate receipts remain in the existing evidence store. Recovery derives its recommendations from the result and leaves the engineering choice to the agent. Scripted tests exercise the mechanism and do not evaluate a model's reasoning.
 
 An expired technical verifier operation produces a local check failure with its actual command name and cause. It does not mark the result verified or expire the mission. The remaining analysis envelope and other applicable checks stay available. Mandatory coverage, structural ratchets, approval identity, performance contracts and final workspace fingerprints still apply.
 
-A repeated LSP failure can still produce an OMP continuation when the recovery strategy has an unused alternative. Repetition after the available strategies are exhausted and detected cycles defer the stage when independent work is available. Otherwise the engineering result stays incomplete. OMP still owns continuation, cancellation and the configured resource limits.
+A repeated failure can still produce an OMP continuation when the recovery strategy has an unused alternative. Repetition after the available strategies are exhausted and detected cycles defer the stage when independent work is available. Otherwise the engineering result stays incomplete. OMP still owns continuation, cancellation and the configured resource limits.
+
+For a deferred stage, Deadlion records the failure receipt and any missing project-relative file explicitly named both in the failed check's arguments and its diagnostic. After an independent stage advances the verified checkpoint, a change to that recorded file makes the deferred stage eligible again. Unrelated edits do not trigger it; cancelled stages and stages with unverified prerequisites stay excluded. Other blocker types, including missing executables and toolchain changes, are not automatically reconsidered.
 
 ### Autonomous verification
 
@@ -73,6 +75,8 @@ When the installed integration changes during a running OMP process, Deadlion re
 
 The restarted process runs the gate against the original baseline with the updated integration. A fresh receipt records both integration identities. The Core, analyzer executables, pinned policy and verification inputs must still match. If OMP restores a native Goal as paused, resume it with its native control. A campaign's final receipt must match the loaded verifier.
 
+When a pinned tool or verification input changes, the gate identifies the changed tool names or input paths and remains `NOT VERIFIED`. Restore the pinned inputs to continue the same task. Requalifying changed inputs against the original baseline is not yet supported; changing an oracle or policy is never silently approved.
+
 Recovery runs within an active OMP session and its existing permissions. Missing dependencies or unsatisfied requirements leave the result incomplete when available alternatives run out. Scripted transport validates this lifecycle and the evidence checks.
 
 ## Reproduce
@@ -80,11 +84,12 @@ Recovery runs within an active OMP session and its existing permissions. Missing
 ```sh
 node --test tests/test_*_omp.mjs
 python3 tests/omp_recovery_smoke.py
+python3 tests/omp_long_campaign_smoke.py
 python3 tests/omp_refactoring_smoke.py
 python3 tests/omp_engineering_smoke.py
 python3 tests/omp_task_input_smoke.py
 ```
 
-The live recovery fixture uses OMP and scripted loopback transport. It asserts more than two productive corrections, cycle detection, operation timeout recovery, deferred and waiting stages, independent work, controlled decomposition and final verification, original baseline retention, budget extension, preservation of dirty worktrees and native Goal continuity. GitHub CI includes the recovery fixture for the two pinned OMP versions.
+The live recovery fixture uses OMP and scripted loopback transport. It asserts more than two productive corrections, cycle detection, operation timeout recovery, deferred and waiting stages, independent work, controlled decomposition and final verification, original baseline retention, budget extension, preservation of dirty worktrees and native Goal continuity. The long-campaign fixture checks twelve milestones and recoverable failures in unattended RPC and native Goal modes, eighteen productive corrections within one task in RPC mode, and automatic reconsideration after a missing configuration file is provided. GitHub CI includes these fixtures for its pinned OMP versions.
 
 The import recovery fixture deliberately tries a grouping that drops failures, fixes it after the verifier rejects it, invalidates the first passing receipt with a source edit and reruns verification before delivery. The receipt-transfer fixture uses two actual OMP processes against one checkout. The Pyright recovery fixture continues after a repeated failure, repairs the file, verifies fresh diagnostics and checks that a subsequent source edit invalidates the result. The campaign fixture starts and advances stages through model tools. [Release test results](https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.7)

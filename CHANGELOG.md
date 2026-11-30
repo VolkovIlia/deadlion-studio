@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Use bounded native OMP stop-hook refusals for recovery and milestone advancement. Track dispatched strategies separately from selections, and deliver an unused alternative after a repeated non-LSP failure.
+- Continue productive corrections without consuming OMP's advisory allowance; stop after eight dispatched corrections without verified progress and retain a resumable incomplete result.
+- Identify changed verification input paths and tools when a pinned environment no longer matches, without accepting the changed inputs.
+- Reconsider deferred milestones when a verified independent stage changes a missing project-relative input identified by the failed check.
+
 [4.6.9] - 2026-11-29
 
 - Accept lifecycle capability evidence from the active OMP runtime instead of blocking unknown OMP versions on a static version allowlist. Other compatibility capabilities remain unverified unless independently tested. [Issue #5](https://github.com/VolkovIlia/deadlion-studio/issues/5)

@@ -110,8 +110,8 @@ export function campaignPlanPath(args) {
 async function replan(controller, task, ctx, args, signal) {
   if (!task?.autonomous || !task.refactor || !args.plan || !args.reason)
     throw new Error("An active campaign milestone, plan and rationale are required for replanning");
-  if (task.last?.receipt && task.last?.failures?.length && task.recovery?.recent.at(-1)?.receipt !== task.last.receipt)
-    recoveryDecision(task, task.last);
+  if (task.last?.receipt && task.last?.failures?.length && task.recovery?.lastDecision?.receipt !== task.last.receipt)
+    recoveryDecision(task, task.last, { dispatch: false });
   await adoptTechnicalPlan(task, args.plan, args.reason, ctx);
   task.stageDeferred = true;
   await persist(task);
