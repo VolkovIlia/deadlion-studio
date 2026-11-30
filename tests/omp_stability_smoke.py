@@ -207,6 +207,39 @@ def cargo_split_suite(source, env, server):
     assert not any(check["name"] == "composed functional suite rust-audit" for check in report["checks"])
 
 
+def cargo_integration_identity(source, env, server):
+    (source / "src").mkdir()
+    (source / "tests").mkdir()
+    (source / ".gitignore").write_text("/target/\n/Cargo.lock\n")
+    (source / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n')
+    (source / "src/lib.rs").write_text("pub fn value() -> u8 { 0 }\n")
+    (source / "tests/first.rs").write_text(
+        "#[test] fn regular() { assert!(fixture::value() <= 2); }\n"
+        "#[test] #[ignore] fn shared() { assert!(fixture::value() <= 2); }\n")
+    (source / "tests/second.rs").write_text("#[test] fn shared() { assert!(fixture::value() <= 2); }\n")
+    fixture.git(source, "add", ".")
+    fixture.git(source, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "integration fixture")
+    policy = source.parent / "integration-policy.json"
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(policy)}
+    checks = [
+        {"name": "normal", "type": "functional", "argv": ["cargo", "test", "--offline", "--test", "first"],
+         "scope": ["src/lib.rs"], "testGroup": "integration", "expectedSkipped": ["shared"]},
+        {"name": "audit", "type": "functional",
+         "argv": ["cargo", "test", "--offline", "--test", "first", "--", "--ignored"],
+         "scope": ["src/lib.rs"], "testGroup": "integration", "verifiesSkipped": ["shared"]},
+    ]
+    policy.write_text(json.dumps({"checks": checks, "maxCorrections": 0}))
+    report = trial(source, split_env, server, {0: write("src/lib.rs", "pub fn value() -> u8 { 1 }\n")}, "VERIFIED", None)
+    assert any(check["name"] == "composed functional suite integration" and check["status"] == "PASS"
+               for check in report["checks"])
+    checks[0]["argv"] = ["cargo", "test", "--offline", "--tests"]
+    checks[1]["argv"] = ["cargo", "test", "--offline", "--tests", "--", "--ignored"]
+    policy.write_text(json.dumps({"checks": checks, "maxCorrections": 0}))
+    report = trial(source, split_env, server, {0: write("src/lib.rs", "pub fn value() -> u8 { 2 }\n")}, "INCOMPLETE", None)
+    assert not any(check["name"] == "composed functional suite integration" for check in report["checks"])
+    assert next(row for row in report["coverage"] if row["path"] == "src/lib.rs")["status"] == "NOT VERIFIED"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Transport) as server:
         server.steps, server.context, server.calls, server.contracts = {}, [], 0, False
@@ -220,3 +253,7 @@ if __name__ == "__main__":
         rust_root.mkdir()
         rust_source, rust_env = environment(rust_root, server)
         cargo_library_scope(rust_source, rust_env, server)
+        integration_root = Path(tmp) / "integration"
+        integration_root.mkdir()
+        integration_source, integration_env = environment(integration_root, server)
+        cargo_integration_identity(integration_source, integration_env, server)

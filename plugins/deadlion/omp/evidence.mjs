@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
 import { scopeList } from "./coverage.mjs";
+import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
 
 export const scripts = fileURLToPath(new URL("../skills/performance/scripts/", import.meta.url));
@@ -258,8 +259,8 @@ function validateSplitPair(name, checks) {
   if (checks.length !== 2 || !base || !audit ||
       JSON.stringify([...base.expectedSkipped].sort()) !== JSON.stringify([...audit.verifiesSkipped].sort()) ||
       JSON.stringify([...base.scope].sort()) !== JSON.stringify([...audit.scope].sort()) ||
-      JSON.stringify(base.argv) === JSON.stringify(audit.argv))
-    throw new Error("split test group " + name + " requires one matching default run and one distinct ignored-test audit");
+      (base.cwd ?? ".") !== (audit.cwd ?? ".") || !sameCargoAudit(base.argv, audit.argv))
+    throw new Error("split test group " + name + " requires matching Cargo targets and working directory with an --ignored audit");
 }
 
 function validateUniqueChecks(policy) {
