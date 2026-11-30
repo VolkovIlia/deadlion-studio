@@ -156,10 +156,13 @@ def campaign(root, server, replan=False, dirty=False):
         assert "Unverified milestone edits remain" in verdict["reason"]
         assert (source / "broken.txt").read_text() == "unverified candidate\n"
     else:
-        sent = {"T2": False, "T3": False}
+        sent = {"T1": False, "T2": False, "T3": False}
 
         def steps(_step, request):
             messages = json.dumps(request["messages"])
+            if sent["T2"] and not sent["T1"] and "Verify the blocked component" in messages:
+                sent["T1"] = True
+                return write("broken.txt", "verified blocked component\n")
             if not sent["T2"] and "Improve the independent component" in messages:
                 sent["T2"] = True
                 return write("recovered-config.txt", "available\n")
@@ -171,7 +174,7 @@ def campaign(root, server, replan=False, dirty=False):
         current = json.loads((directory / "plan-state.json").read_bytes())
         assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3"}, current
         assert all(current["milestones"][stage] == "VERIFIED" for stage in ("T1", "T2", "T3"))
-        assert sent == {"T2": True, "T3": True}
+        assert sent == {"T1": True, "T2": True, "T3": True}
         assert list((directory / "reactivations").glob("*.json"))
         assert (directory / "final-receipt.json").is_file()
     assert initial["id"] == current["id"] and initial["baseline"] == current["baseline"]
