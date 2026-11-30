@@ -29,6 +29,15 @@ test("scope checks do not transfer a performance result to other components", as
     ["VERIFIED", "NOT VERIFIED", "NOT VERIFIED"]);
   const integration = { status: "PASS", coverage: { type: "functional", paths: ["auth", "parse"] } };
   assert.ok(coverageFor(area, [oracle, integration]).every(row => row.status === "VERIFIED"));
+  const attested = coverageFor(area, [{
+    name: "functional tests", status: "PASS", data: { code: 0 },
+    coverage: { type: "functional", paths: ["parse"], argv: ["cargo", "test"], scopeBasis: "operator-attested" },
+  }])[0];
+  assert.equal(attested.evidenceLevel, "EXECUTED CHECK; PATH SCOPE OPERATOR-ATTESTED");
+  assert.deepEqual(attested.evidence, [{
+    check: "functional tests", type: "functional", declaredScope: ["parse"], argv: ["cargo", "test"], exitCode: 0,
+    applicability: "APPLICABLE",
+  }]);
   const composedArea = changedArea(["src/lib.rs", "scripts/package.sh"], { "Cargo.toml": [] });
   const composedRust = { status: "PASS", coverage: { type: "functional", paths: ["."],
     argv: ["cargo", "test", "--workspace", "--lib"], scopeBasis: "composed approved split suite" } };
@@ -45,6 +54,7 @@ test("cargo library scope alone does not certify scripts, data or receipts", asy
     argv: ["/usr/bin/cargo", "test", "--workspace", "--lib"] } };
   assert.deepEqual(coverageFor(area, [cargo]).map(row => row.status),
     ["VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED"]);
+  assert.equal(coverageFor(area, [cargo])[1].evidence[0].applicability, "INSUFFICIENT EVIDENCE TYPE");
   assert.match(coverageFor(area, [cargo])[1].reason, /does not demonstrate/);
   const independent = { status: "PASS", coverage: { type: "functional", paths: ["scripts/package.sh"],
     argv: ["sh", "verify-package.sh"] } };
@@ -59,9 +69,21 @@ test("cargo library scope alone does not certify scripts, data or receipts", asy
   const metadataReport = coverageFor(metadata, [broad]);
   assert.ok(metadataReport.every(row => row.status === "NOT VERIFIED"));
   assert.ok(metadataReport.every(row => /separately approved executable artifact check/.test(row.reason)));
-  const artifact = { status: "PASS", coverage: { type: "artifact", exact: true, paths: metadata.map(row => row.path),
-    requirement: "validate receipt schema", argv: ["python3", "validate.py"] } };
-  assert.ok(coverageFor(metadata, [artifact]).every(row => row.status === "VERIFIED"));
+  const artifact = {
+    name: "plan: validate receipt schema", status: "PASS", data: { code: 0 },
+    coverage: { type: "artifact", exact: true, paths: metadata.map(row => row.path),
+      requirement: "validate receipt schema", argv: ["python3", "validate.py"], execution: { exitCode: 0 } },
+  };
+  const artifactCoverage = coverageFor(metadata, [artifact]);
+  assert.ok(artifactCoverage.every(row => row.status === "VERIFIED"));
+  assert.ok(artifactCoverage.every(row => row.evidenceLevel === "EXECUTABLE ARTIFACT CHECK"));
+  const unboundArtifact = { ...artifact, coverage: { ...artifact.coverage, execution: undefined } };
+  const unboundReport = coverageFor(metadata, [unboundArtifact]);
+  assert.ok(unboundReport.every(row => row.status === "NOT VERIFIED"));
+  assert.ok(unboundReport.every(row => row.evidence[0].applicability === "INSUFFICIENT EVIDENCE TYPE"));
+  const presenceOnly = { ...artifact, coverage: { ...artifact.coverage,
+    paths: [metadata[0].path], argv: ["test", "-f", metadata[0].path] } };
+  assert.equal(coverageFor([metadata[0]], [presenceOnly])[0].status, "NOT VERIFIED");
 });
 
 test("ratchet and DAG reject worsening limits and conflicting owners", async () => {
