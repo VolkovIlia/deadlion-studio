@@ -14,7 +14,8 @@ def environment(root, server, plugin=PLUGIN):
     profile, source = fixture.setup(root, server.server_port)
     config = profile / "config.yml"
     config.write_text(config.read_text() + "startup:\n  setupWizard: false\n")
-    env = {**os.environ, "HOME": str(root), "PI_CONFIG_DIR": str(root / ".omp"),
+    rustup_home = os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    env = {**os.environ, "HOME": str(root), "RUSTUP_HOME": rustup_home, "PI_CONFIG_DIR": str(root / ".omp"),
            "PI_CODING_AGENT_DIR": str(profile), "XDG_STATE_HOME": str(root / "state"),
            "FIXTURE_API_KEY": "unused"}
     env.pop("DL_ENGINEERING_POLICY", None)
