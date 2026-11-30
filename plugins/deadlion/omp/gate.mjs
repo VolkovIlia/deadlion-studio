@@ -8,7 +8,7 @@ import { approvalHash, changes, digest, integrationFingerprint, inventory, limit
 import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
-import { testResult } from "./test-result.mjs";
+import { composeTestEvidence, testResult } from "./test-result.mjs";
 import { compatibility } from "./omp-compat.mjs";
 import { verifyMilestone } from "./refactor.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
@@ -303,7 +303,7 @@ async function approvedCommands(task, checks, run, area) {
   }
   if (task.policy.tests) {
     await run("functional tests", task.policy.tests, false);
-    bindTestEvidence(checks.at(-1), task.policy.tests, task.policy.testsScope ?? []);
+    bindTestEvidence(checks.at(-1), { argv: task.policy.tests, scope: task.policy.testsScope ?? [] });
   }
   for (const step of task.policy.checks ?? []) {
     if (!neededInMilestone(task, step, area)) continue;
@@ -311,12 +311,15 @@ async function approvedCommands(task, checks, run, area) {
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
     await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
-    if (step.type === "functional") bindTestEvidence(result, step.argv, step.scope ?? [], step.requireTestCount);
+    if (step.type === "functional") bindTestEvidence(result, step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
     else result.coverage = { type: step.type ?? "policy", paths: step.scope ?? [], argv: step.argv };
   }
+  const composed = composeTestEvidence(task.policy, checks);
+  checks.push(...composed);
+  bindComposedPolicyTests(task.policy, checks, composed);
 }
 
 function neededInMilestone(task, check, area) {
@@ -326,12 +329,59 @@ function neededInMilestone(task, check, area) {
   return check.scope.some(scope => targets.some(path => contains(scope, path) || contains(path, scope)));
 }
 
-function bindTestEvidence(check, argv, paths, requireCount) {
-  const stats = testResult(argv, check.data.stdout + "\n" + check.data.stderr, requireCount);
-  check.coverage = { type: "functional", paths, scopeBasis: "operator-attested", argv, execution: stats };
+function bindTestEvidence(check, step) {
+  const stats = testResult(step.argv, check.data.stdout + "\n" + check.data.stderr,
+    step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped));
+  if (step.expectedSkipped) return bindExpectedSkipped(check, step, stats);
+  if (step.verifiesSkipped) return bindIgnoredAudit(check, step, stats);
+  check.coverage = { type: "functional", paths: step.scope ?? [], scopeBasis: "operator-attested",
+    argv: step.argv, execution: stats };
   if (check.status === "PASS" && (stats.incomplete || stats.passed === 0)) {
     check.status = "NOT VERIFIED";
     check.reason = "No complete nonempty test run was observed";
+  }
+}
+
+function bindExpectedSkipped(check, step, stats) {
+  const expected = [...step.expectedSkipped].sort();
+  const observed = [...(stats.skippedNames ?? [])].sort();
+  check.coverage = testStageCoverage(step, "base", stats);
+  if (check.status === "PASS" && stats.passed > 0 && JSON.stringify(expected) === JSON.stringify(observed)) {
+    check.status = "WARNING";
+    check.reason = "Expected ignored tests require the paired audit command.";
+    return;
+  }
+  check.status = "NOT VERIFIED";
+  check.reason = "Observed ignored tests do not exactly match the approved identities.";
+}
+
+function bindIgnoredAudit(check, step, stats) {
+  check.coverage = testStageCoverage(step, "audit", stats);
+  const verified = step.verifiesSkipped.every(name => stats.passedNames?.includes(name));
+  if (check.status === "PASS" && stats.passed > 0 && !stats.incomplete && verified) return;
+  check.status = "NOT VERIFIED";
+  check.reason = "The audit run did not pass every approved ignored test.";
+}
+
+function testStageCoverage(step, role, stats) {
+  return { type: "test-stage", role, testGroup: step.testGroup,
+    paths: step.scope, argv: step.argv, execution: stats };
+}
+
+function bindComposedPolicyTests(policy, checks, composed) {
+  const general = checks.find(check => check.name === "functional tests");
+  if (!policy.tests || general?.status !== "NOT VERIFIED") return;
+  const observed = testResult(policy.tests, general.data.stdout + "\n" + general.data.stderr, true);
+  if (!observed.passed || !observed.incomplete) return;
+  for (const suite of composed) {
+    const [baseName] = suite.coverage.checks;
+    const base = policy.checks.find(step => "plan: " + step.name === baseName);
+    const expected = suite.coverage.execution.expectedSkipped;
+    if (!base || JSON.stringify(base.argv) !== JSON.stringify(policy.tests) ||
+        JSON.stringify([...observed.skippedNames].sort()) !== JSON.stringify([...expected].sort())) continue;
+    general.status = "WARNING";
+    general.reason = "Expected ignored tests are covered by the passing paired split suite.";
+    return;
   }
 }
 

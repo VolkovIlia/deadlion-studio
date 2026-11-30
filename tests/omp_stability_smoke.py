@@ -119,7 +119,9 @@ def cargo_library_scope(source, env, server):
     (source / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n')
     (source / "src/lib.rs").write_text("#[test]\nfn invariant() { assert_eq!(2 + 2, 4); }\n")
     (source / "scripts/package.sh").write_text("#!/bin/sh\nexit 0\n")
-    subprocess.run(["cargo", "test", "--offline", "--lib"], cwd=source, env=env, check=True, capture_output=True)
+    cargo = subprocess.run(["cargo", "test", "--offline", "--lib"], cwd=source, env=env,
+                           text=True, capture_output=True)
+    assert cargo.returncode == 0, cargo.stderr or cargo.stdout
     fixture.git(source, "add", ".")
     fixture.git(source, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "rust fixture")
     policy = source.parent / "rust-policy.json"
@@ -151,6 +153,58 @@ def cargo_library_scope(source, env, server):
     assert check["coverage"]["requirement"] == "Build an archive and verify its exact payload."
     assert check["coverage"]["execution"]["exitCode"] == 0
     assert next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")["status"] == "VERIFIED"
+
+    cargo_split_suite(source, env, server)
+
+
+def cargo_split_suite(source, env, server):
+    split_policy = source.parent / "rust-split-policy.json"
+    ignored = "tests::ignored_oracle"
+    checks = [
+        {"name": "normal Rust suite", "type": "functional", "argv": ["cargo", "test", "--offline", "--lib"],
+         "scope": ["src/lib.rs"], "testGroup": "rust-audit", "expectedSkipped": [ignored]},
+        {"name": "ignored Rust audit", "type": "functional",
+         "argv": ["cargo", "test", "--offline", "--lib", "--", "--ignored"],
+         "scope": ["src/lib.rs"], "testGroup": "rust-audit", "verifiesSkipped": [ignored]},
+    ]
+    split_policy.write_text(json.dumps({"tests": ["cargo", "test", "--offline", "--lib"], "testsScope": ["."],
+                                        "checks": checks, "maxCorrections": 0}))
+    valid_suite = ("pub fn answer() -> u8 { 42 }\n"
+                   "#[cfg(test)] mod tests {\n"
+                   "    #[test] fn regular() { assert_eq!(super::answer(), 42); }\n"
+                   "    #[test] #[ignore = \"exhaustive audit\"] fn ignored_oracle() "
+                   "{ assert_eq!(super::answer(), 42); }\n"
+                   "}\n")
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(split_policy)}
+    report = trial(source, split_env, server, {0: write("src/lib.rs", valid_suite)}, "VERIFIED", None)
+    assert next(row for row in report["coverage"] if row["path"] == "src/lib.rs")["status"] == "VERIFIED"
+    assert any(check["name"] == "composed functional suite rust-audit" and check["status"] == "PASS"
+               for check in report["checks"])
+    assert next(check for check in report["checks"] if check["name"] == "functional tests")["status"] == "WARNING"
+
+    mismatch_policy = source.parent / "rust-split-mismatch-policy.json"
+    mismatch_policy.write_text(json.dumps({"tests": ["cargo", "test", "--offline", "--lib"], "testsScope": ["."],
+                                           "checks": checks, "maxCorrections": 0}))
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(mismatch_policy)}
+    changed_suite = valid_suite.replace("42", "43")
+    changed_suite = changed_suite.replace(
+        "}\n", "    #[test] #[ignore = \"unexpected\"] fn unexpected_skip() "
+        "{ assert_eq!(super::answer(), 43); }\n}\n", 1)
+    report = trial(source, split_env, server, {0: write("src/lib.rs", changed_suite)}, "INCOMPLETE", None)
+    assert not any(check["name"] == "composed functional suite rust-audit" for check in report["checks"])
+    assert next(row for row in report["coverage"] if row["path"] == "src/lib.rs")["status"] == "NOT VERIFIED"
+
+    failing_policy = source.parent / "rust-split-failing-policy.json"
+    failing_policy.write_text(json.dumps({"tests": ["cargo", "test", "--offline", "--lib"], "testsScope": ["."],
+                                          "checks": checks, "maxCorrections": 0}))
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(failing_policy)}
+    failing_audit = valid_suite.replace("42", "43").replace(
+        "fn ignored_oracle() { assert_eq!(super::answer(), 43); }",
+        "fn ignored_oracle() { assert_eq!(super::answer(), 0); }")
+    report = trial(source, split_env, server, {0: write("src/lib.rs", failing_audit)}, "INCOMPLETE", None)
+    audit = next(check for check in report["checks"] if check["name"] == "plan: ignored Rust audit")
+    assert audit["status"] in {"FAIL", "NOT VERIFIED"}
+    assert not any(check["name"] == "composed functional suite rust-audit" for check in report["checks"])
 
 
 if __name__ == "__main__":

@@ -78,6 +78,7 @@ def unborn_campaign(root, server):
     assert all(json.loads((root / "state/deadlion" / row["task"] / "task.json").read_bytes())["maxCorrections"] == 5
                for row in current["results"].values())
     assert current["status"] == "COMPLETED" and report["status"] == "VERIFIED"
+    assert report["mission"]["externalAcceptance"]["status"] == "NOT_RUN"
     assert set(current["results"]) == {"T1", "T2"} and (directory / "global.json").read_bytes() == baseline
     assert (project / "user-notes.txt").read_text() == "preserve dirty data\n"
 
@@ -190,6 +191,110 @@ def long_campaign(root, server, goal=False):
     assert (directory / "final-receipt.json").is_file()
 
 
+def split_suite_campaign(root, server):
+    source, env, session = prepare(root, server)
+    rust = configure_split_suite(source, env)
+    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    directory, = (path for path in (root / "state/deadlion/refactoring").iterdir() if path.is_dir())
+    original = json.loads((directory / "plan-state.json").read_bytes())
+    campaign_command(source, env, session, "/deadlion refactor run")
+    verdict = run_split_campaign(source, env, session, directory, server, rust)
+    assert verdict["state"] == "VERIFIED", verdict
+    verify_split_campaign(source, env, session, directory, original)
+
+
+def configure_split_suite(source, env):
+    (source / "src").mkdir()
+    (source / ".gitignore").write_text("/target/\n/Cargo.lock\n")
+    (source / "Cargo.toml").write_text(
+        '[package]\nname = "mission-fixture"\nversion = "0.1.0"\nedition = "2021"\n')
+    (source / "src/lib.rs").write_text(
+        "pub fn answer() -> u8 { 0 }\n"
+        "#[cfg(test)] mod tests {\n"
+        "    #[test] fn regular() { assert_eq!(super::answer(), 0); }\n"
+        "    #[test] #[ignore = \"exhaustive audit\"] fn ignored_oracle() "
+        "{ assert_eq!(super::answer(), 0); }\n"
+        "}\n")
+    for number in range(1, 4):
+        (source / f"part-{number}.txt").write_text("baseline\n")
+
+    rust = ("pub fn answer() -> u8 { 42 }\n"
+            "#[cfg(test)] mod tests {\n"
+            "    #[test] fn regular() { assert_eq!(super::answer(), 42); }\n"
+            "    #[test] #[ignore = \"exhaustive audit\"] fn ignored_oracle() "
+            "{ assert_eq!(super::answer(), 42); }\n"
+            "}\n")
+    ignored = "tests::ignored_oracle"
+    checks = [
+        {"name": "normal Rust suite", "type": "functional", "argv": ["cargo", "test", "--offline", "--lib"],
+         "scope": ["src/lib.rs"], "testGroup": "rust-audit", "expectedSkipped": [ignored]},
+        {"name": "ignored Rust audit", "type": "functional",
+         "argv": ["cargo", "test", "--offline", "--lib", "--", "--ignored"],
+         "scope": ["src/lib.rs"], "testGroup": "rust-audit", "verifiesSkipped": [ignored]},
+    ]
+    for number in range(1, 4):
+        path = f"part-{number}.txt"
+        checks.append({"name": f"stage {number}", "type": "functional", "scope": [path],
+                       "argv": ["python3", "-c",
+                                f"from pathlib import Path; assert Path({path!r}).read_text() == 'verified\\n'"]})
+    policy = Path(env["DL_ENGINEERING_POLICY"])
+    policy.write_text(json.dumps({"checks": checks, "maxCorrections": 0}))
+    plan = "# Four-stage Rust mission\nGoal: Verify the full mission on its final revision\nStatus: approved\n\n"
+    plan += stage("T1", "src/lib.rs", "Run normal and ignored Rust tests",
+                  "—", "normal Rust suite, plan: ignored Rust audit") + "\n"
+    plan += "\n".join(stage(f"T{number + 1}", f"part-{number}.txt", f"Verify stage {number}",
+                            "—", f"stage {number}") for number in range(1, 4))
+    (source / "plan.md").write_text(plan)
+    return rust
+
+
+def run_split_campaign(source, env, session, directory, server, rust):
+    writes = {}
+    def actions(_step, _request):
+        active = directory / "active.json"
+        if not active.exists():
+            return
+        identifier = json.loads(active.read_bytes())["id"]
+        if identifier in writes:
+            return
+        writes[identifier] = True
+        if identifier == "T1":
+            return write("src/lib.rs", rust)
+        number = int(identifier[1:]) - 1
+        return write(f"part-{number}.txt", "verified\n")
+
+    server.steps, server.context, server.calls = actions, [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "180",
+                             "Continue the approved four-stage mission."],
+                            cwd=source, env=env, text=True, capture_output=True, timeout=190)
+    assert result.stdout.strip(), (result.returncode, result.stderr[-1500:], server.calls)
+    verdict = json.loads(result.stdout)
+    assert result.returncode == 0, (verdict, result.stderr[-1500:])
+    return verdict
+
+
+def verify_split_campaign(source, env, session, directory, original):
+    campaign_command(source, env, session, "/deadlion refactor verify")
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    report = json.loads((directory / "comparison.json").read_bytes())
+    final = json.loads((directory / "final-receipt.json").read_bytes())
+    evidence = json.loads(Path(final["receipt"]).read_bytes())
+    assert current["id"] == original["id"] and current["baseline"] == original["baseline"]
+    assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3", "T4"}
+    assert report["status"] == "VERIFIED" and report["mission"]["codeVerification"] == "VERIFIED"
+    assert report["mission"]["externalAcceptance"]["status"] == "NOT_RUN"
+    checks_by_name = {check["name"]: check for check in evidence["checks"]}
+    assert checks_by_name["composed functional suite rust-audit"]["status"] == "PASS"
+    assert checks_by_name["plan: normal Rust suite"]["status"] == "WARNING"
+    assert checks_by_name["plan: ignored Rust audit"]["status"] == "PASS"
+    assert all(checks_by_name[f"plan: stage {number}"]["status"] == "PASS" for number in range(1, 4))
+    first_receipt = Path(current["results"]["T1"]["receipt"])
+    first_receipt.write_text("{}")
+    campaign_command(source, env, session, "/deadlion refactor report")
+    stale = json.loads((directory / "comparison.json").read_bytes())
+    assert stale["status"] == "NOT VERIFIED" and "milestone receipt changed" in stale["staleInputs"]
+
+
 def long_goal(source, env, session, root):
     profile = Path(env["PI_CODING_AGENT_DIR"]) / "config.yml"
     with profile.open("a") as stream:
@@ -246,3 +351,6 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="deadlion-unborn-") as directory:
             unborn_campaign(Path(directory), server)
             print("PASSED unborn campaign through first commit", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-split-suite-") as directory:
+            split_suite_campaign(Path(directory), server)
+            print("PASSED composed Rust suite across four cumulative stages", flush=True)

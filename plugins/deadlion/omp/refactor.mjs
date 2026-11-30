@@ -292,10 +292,10 @@ export async function refactorStatus(ctx, report = false, validate, signal) {
   await save(result, { status, base: baseline.baseline.base, source,
     changes: changedArea(files, { ...baseline.baseline.files, ...tree.files }), baselineStatus: baseline.baselineStatus,
     baselineReceipt: baseline.receipt, finalReceipt: final?.receipt,
-    measurements: { baseline: baseline.measurements, final: measurementChecks(evidence) }, failedChecks: final?.failures, staleInputs,
+    mission: { codeVerification: status, externalAcceptance: { status: "NOT_RUN" } }, measurements: { baseline: baseline.measurements, final: measurementChecks(evidence) }, failedChecks: final?.failures, staleInputs,
     sloc: { before: baseline.structure.sloc, after: structure?.sloc },
     before: baseline.structure.projects, after: structure?.projects, structureIssue, milestones: current.results });
-  return `${status} · SLOC ${baseline.structure.sloc} → ${structure?.sloc ?? "NOT MEASURED"}\n${result}`;
+  return `${status} code verification · external acceptance NOT_RUN · SLOC ${baseline.structure.sloc} → ${structure?.sloc ?? "NOT MEASURED"}\n${result}`;
 }
 
 async function reportStructure({ baseline, current, final, evidence, source, root, signal }) {
@@ -469,7 +469,10 @@ function verifyConstraints(step, task, paths, checks) {
   const missing = unresolvedConstraints(step, task);
   const scope = paths.filter(path => !documentation(path) && step.scope.some(allowed => contains(allowed, path)));
   for (const name of step.checks) {
-    const check = checks.find(item => item.name === name && item.status === "PASS");
+    const policyCheck = task.policy.checks?.find(item => name === "plan: " + item.name);
+    const check = policyCheck?.testGroup ?
+      checks.find(item => item.name === "composed functional suite " + policyCheck.testGroup && item.status === "PASS") :
+      checks.find(item => item.name === name && item.status === "PASS");
     if (!matchesConstraint(name, check, scope.length ? scope : step.scope, task)) missing.push(name);
   }
   const unique = [...new Set(missing)];
