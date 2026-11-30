@@ -4,7 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, read, samePython, save, scripts, snapshot, stateHome } from "./evidence.mjs";
+import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
@@ -412,8 +412,32 @@ export async function verifyToolInputs(task, options) {
   const tools = await inventory(task.root, task.policy, options);
   if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
     const differences = inputDifferences(task.tools, tools);
-    throw new Error("Verification inputs changed: " + (differences.join("; ") || "unclassified fingerprint") +
-      ". Restore the pinned inputs to resume this task; changed inputs require requalification, which is not yet supported.");
+    if (tools.integration !== task.tools.integration)
+      throw new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
+    if (tools.core !== task.tools.core || tools.omp !== task.tools.omp)
+      throw new Error("Verification inputs changed: " + differences.join("; ") +
+        ". Core or OMP changes require explicit requalification; the original baseline and receipts remain intact.");
+    const beforeInputs = task.tools.inputs ?? {};
+    const afterInputs = tools.inputs ?? {};
+    const changedInputs = [...new Set([...Object.keys(beforeInputs), ...Object.keys(afterInputs)])]
+      .filter(path => JSON.stringify(beforeInputs[path]) !== JSON.stringify(afterInputs[path]));
+    const benignConfig = path => /(?:^|\/)\.omp\/lsp\.(?:json|ya?ml)$/.test(path) ||
+      /(?:^|\/)\.pi\/lsp\.(?:json|ya?ml)$/.test(path) ||
+      /(?:^|\/)(?:compile_commands\.json|build\/compile_commands\.json)$/.test(path);
+    const protectedInputs = changedInputs.filter(path => !benignConfig(path));
+    if (protectedInputs.length)
+      throw new Error("Verification inputs changed: " + protectedInputs.join(", ") +
+        ". Protected verification input or oracle changes require explicit approval; requalification is blocked.");
+    task.inputRevisions = [...task.inputRevisions ?? [], {
+      before: task.tools,
+      after: tools,
+      differences,
+      changedInputs,
+      cause: "verifier toolchain or LSP configuration repair",
+      baselineHash: task.baselineHash,
+    }];
+    task.tools = { ...tools, integration: task.tools.integration };
+    await persist(task);
   }
   if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
   if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
@@ -454,6 +478,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   const paths = area.map(row => row.path);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
     route: task.route, policy: task.policy, toolIdentity: tools && digest(JSON.stringify(tools)), source, workspaceHash, paths, checks, status,
+    inputRevisions: task.inputRevisions ?? [],
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),
     elapsedMs: Date.now() - started };

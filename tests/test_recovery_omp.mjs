@@ -57,15 +57,34 @@ test("campaign accepts the documented plan alias and reports the missing milesto
     /Milestone T1: missing required field: Verify/);
 });
 
-test("changed LSP configuration identifies the pinned input without accepting it", async t => {
+test("changed LSP configuration requalifies the pinned input while retaining the mission baseline", async t => {
   const ctx = await structuralFixture(t);
   const task = await openTask(ctx, "Refactor module.");
   await verifyToolInputs(task, {});
   await mkdir(join(ctx.cwd, ".omp"));
   const config = join(ctx.cwd, ".omp", "lsp.json");
   await writeFile(config, '{"servers":{}}');
+  await verifyToolInputs(task, {});
+  assert.equal(task.inputRevisions.length, 1);
+  assert.equal(task.inputRevisions[0].cause, "verifier toolchain or LSP configuration repair");
+  assert.equal(task.inputRevisions[0].baselineHash, task.baselineHash);
+  assert.ok(task.inputRevisions[0].changedInputs.some(path => path.endsWith("/.omp/lsp.json")));
+});
+
+test("protected verification inputs cannot be silently requalified", async t => {
+  const ctx = await structuralFixture(t);
+  await writeFile(join(ctx.cwd, "oracle.txt"), "original\n");
+  const policyFile = join(ctx.cwd, "oracle-policy.json");
+  await writeFile(policyFile, JSON.stringify({ verificationInputs: ["oracle.txt"] }));
+  const previous = process.env.DL_ENGINEERING_POLICY;
+  process.env.DL_ENGINEERING_POLICY = policyFile;
+  t.after(() => previous === undefined ? delete process.env.DL_ENGINEERING_POLICY :
+    process.env.DL_ENGINEERING_POLICY = previous);
+  const task = await openTask(ctx, "Verify protected input.");
+  await writeFile(join(ctx.cwd, "oracle.txt"), "changed\n");
   await assert.rejects(verifyToolInputs(task, {}), error =>
-    error.message.includes(config) && error.message.includes("requalification") && error.message.includes("not yet supported"));
+    error.message.includes("oracle.txt") && error.message.includes("explicit approval"));
+  assert.equal(task.inputRevisions, undefined);
 });
 
 test("artifact evidence requires an exact scope, a stated requirement and an executable check", async t => {
