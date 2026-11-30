@@ -37,18 +37,41 @@ export function contractCoverage(spec, cwd, root, workload) {
   return { type: "performance", paths, exact: true, workloads: [workload].filter(Boolean) };
 }
 
+function cargoLibraryOnly(claim) {
+  const argv = claim.argv;
+  if (!Array.isArray(argv) || basename(argv[0] ?? "") !== "cargo") return false;
+  const args = argv.slice(1, argv.indexOf("--") < 0 ? undefined : argv.indexOf("--"));
+  return args.includes("test") && args.includes("--lib");
+}
+
+export function verificationMetadata(path) {
+  return /(?:^|\/)\.deadlion(?:\/|$)/i.test(path) ||
+    /(?:^|\/)(?:[^/]*[-_.])?(?:receipt|policy|acceptance|verification)(?:[-_.][^/]*)?\.(?:json|jsonl|ya?ml)$/i.test(path) ||
+    /(?:^|\/)deadlion-(?:pass|complete|blocker|refactor)(?:[-_.][^/]*)?\.(?:json|jsonl)$/i.test(path);
+}
+
 export function coverageFor(area, checks) {
-  const functional = checks.flatMap(check => {
+  const claims = checks.flatMap(check => {
     const claim = check.coverage;
-    if (check.status !== "PASS" || !claim || !["functional", "oracle"].includes(claim.type)) return [];
+    if (check.status !== "PASS" || !claim || !["functional", "oracle", "artifact"].includes(claim.type)) return [];
     return [claim];
   });
   return area.filter(row => !documentation(row.path)).map(row => {
+    const applicable = claims.filter(claim =>
+      (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") ||
+        /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&
+      (!verificationMetadata(row.path) || claim.type === "artifact"));
     const covered = row.interface
-      ? row.affectedComponents.every(component => functional.some(({ paths, exact }) =>
+      ? row.affectedComponents.every(component => applicable.some(({ paths, exact }) =>
         !exact && paths?.some(scope => contains(scope, component))))
-      : functional.some(({ paths, exact }) =>
+      : applicable.some(({ paths, exact }) =>
         paths?.some(scope => exact ? scope === row.path : contains(scope, row.path)));
-    return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED" };
+    const excluded = !covered && claims.some(claim => !applicable.includes(claim) &&
+      claim.paths?.some(scope => claim.exact ? scope === row.path : contains(scope, row.path)));
+    const reason = !covered && verificationMetadata(row.path)
+      ? "Verification metadata requires a separately approved executable artifact check."
+      : excluded ? "A declared Rust library test scope does not demonstrate this non-Rust artifact." : undefined;
+    return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED",
+      ...(reason && { reason }) };
   });
 }

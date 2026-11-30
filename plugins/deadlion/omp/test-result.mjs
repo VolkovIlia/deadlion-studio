@@ -6,11 +6,78 @@ export function testResult(argv, output, requireCount = false) {
     /^(?:python|pypy)/.test(command) && argv.includes("-m") && argv.includes("pytest");
   const text = output.replace(/\x1b\[[\d;]*m/g, "");
   if (/^(?:true|echo|printf|:)$/.test(command)) return { source: "no-op", passed: 0, incomplete: true };
+  if (command === "cargo") return cargoSummary(text);
   if (command === "go" && argv.includes("-json")) return goSummary(text);
   if (/^# (?:tests|pass) \d+/m.test(text)) return tapSummary(text);
   if (!requireCount && !pytest && command !== "cargo" && !/\bTests(?: run)?:/.test(text) && command !== "go")
     return { source: "operator-attested", incomplete: false };
   return runnerSummary(text);
+}
+
+function cargoSummary(text) {
+  const rows = [...text.matchAll(/^test (.+?) \.\.\. (ok|ignored|FAILED|.+)$/gm)];
+  const passedNames = rows.filter(([, , result]) => result === "ok").map(([, name]) => name);
+  const skippedNames = rows.filter(([, , result]) => result === "ignored" || result.startsWith("ignored,"))
+    .map(([, name]) => name);
+  const summary = runnerSummary(text);
+  const failed = rows.some(([, , result]) => result === "FAILED" || result.startsWith("FAILED,")) ||
+    /test result: FAILED|\b[1-9]\d* (?:failed|errors?)\b/i.test(text);
+  return { ...summary, incomplete: skippedNames.length > 0 || failed, source: "Rust test harness", passedNames, skippedNames };
+}
+
+export function composeTestEvidence(policy, checks) {
+  const groups = new Map();
+  for (const step of policy.checks ?? []) {
+    if (!step.testGroup) continue;
+    const entries = groups.get(step.testGroup) ?? [];
+    entries.push(step);
+    groups.set(step.testGroup, entries);
+  }
+  return [...groups].map(([group, steps]) => composeGroupEvidence(group, steps, checks)).filter(Boolean);
+}
+
+function composeGroupEvidence(group, steps, checks) {
+  const base = steps.find(step => step.expectedSkipped);
+  const audit = steps.find(step => step.verifiesSkipped);
+  if (!complementarySteps(base, audit)) return;
+  const baseCheck = checks.find(check => check.name === "plan: " + base.name);
+  const auditCheck = checks.find(check => check.name === "plan: " + audit.name);
+  if (!successfulStages(baseCheck, auditCheck, base, audit, group)) return;
+  const baseStats = testResult(base.argv, baseCheck.data.stdout + "\n" + baseCheck.data.stderr, true);
+  const auditStats = testResult(audit.argv, auditCheck.data.stdout + "\n" + auditCheck.data.stderr, true);
+  if (!completeAudit(baseStats, auditStats, base.expectedSkipped)) return;
+  return { name: "composed functional suite " + group, status: "PASS",
+    coverage: { type: "functional", paths: base.scope, scopeBasis: "composed approved split suite",
+      argv: base.argv, execution: { expectedSkipped: base.expectedSkipped,
+        observedSkipped: baseStats.skippedNames,
+        verifiedSkipped: base.expectedSkipped.filter(name => auditStats.passedNames.includes(name)) },
+      checks: [baseCheck.name, auditCheck.name] } };
+}
+
+function complementarySteps(base, audit) {
+  return base && audit && sameItems(base.expectedSkipped, audit.verifiesSkipped) &&
+    sameItems(base.scope, audit.scope) && JSON.stringify(base.argv) !== JSON.stringify(audit.argv);
+}
+
+function successfulStages(baseCheck, auditCheck, base, audit, group) {
+  return baseCheck?.status === "WARNING" && auditCheck?.status === "PASS" &&
+    baseCheck.data?.code === 0 && auditCheck.data?.code === 0 &&
+    matchesStage(baseCheck, base, group, "base") && matchesStage(auditCheck, audit, group, "audit");
+}
+
+function completeAudit(baseStats, auditStats, expected) {
+  return baseStats.passed > 0 && auditStats.passed > 0 && !auditStats.incomplete &&
+    sameItems(baseStats.skippedNames, expected) &&
+    expected.every(name => auditStats.passedNames.includes(name));
+}
+
+const sameItems = (left, right) => Array.isArray(left) && Array.isArray(right) &&
+  JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+
+function matchesStage(check, step, group, role) {
+  return check.coverage?.type === "test-stage" && check.coverage.role === role &&
+    check.coverage.testGroup === group && JSON.stringify(check.coverage.paths) === JSON.stringify(step.scope) &&
+    JSON.stringify(check.coverage.argv) === JSON.stringify(step.argv);
 }
 
 function tapSummary(text) {

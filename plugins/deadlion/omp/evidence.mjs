@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
@@ -199,14 +199,75 @@ function validatePolicy(policy, modes, files) {
 }
 
 function validateCoveragePolicy(policy) {
+  validateTestScope(policy);
+  validateCheckScopes(policy);
+  validateArtifactScopes(policy);
+  validateSplitGroups(policy);
+  validateUniqueChecks(policy);
+  validateAdditionalScopes(policy);
+}
+
+function validateTestScope(policy) {
   if (policy.testsScope !== undefined && (!policy.tests || !scopeList(policy.testsScope)))
     throw new Error("testsScope requires tests and normalized project-relative paths");
-  if (policy.checks?.some(c => c.scope !== undefined && !scopeList(c.scope)))
+}
+
+function validateCheckScopes(policy) {
+  if (policy.checks?.some(check => check.scope !== undefined && !scopeList(check.scope)))
     throw new Error("check scope requires normalized project-relative paths");
-  if (policy.checks?.some(c => c.cwd !== undefined && !scopeList([c.cwd])))
+  if (policy.checks?.some(check => check.cwd !== undefined && !scopeList([check.cwd])))
     throw new Error("check cwd requires a normalized project-relative path");
+}
+
+function validateArtifactScopes(policy) {
+  if (policy.checks?.some(check => check.type === "artifact" &&
+      (!scopeList(check.scope) || check.scope.includes(".") || typeof check.requirement !== "string" ||
+       !check.requirement.trim() || /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))))
+    throw new Error("artifact checks require exact project-relative paths, a verifiable requirement and an executable command");
+}
+
+function validateSplitGroups(policy) {
+  const groups = new Map();
+  for (const check of policy.checks ?? []) {
+    if (check.testGroup === undefined && check.expectedSkipped === undefined && check.verifiesSkipped === undefined) continue;
+    addSplitCheck(groups, check);
+  }
+  for (const [name, checks] of groups) {
+    validateSplitPair(name, checks);
+  }
+}
+
+function addSplitCheck(groups, check) {
+  const valid = check.type === "functional" && typeof check.testGroup === "string" &&
+    /^[A-Za-z0-9._-]{1,80}$/.test(check.testGroup) && scopeList(check.scope) &&
+    Boolean(check.expectedSkipped) !== Boolean(check.verifiesSkipped);
+  if (!valid)
+    throw new Error("split test evidence requires a named functional group, scope and one complementary role");
+  const names = check.expectedSkipped ?? check.verifiesSkipped;
+  if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== "string" || !name.trim()) ||
+      new Set(names).size !== names.length)
+    throw new Error("split test evidence requires unique nonempty test identities");
+  const entries = groups.get(check.testGroup) ?? [];
+  entries.push(check);
+  groups.set(check.testGroup, entries);
+}
+
+function validateSplitPair(name, checks) {
+  const base = checks.find(check => check.expectedSkipped);
+  const audit = checks.find(check => check.verifiesSkipped);
+  if (checks.length !== 2 || !base || !audit ||
+      JSON.stringify([...base.expectedSkipped].sort()) !== JSON.stringify([...audit.verifiesSkipped].sort()) ||
+      JSON.stringify([...base.scope].sort()) !== JSON.stringify([...audit.scope].sort()) ||
+      JSON.stringify(base.argv) === JSON.stringify(audit.argv))
+    throw new Error("split test group " + name + " requires one matching default run and one distinct ignored-test audit");
+}
+
+function validateUniqueChecks(policy) {
   if (policy.checks && new Set(policy.checks.map(c => c.name)).size !== policy.checks.length)
     throw new Error("check names must be unique");
+}
+
+function validateAdditionalScopes(policy) {
   for (const name of ["verificationInputs", "performancePaths"])
     if (policy[name] !== undefined && !scopeList(policy[name]))
       throw new Error(name + " requires normalized project-relative paths");

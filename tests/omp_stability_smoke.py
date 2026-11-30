@@ -14,7 +14,8 @@ def environment(root, server, plugin=PLUGIN):
     profile, source = fixture.setup(root, server.server_port)
     config = profile / "config.yml"
     config.write_text(config.read_text() + "startup:\n  setupWizard: false\n")
-    env = {**os.environ, "HOME": str(root), "PI_CONFIG_DIR": str(root / ".omp"),
+    rustup_home = os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    env = {**os.environ, "HOME": str(root), "RUSTUP_HOME": rustup_home, "PI_CONFIG_DIR": str(root / ".omp"),
            "PI_CODING_AGENT_DIR": str(profile), "XDG_STATE_HOME": str(root / "state"),
            "FIXTURE_API_KEY": "unused"}
     env.pop("DL_ENGINEERING_POLICY", None)
@@ -111,6 +112,101 @@ def unborn_incremental(source, env, server):
     assert fixture.git(root, "ls-files", "--others", "--exclude-standard").strip() == "user-notes.txt"
 
 
+def cargo_library_scope(source, env, server):
+    (source / "src").mkdir()
+    (source / "scripts").mkdir()
+    (source / ".gitignore").write_text("/target/\n")
+    (source / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n')
+    (source / "src/lib.rs").write_text("#[test]\nfn invariant() { assert_eq!(2 + 2, 4); }\n")
+    (source / "scripts/package.sh").write_text("#!/bin/sh\nexit 0\n")
+    cargo = subprocess.run(["cargo", "test", "--offline", "--lib"], cwd=source, env=env,
+                           text=True, capture_output=True)
+    assert cargo.returncode == 0, cargo.stderr or cargo.stdout
+    fixture.git(source, "add", ".")
+    fixture.git(source, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "rust fixture")
+    policy = source.parent / "rust-policy.json"
+    config = {"tests": ["cargo", "test", "--offline", "--workspace", "--lib"], "testsScope": ["."], "maxCorrections": 0}
+    policy.write_text(json.dumps(config))
+    run_env = {**env, "DL_ENGINEERING_POLICY": str(policy)}
+    report = trial(source, run_env, server, {0: write("scripts/package.sh", "#!/bin/sh\nexit 1\n")}, "INCOMPLETE", None)
+    rust = next(c for c in report["checks"] if c["name"] == "functional tests")
+    assert rust["status"] == "PASS" and rust["coverage"]["execution"]["passed"] > 0
+    assert rust["coverage"]["scopeBasis"] == "operator-attested"
+    artifact = next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")
+    assert artifact["status"] == "NOT VERIFIED" and "does not demonstrate" in artifact["reason"]
+    checker = ("import subprocess, tarfile; "
+               "subprocess.run(['sh', 'scripts/package.sh'], check=True); "
+               "archive = tarfile.open('target/package.tar'); "
+               "assert archive.getnames() == ['artifact']; "
+               "assert archive.extractfile('artifact').read() == b'payload\\n'")
+    config["checks"] = [{"name": "package", "type": "artifact", "argv": ["python3", "-c", checker],
+                         "scope": ["scripts/package.sh"],
+                         "requirement": "Build an archive and verify its exact payload."}]
+    policy.write_text(json.dumps(config))
+    report = trial(source, run_env, server, {}, "INCOMPLETE", None)
+    assert next(c for c in report["checks"] if c["name"] == "plan: package")["status"] == "FAIL"
+    script = "#!/bin/sh\nset -eu\nmkdir -p target\nprintf 'payload\\n' > target/artifact\ntar -cf target/package.tar -C target artifact\n"
+    report = trial(source, run_env, server, {0: write("scripts/package.sh", script)}, "VERIFIED", None)
+    check = next(c for c in report["checks"] if c["name"] == "plan: package")
+    assert check["status"] == "PASS" and check["coverage"]["argv"] == ["python3", "-c", checker]
+    assert check["coverage"]["type"] == "artifact"
+    assert check["coverage"]["requirement"] == "Build an archive and verify its exact payload."
+    assert check["coverage"]["execution"]["exitCode"] == 0
+    assert next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")["status"] == "VERIFIED"
+
+    cargo_split_suite(source, env, server)
+
+
+def cargo_split_suite(source, env, server):
+    split_policy = source.parent / "rust-split-policy.json"
+    ignored = "tests::ignored_oracle"
+    checks = [
+        {"name": "normal Rust suite", "type": "functional", "argv": ["cargo", "test", "--offline", "--lib"],
+         "scope": ["src/lib.rs"], "testGroup": "rust-audit", "expectedSkipped": [ignored]},
+        {"name": "ignored Rust audit", "type": "functional",
+         "argv": ["cargo", "test", "--offline", "--lib", "--", "--ignored"],
+         "scope": ["src/lib.rs"], "testGroup": "rust-audit", "verifiesSkipped": [ignored]},
+    ]
+    split_policy.write_text(json.dumps({"tests": ["cargo", "test", "--offline", "--lib"], "testsScope": ["."],
+                                        "checks": checks, "maxCorrections": 0}))
+    valid_suite = ("pub fn answer() -> u8 { 42 }\n"
+                   "#[cfg(test)] mod tests {\n"
+                   "    #[test] fn regular() { assert_eq!(super::answer(), 42); }\n"
+                   "    #[test] #[ignore = \"exhaustive audit\"] fn ignored_oracle() "
+                   "{ assert_eq!(super::answer(), 42); }\n"
+                   "}\n")
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(split_policy)}
+    report = trial(source, split_env, server, {0: write("src/lib.rs", valid_suite)}, "VERIFIED", None)
+    assert next(row for row in report["coverage"] if row["path"] == "src/lib.rs")["status"] == "VERIFIED"
+    assert any(check["name"] == "composed functional suite rust-audit" and check["status"] == "PASS"
+               for check in report["checks"])
+    assert next(check for check in report["checks"] if check["name"] == "functional tests")["status"] == "WARNING"
+
+    mismatch_policy = source.parent / "rust-split-mismatch-policy.json"
+    mismatch_policy.write_text(json.dumps({"tests": ["cargo", "test", "--offline", "--lib"], "testsScope": ["."],
+                                           "checks": checks, "maxCorrections": 0}))
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(mismatch_policy)}
+    changed_suite = valid_suite.replace("42", "43")
+    changed_suite = changed_suite.replace(
+        "}\n", "    #[test] #[ignore = \"unexpected\"] fn unexpected_skip() "
+        "{ assert_eq!(super::answer(), 43); }\n}\n", 1)
+    report = trial(source, split_env, server, {0: write("src/lib.rs", changed_suite)}, "INCOMPLETE", None)
+    assert not any(check["name"] == "composed functional suite rust-audit" for check in report["checks"])
+    assert next(row for row in report["coverage"] if row["path"] == "src/lib.rs")["status"] == "NOT VERIFIED"
+
+    failing_policy = source.parent / "rust-split-failing-policy.json"
+    failing_policy.write_text(json.dumps({"tests": ["cargo", "test", "--offline", "--lib"], "testsScope": ["."],
+                                          "checks": checks, "maxCorrections": 0}))
+    split_env = {**env, "DL_ENGINEERING_POLICY": str(failing_policy)}
+    failing_audit = valid_suite.replace("42", "43").replace(
+        "fn ignored_oracle() { assert_eq!(super::answer(), 43); }",
+        "fn ignored_oracle() { assert_eq!(super::answer(), 0); }")
+    report = trial(source, split_env, server, {0: write("src/lib.rs", failing_audit)}, "INCOMPLETE", None)
+    audit = next(check for check in report["checks"] if check["name"] == "plan: ignored Rust audit")
+    assert audit["status"] in {"FAIL", "NOT VERIFIED"}
+    assert not any(check["name"] == "composed functional suite rust-audit" for check in report["checks"])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Transport) as server:
         server.steps, server.context, server.calls, server.contracts = {}, [], 0, False
@@ -120,3 +216,7 @@ if __name__ == "__main__":
         staged_mismatch(source, env, server)
         ignored_input(source, env, server)
         unborn_incremental(source, env, server)
+        rust_root = Path(tmp) / "rust"
+        rust_root.mkdir()
+        rust_source, rust_env = environment(rust_root, server)
+        cargo_library_scope(rust_source, rust_env, server)

@@ -21,15 +21,22 @@ def fixture_checkout(root, server):
     return source, env, paths
 
 
-def run_donor(root, parent_env, source, scope):
+def run_donor(root, parent_env, source, scope, artifact=False):
     directory = root / "donor"
     directory.mkdir()
     with HTTPServer(("127.0.0.1", 0), Transport) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         _, env = environment(directory, server, plugin=PLUGIN)
         policy = directory / "verification.json"
-        policy.write_text(json.dumps({"checks": [{"name": "scoped pytest", "type": "functional", "scope": [scope],
-            "argv": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", scope], "requireTestCount": True}]}))
+        check = {"name": "scoped pytest", "type": "functional", "scope": [scope],
+                 "argv": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", scope],
+                 "requireTestCount": True}
+        if artifact:
+            check = {"name": "source invariant", "type": "artifact", "scope": [scope],
+                     "argv": ["python3", "-c",
+                              "from pathlib import Path; assert 'test_existing' in Path('tests/test_scoped.py').read_text()"],
+                     "requirement": "The scoped file retains its executable test entry point."}
+        policy.write_text(json.dumps({"checks": [check]}))
         env.update(XDG_STATE_HOME=parent_env["XDG_STATE_HOME"], DL_ENGINEERING_POLICY=str(policy))
         server.steps, server.context, server.calls, server.contracts = {0: ("deadlion_verify", {})}, [], 0, False
         result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--seconds", "24", "Verify the changed tests."],
@@ -51,7 +58,7 @@ def transfer(root, server, case="automatic"):
             return write(paths[0], "def test_existing(): assert 2 > 1\n")
         if index != 1:
             return None
-        report, policy = run_donor(root, env, source, paths[case == "unrelated"])
+        report, policy = run_donor(root, env, source, paths[case == "unrelated"], artifact=case == "artifact")
         donor.update(report=report)
         if case == "stale-input":
             policy.write_text(policy.read_text() + "\n")
@@ -62,7 +69,7 @@ def transfer(root, server, case="automatic"):
             marker.unlink(missing_ok=True)
             return "deadlion_verify", {"action": "import_receipt", "receipt": report["report"]["receipt"]}
 
-    expected = "VERIFIED" if case in {"automatic", "explicit"} else "INCOMPLETE"
+    expected = "VERIFIED" if case in {"automatic", "explicit", "artifact"} else "INCOMPLETE"
     receipt = trial(source, env, server, steps, expected, None)
     prior = donor["report"]
     assert prior["state"] == "VERIFIED" and receipt["task"] != prior["task"]
@@ -78,6 +85,12 @@ def transfer(root, server, case="automatic"):
         assert check["borrowed"]["receiptHash"] == prior["report"]["receiptHash"]
         assert receipt["source"] == prior["report"]["source"]
         assert check["coverage"]["paths"] == [paths[0]]
+        if case == "artifact":
+            assert check["coverage"]["type"] == "artifact"
+            assert check["coverage"]["requirement"] == "The scoped file retains its executable test entry point."
+            assert check["coverage"]["scopeBasis"] == "imported approved artifact check"
+        else:
+            assert check["coverage"]["scopeBasis"] == "imported operator attestation"
     else:
         assert not links and receipt["coverage"][0]["status"] == "NOT VERIFIED"
         if case == "stale-input":

@@ -29,6 +29,39 @@ test("scope checks do not transfer a performance result to other components", as
     ["VERIFIED", "NOT VERIFIED", "NOT VERIFIED"]);
   const integration = { status: "PASS", coverage: { type: "functional", paths: ["auth", "parse"] } };
   assert.ok(coverageFor(area, [oracle, integration]).every(row => row.status === "VERIFIED"));
+  const composedArea = changedArea(["src/lib.rs", "scripts/package.sh"], { "Cargo.toml": [] });
+  const composedRust = { status: "PASS", coverage: { type: "functional", paths: ["."],
+    argv: ["cargo", "test", "--workspace", "--lib"], scopeBasis: "composed approved split suite" } };
+  assert.deepEqual(coverageFor(composedArea, [composedRust]).map(row => row.status),
+    ["VERIFIED", "NOT VERIFIED"]);
+});
+
+test("cargo library scope alone does not certify scripts, data or receipts", async () => {
+  const { changedArea, coverageFor } = await import("../plugins/deadlion/omp/coverage.mjs");
+  const paths = ["src/lib.rs", "scripts/package.sh", "tools/corpus/fetch_music.py",
+    "data/music.jsonl", "reports/deadlion-pass.json", "schemas/shared.proto"];
+  const area = changedArea(paths, { "Cargo.toml": [] });
+  const cargo = { status: "PASS", coverage: { type: "functional", paths: ["."],
+    argv: ["/usr/bin/cargo", "test", "--workspace", "--lib"] } };
+  assert.deepEqual(coverageFor(area, [cargo]).map(row => row.status),
+    ["VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED"]);
+  assert.match(coverageFor(area, [cargo])[1].reason, /does not demonstrate/);
+  const independent = { status: "PASS", coverage: { type: "functional", paths: ["scripts/package.sh"],
+    argv: ["sh", "verify-package.sh"] } };
+  assert.equal(coverageFor(area, [cargo, independent])[1].status, "VERIFIED");
+  assert.equal(coverageFor(area, [cargo, independent])[1].reason, undefined);
+  cargo.coverage.argv = ["cargo", "test", "--", "--lib"];
+  assert.equal(coverageFor(area, [cargo])[1].status, "VERIFIED");
+  cargo.coverage.argv = ["cargo", "test", "--workspace", "--lib"];
+  const metadata = ["reports/deadlion-pass.json", "reports/operator-policy.json", "reports/P1/acceptance.json"]
+    .map(path => ({ path }));
+  const broad = { status: "PASS", coverage: { type: "functional", paths: ["reports"] } };
+  const metadataReport = coverageFor(metadata, [broad]);
+  assert.ok(metadataReport.every(row => row.status === "NOT VERIFIED"));
+  assert.ok(metadataReport.every(row => /separately approved executable artifact check/.test(row.reason)));
+  const artifact = { status: "PASS", coverage: { type: "artifact", exact: true, paths: metadata.map(row => row.path),
+    requirement: "validate receipt schema", argv: ["python3", "validate.py"] } };
+  assert.ok(coverageFor(metadata, [artifact]).every(row => row.status === "VERIFIED"));
 });
 
 test("ratchet and DAG reject worsening limits and conflicting owners", async () => {
@@ -157,6 +190,39 @@ test('TAP skip and cancel markers cannot certify a partial suite', async () => {
   assert.deepEqual(testResult(['make', 'test'], '# tests 3\n# pass 2\n# skipped 1', true),
     { source: 'TAP summary', passed: 2, incomplete: true });
   assert.equal(testResult(['npm', 'test'], 'nothing was run', true).passed, 0);
+});
+
+test('Rust split suites require exact ignored identities and a passing complementary audit', async () => {
+  const { composeTestEvidence, testResult } = await import('../plugins/deadlion/omp/test-result.mjs');
+  const normalOutput = "test tests::regular ... ok\ntest tests::ignored_oracle ... ignored, exhaustive audit\n" +
+    "test result: ok. 1 passed; 1 ignored; 0 measured; 0 filtered out";
+  const auditOutput = "test tests::ignored_oracle ... ok\ntest result: ok. 1 passed; 0 failed; 1 filtered out";
+  const argv = ["cargo", "test", "--lib"];
+  const ignored = ["tests::ignored_oracle"];
+  const policy = { checks: [
+    { name: "normal", type: "functional", testGroup: "rust-audit", expectedSkipped: ignored, scope: ["src/lib.rs"], argv },
+    { name: "audit", type: "functional", testGroup: "rust-audit", verifiesSkipped: ignored,
+      scope: ["src/lib.rs"], argv: [...argv, "--", "--ignored"] },
+  ] };
+  assert.deepEqual(testResult(argv, normalOutput, true), {
+    source: "Rust test harness", passed: 1, incomplete: true,
+    passedNames: ["tests::regular"], skippedNames: ignored,
+  });
+  assert.equal(testResult([...argv, "--", "--ignored"], auditOutput, true).incomplete, false);
+  const checks = [
+    { name: "plan: normal", status: "WARNING", data: { code: 0, stdout: normalOutput, stderr: "" },
+      coverage: { type: "test-stage", role: "base", testGroup: "rust-audit", paths: ["src/lib.rs"], argv } },
+    { name: "plan: audit", status: "PASS", data: { code: 0, stdout: auditOutput, stderr: "" },
+      coverage: { type: "test-stage", role: "audit", testGroup: "rust-audit", paths: ["src/lib.rs"],
+        argv: [...argv, "--", "--ignored"] } },
+  ];
+  assert.equal(composeTestEvidence(policy, checks)[0].coverage.paths[0], "src/lib.rs");
+  assert.deepEqual(composeTestEvidence({ checks: [policy.checks[0]] }, checks), []);
+  checks[1].status = "FAIL";
+  assert.deepEqual(composeTestEvidence(policy, checks), []);
+  checks[1].status = "PASS";
+  checks[0].data.stdout += "\ntest tests::unexpected ... ignored";
+  assert.deepEqual(composeTestEvidence(policy, checks), []);
 });
 
 test('Ratchet compares measured qualified symbols and rejects copied legacy violations', async () => {

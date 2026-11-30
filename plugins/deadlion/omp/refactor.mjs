@@ -292,10 +292,10 @@ export async function refactorStatus(ctx, report = false, validate, signal) {
   await save(result, { status, base: baseline.baseline.base, source,
     changes: changedArea(files, { ...baseline.baseline.files, ...tree.files }), baselineStatus: baseline.baselineStatus,
     baselineReceipt: baseline.receipt, finalReceipt: final?.receipt,
-    measurements: { baseline: baseline.measurements, final: measurementChecks(evidence) }, failedChecks: final?.failures, staleInputs,
+    mission: { codeVerification: status, externalAcceptance: { status: "NOT_RUN" } }, measurements: { baseline: baseline.measurements, final: measurementChecks(evidence) }, failedChecks: final?.failures, staleInputs,
     sloc: { before: baseline.structure.sloc, after: structure?.sloc },
     before: baseline.structure.projects, after: structure?.projects, structureIssue, milestones: current.results });
-  return `${status} · SLOC ${baseline.structure.sloc} → ${structure?.sloc ?? "NOT MEASURED"}\n${result}`;
+  return `${status} code verification · external acceptance NOT_RUN · SLOC ${baseline.structure.sloc} → ${structure?.sloc ?? "NOT MEASURED"}\n${result}`;
 }
 
 async function reportStructure({ baseline, current, final, evidence, source, root, signal }) {
@@ -440,7 +440,8 @@ function measurementChecks(evidence) {
 
 function captureStatus(evidence) {
   if (!evidence || evidence.status !== "PASS") return evidence?.status ?? "NOT VERIFIED";
-  const functional = evidence.checks.filter(check => check.status === "PASS" && check.coverage?.type === "functional" &&
+  const functional = evidence.checks.filter(check => check.status === "PASS" &&
+    ["functional", "artifact"].includes(check.coverage?.type) &&
     check.coverage.paths?.length);
   return functional.some(check => check.coverage.paths.includes(".")) ? "PASS" :
     functional.length ? "SCOPED PASS" : "NOT VERIFIED";
@@ -468,7 +469,10 @@ function verifyConstraints(step, task, paths, checks) {
   const missing = unresolvedConstraints(step, task);
   const scope = paths.filter(path => !documentation(path) && step.scope.some(allowed => contains(allowed, path)));
   for (const name of step.checks) {
-    const check = checks.find(item => item.name === name && item.status === "PASS");
+    const policyCheck = task.policy.checks?.find(item => name === "plan: " + item.name);
+    const check = policyCheck?.testGroup ?
+      checks.find(item => item.name === "composed functional suite " + policyCheck.testGroup && item.status === "PASS") :
+      checks.find(item => item.name === name && item.status === "PASS");
     if (!matchesConstraint(name, check, scope.length ? scope : step.scope, task)) missing.push(name);
   }
   const unique = [...new Set(missing)];
@@ -485,8 +489,9 @@ function matchesConstraint(name, check, paths, task) {
   if (name === "performance contract") return check.data?.status === "VERIFIED";
   if (name === "approved contracts") return check.data?.status === "VERIFIED" &&
     Boolean(check.data.contracts?.length) && check.data.contracts.every(contract => contract.status === "VERIFIED");
-  if (check.coverage?.type === "functional")
-    return paths.every(path => check.coverage.paths?.some(scope => contains(scope, path)));
+  if (["functional", "artifact"].includes(check.coverage?.type))
+    return paths.every(path => check.coverage.paths?.some(scope =>
+      check.coverage.exact ? scope === path : contains(scope, path)));
   if (name.startsWith("plan: ")) {
     const policy = task.policy.checks?.find(item => name === "plan: " + item.name);
     return Boolean(policy && JSON.stringify(policy.argv) === JSON.stringify(check.coverage?.argv));
