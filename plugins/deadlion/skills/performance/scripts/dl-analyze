@@ -78,6 +78,15 @@ def cached_python(files, directory):
 AST_SUFFIXES = {".c", ".cpp", ".cc", ".cxx", ".js", ".ts", ".java", ".go", ".kt", ".rs"}
 SUFFIXES = AST_SUFFIXES | {".py"}
 
+# Rules that reason about work growing across repeated callbacks or whole-state
+# recomputation carry an explicit growth dimension so the gate can route them to
+# executable scaling or profiling rather than leaving them as bare warnings.
+GROWTH = {
+    "dl-rust-callback-rebuild": {"operation": "rebuild", "boundary": "callback"},
+    "dl-rust-whole-text-clone": {"operation": "clone", "boundary": "insertion"},
+    "dl-rust-full-objective-recompute": {"operation": "recompute", "boundary": "trial"},
+}
+
 
 def structural(files):
     config = Path(__file__).resolve().parents[1] / "ast" / "sgconfig.yml"
@@ -87,9 +96,14 @@ def structural(files):
         start, end = item["range"]["start"], item["range"]["end"]
         region = dict(startLine=start["line"] + 1, startColumn=start["column"] + 1,
                       endLine=end["line"] + 1, endColumn=end["column"] + 1, unit="ast-grep column")
-        yield dict(source="ast-grep", range=region, file=item["file"], line=item["range"]["start"]["line"] + 1,
-                   rule=item["ruleId"], severity="WARNING", confidence="heuristic",
-                   explanation=item["message"], confirm="Profile on the target workload.")
+        rule = item["ruleId"]
+        growth = GROWTH.get(rule)
+        finding = dict(source="ast-grep", range=region, file=item["file"], line=item["range"]["start"]["line"] + 1,
+                       rule=rule, severity="WARNING", confidence="heuristic",
+                       explanation=item["message"], confirm="Profile on the target workload.")
+        if growth:
+            finding.update(category="algorithmic", growth=growth)
+        yield finding
 
 
 def post_edit():

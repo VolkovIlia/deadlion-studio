@@ -1,0 +1,8 @@
+id: dl-rust-callback-rebuild
+valid:
+  - "fn on_event(&mut self, v: u8) { self.cells.push(v); self.total += v as u64; }"
+  - "fn on_event(&mut self, v: u8) { self.total += v as u64; }"
+  - "fn on_event(&mut self, v: u8) { self.cells.push(v); }"
+invalid:
+  - "fn on_event(&mut self, v: u8) { self.cells.push(v); self.rebuild(); }"
+  - "fn on_event(&mut self, v: u8) { self.cells.push(v); self.recompute(); }"

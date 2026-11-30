@@ -203,6 +203,7 @@ function validateCoveragePolicy(policy) {
   validateTestScope(policy);
   validateCheckScopes(policy);
   validateArtifactScopes(policy);
+  validateInvariantChecks(policy);
   validateSplitGroups(policy);
   validateUniqueChecks(policy);
   validateAdditionalScopes(policy);
@@ -225,6 +226,17 @@ function validateArtifactScopes(policy) {
       (!scopeList(check.scope) || check.scope.includes(".") || typeof check.requirement !== "string" ||
        !check.requirement.trim() || /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))))
     throw new Error("artifact checks require exact project-relative paths, a verifiable requirement and an executable command");
+}
+
+function validateInvariantChecks(policy) {
+  for (const check of policy.checks ?? []) {
+    if (check.type !== "invariant") continue;
+    const names = check.invariants;
+    if (!scopeList(check.scope) || !Array.isArray(names) || !names.length ||
+        names.some(name => typeof name !== "string" || !name.trim()) || new Set(names).size !== names.length ||
+        /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))
+      throw new Error("invariant checks require a scope, unique nonempty invariant names and an executable command");
+  }
 }
 
 function validateSplitGroups(policy) {

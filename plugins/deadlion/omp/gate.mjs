@@ -240,6 +240,60 @@ function observeRoute(task, paths, area) {
   }
 }
 
+// A confirmed algorithmic finding routes a Standard task to performance evidence;
+// a bare heuristic warning is surfaced but does not block an otherwise sound change.
+export function escalateAlgorithmic(task, checks, area) {
+  const analyzer = checks.find(check => check.name === "dl-analyze");
+  const changed = new Set(area.filter(row => !documentation(row.path)).map(row => row.path));
+  const findings = (analyzer?.data?.diagnostics ?? []).filter(finding =>
+    finding.category === "algorithmic" && finding.growth?.operation &&
+    changed.has(relative(task.root, finding.file)));
+  if (!findings.length) return [];
+  const wasStandard = task.mode === "Standard";
+  task.route ??= {};
+  task.route.algorithmic = findings.map(finding => ({
+    file: relative(task.root, finding.file), rule: finding.rule, growth: finding.growth,
+    confirmed: finding.evidenceLevel && !["HEURISTIC", "INCONCLUSIVE"].includes(finding.evidenceLevel),
+  }));
+  task.route.algorithmicOnly ||= wasStandard;
+  task.mode = "Performance";
+  task.route.mode = task.mode;
+  return task.route.algorithmic;
+}
+
+const riskClasses = [
+  { name: "state machine", test: text => /\benum\s+\w+/.test(text) && /\bmatch\b/.test(text) &&
+    /(?:\bloop\s*\{|\brecv\s*\(|\bwhile\s+let\b)/.test(text) },
+  { name: "queue occupancy", test: text => /(?:\.push\(|\.enqueue\()/.test(text) &&
+    /(?:\.pop\(|\.dequeue\()/.test(text) && /(?:high_water|occupancy|\.len\(\))/.test(text) },
+  { name: "persistence continuity", test: text => /(?:\.save\(|\.load\(|write_all\(|\.write\()/.test(text) &&
+    /(?:undo|restore)/.test(text) },
+];
+
+// Stateful and loss-sensitive changes need targeted invariant evidence, not just
+// positive-path unit tests. Detection stays heuristic; the gate only requests the evidence.
+export async function invariantRisk(task, paths) {
+  const risk = [];
+  for (const path of paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p))) {
+    const text = await readFile(join(task.root, path), "utf8").catch(() => "");
+    if (!text) continue;
+    const classes = riskClasses.filter(item => item.test(text)).map(item => item.name);
+    if (classes.length) risk.push({ path, classes });
+  }
+  return risk;
+}
+
+export function invariantRequirement(risk, checks) {
+  if (!risk.length) return;
+  const covered = risk.every(row => checks.some(check => check.status === "PASS" &&
+    check.coverage?.type === "functional" && check.coverage.invariants?.length &&
+    check.coverage.paths?.some(scope => contains(scope, row.path))));
+  if (covered) return;
+  return { name: "stateful pipeline invariants", status: "NOT VERIFIED",
+    reason: "Stateful or loss-sensitive paths require targeted invariant evidence: " +
+      risk.slice(0, 5).map(row => row.path + " [" + row.classes.join(", ") + "]").join(", ") };
+}
+
 async function reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run }) {
   const files = await regular(task.root, paths);
   const sources = files.filter(supported);
@@ -247,6 +301,7 @@ async function reviewChanges(task, { baseline, current, paths, area, source, che
   if (checks.some(check => check.status === "BLOCKED")) return;
   await checkSemantics(task, files, source, checks, options, probe);
   await checkAnalyzers(task, sources, options, checks);
+  escalateAlgorithmic(task, checks, area);
   if (sources.length && (task.policy.semgrepConfig || task.policy.requiredAnalyzers?.includes("semgrep"))) {
     const check = await checkSemgrep(task, sources, source, options());
     checks.push({ ...check, coverage: { type: "static", paths: check.data?.paths?.scanned ?? [] } });
@@ -281,8 +336,28 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
     gap = functionalGap(area, checks);
   }
   if (gap) checks.push(gap);
-  if (task.mode !== "Standard" && performance === "NOT APPLICABLE")
+  const risk = await invariantRisk(task, paths);
+  const invariants = invariantRequirement(risk, checks);
+  if (invariants) checks.push(invariants);
+  checks.push(...algorithmicDisposition(task, performance));
+}
+
+// A confirmed algorithmic finding cannot read PASS with no measurement; an
+// unconfirmed heuristic is surfaced as a warning and routed to executable checks.
+export function algorithmicDisposition(task, performance) {
+  if (task.mode === "Standard" || performance !== "NOT APPLICABLE") return [];
+  const checks = [];
+  const algorithmic = task.route?.algorithmic ?? [];
+  if (algorithmic.length) {
+    const confirmed = algorithmic.some(finding => finding.confirmed);
+    checks.push({ name: "algorithmic disposition", status: confirmed ? "NOT VERIFIED" : "WARNING",
+      reason: (confirmed ? "Confirmed" : "Heuristic") + " algorithmic finding (" +
+        algorithmic.slice(0, 3).map(finding => finding.growth.operation + " on " + finding.file).join(", ") +
+        ") requires measured scaling or an explicit scoped limitation. Run dl-perf scale or approve a performance contract." });
+  }
+  if (!task.route?.algorithmicOnly)
     checks.push({ name: "approved experimental contract", status: "NOT VERIFIED" });
+  return checks;
 }
 
 function functionalGap(area, checks) {
@@ -311,7 +386,7 @@ async function approvedCommands(task, checks, run, area) {
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
     await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
-    if (step.type === "functional") bindTestEvidence(result, step);
+    if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
@@ -332,6 +407,7 @@ function neededInMilestone(task, check, area) {
 function bindTestEvidence(check, step) {
   const stats = testResult(step.argv, check.data.stdout + "\n" + check.data.stderr,
     step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped));
+  if (step.type === "invariant") return bindInvariantEvidence(check, step, stats);
   if (step.expectedSkipped) return bindExpectedSkipped(check, step, stats);
   if (step.verifiesSkipped) return bindIgnoredAudit(check, step, stats);
   check.coverage = { type: "functional", paths: step.scope ?? [], scopeBasis: "operator-attested",
@@ -340,6 +416,16 @@ function bindTestEvidence(check, step) {
     check.status = "NOT VERIFIED";
     check.reason = "No complete nonempty test run was observed";
   }
+}
+
+export function bindInvariantEvidence(check, step, stats) {
+  check.coverage = { type: "functional", paths: step.scope ?? [], scopeBasis: "operator-attested",
+    argv: step.argv, execution: stats, invariants: step.invariants };
+  const verified = (step.invariants ?? []).every(name =>
+    (stats.passedNames ?? []).filter(item => item === name).length === 1);
+  if (check.status === "PASS" && stats.passed > 0 && !stats.incomplete && verified) return;
+  check.status = "NOT VERIFIED";
+  check.reason = "The invariant run did not pass every approved invariant exactly once.";
 }
 
 function bindExpectedSkipped(check, step, stats) {

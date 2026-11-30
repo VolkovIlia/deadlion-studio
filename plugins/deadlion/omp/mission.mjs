@@ -41,7 +41,15 @@ async function replaceTask(controller, ctx, prior, next) {
 
 export async function continueAfterFailure(controller, task, ctx, reason, signal) {
   if (!task.autonomous || !task.refactor) return;
-  if (!await deferMilestone(task, reason, ctx)) {
+  let deferred;
+  try {
+    deferred = await deferMilestone(task, reason, ctx);
+  } catch (error) {
+    task.blocker = error.message;
+    await persist(task);
+    return;
+  }
+  if (!deferred) {
     task.blocker = "Unverified milestone edits remain. Review and restore or verify them before switching milestones.";
     return;
   }

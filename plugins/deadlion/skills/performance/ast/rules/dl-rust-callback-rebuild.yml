@@ -1,0 +1,14 @@
+id: dl-rust-callback-rebuild
+language: Rust
+severity: warning
+message: "A callback mutates a growing collection then rebuilds derived state. Verify incremental update and measure cumulative work."
+rule:
+  all:
+    - kind: function_item
+    - has:
+        pattern: $COLL.push($ARG)
+        stopBy: end
+    - has:
+        kind: field_identifier
+        regex: "^(rebuild|recompute|recalculate|refresh|reindex|rescan|replay|regenerate)$"
+        stopBy: end

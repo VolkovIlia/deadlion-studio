@@ -92,7 +92,7 @@ Depends: {depends}
 """
 
 
-def campaign(root, server, replan=False, dirty=False):
+def campaign(root, server, replan=False, dirty=False, foreign=False):
     installed = installed_copy(root) if replan else PLUGIN
     source, env, session = prepare(root, server, installed)
 
@@ -147,11 +147,52 @@ def campaign(root, server, replan=False, dirty=False):
         assert verdict["report"]["status"] == "PASS"
         check_campaign_upgrade(command, installed, directory)
     elif dirty:
-        verdict = run({0: write("broken.txt", "unverified candidate\n")}, "INCOMPLETE")
+        written = set()
+
+        def dirty_steps(_step, _request):
+            reservation = directory / "active.json"
+            if not reservation.exists():
+                return
+            identifier = json.loads(reservation.read_bytes())["id"]
+            if identifier == "T1" and "candidate" not in written:
+                written.add("candidate")
+                return write("broken.txt", "unverified candidate\n")
+            if identifier == "T2" and "independent" not in written:
+                written.add("independent")
+                return write("good.txt", "good independent result\n")
+
+        run(dirty_steps, "INCOMPLETE")
         current = json.loads((directory / "plan-state.json").read_bytes())
-        assert current["results"] == {} and (directory / "active.json").is_file()
-        assert "Unverified milestone edits remain" in verdict["reason"]
+        assert set(current["results"]) == {"T2"} and current["milestones"]["T1"] == "DEFERRED", current
+        assert "T3" not in current["results"]
+        assert not (directory / "active.json").exists()
+        assert len(list((directory / "candidates").glob("*.json"))) == 1
+        assert not (source / "broken.txt").exists()
+        assert (source / "good.txt").read_text() == "good independent result\n"
+    elif foreign:
+        written = set()
+
+        def foreign_steps(_step, _request):
+            reservation = directory / "active.json"
+            if not reservation.exists():
+                return
+            identifier = json.loads(reservation.read_bytes())["id"]
+            if identifier != "T1":
+                return
+            if "candidate" not in written:
+                written.add("candidate")
+                return write("broken.txt", "unverified candidate\n")
+            if "foreign" not in written:
+                written.add("foreign")
+                return "bash", {"command": "printf 'user data\\n' > foreign.txt"}
+
+        verdict = run(foreign_steps, "INCOMPLETE")
+        current = json.loads((directory / "plan-state.json").read_bytes())
+        assert (directory / "active.json").is_file()
         assert (source / "broken.txt").read_text() == "unverified candidate\n"
+        assert (source / "foreign.txt").read_text() == "user data\n"
+        assert "Ambiguous ownership" in verdict["reason"], verdict
+        assert not list((directory / "candidates").glob("*.json"))
     else:
         sent = False
 
@@ -432,6 +473,7 @@ if __name__ == "__main__":
         for name, run in (("productive", productive), ("deferral", campaign),
                           ("replan", lambda root, server: campaign(root, server, True)),
                           ("dirty-checkpoint", lambda root, server: campaign(root, server, dirty=True)),
+                          ("foreign-edit", lambda root, server: campaign(root, server, foreign=True)),
                           ("budget", budget_resume), ("native-goal", native_goal), ("import-recovery", import_recovery),
                           ("native-goal-scope-gap", lambda root, server: native_goal(root, server, True)),
                           ("native-goal-verifier-upgrade", lambda root, server: native_goal(root, server, verifier_changed=True)),

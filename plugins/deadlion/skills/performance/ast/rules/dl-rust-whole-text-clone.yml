@@ -1,0 +1,14 @@
+id: dl-rust-whole-text-clone
+language: Rust
+severity: warning
+message: "Clones the whole owned text and rewrites or rehashes it per insertion. Check incremental hashing and write amplification."
+rule:
+  all:
+    - kind: function_item
+    - has:
+        pattern: $TEXT.clone()
+        stopBy: end
+    - has:
+        kind: field_identifier
+        regex: "^(update|write_all|hash|rewrite|persist|save|digest)$"
+        stopBy: end

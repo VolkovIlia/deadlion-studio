@@ -1,0 +1,7 @@
+id: dl-rust-whole-text-clone
+valid:
+  - "fn apply(&mut self, ch: char) { self.text.push(ch); self.len += 1; }"
+  - "fn apply(&mut self, ch: char) { self.text.push(ch); }"
+invalid:
+  - "fn apply(&mut self, ch: char) { self.text.push(ch); let copy = self.text.clone(); self.hasher.update(copy.as_bytes()); }"
+  - "fn apply(&mut self, ch: char) { self.text.push(ch); let copy = self.text.clone(); self.store.write_all(copy.as_bytes()); }"

@@ -1,0 +1,7 @@
+id: dl-rust-full-objective-recompute
+valid:
+  - "fn optimize(&mut self, trials: &[Swap]) { for t in trials { self.total += self.delta(t); } }"
+  - "fn optimize(&mut self, trials: &[Swap]) { for t in trials { self.total += 1; } }"
+invalid:
+  - "fn optimize(&mut self, trials: &[Swap]) { for t in trials { for w in &self.words { self.total += self.bigram_cost(w); } } }"
+  - "fn optimize(&mut self, trials: &[Swap]) { for t in trials { for w in &self.words { self.score(w); } } }"

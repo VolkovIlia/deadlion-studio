@@ -256,6 +256,30 @@ async function reconcileCheckpoint(ctx) {
   });
 }
 
+async function reintegrateCandidates(ctx, value) {
+  const { root, current } = await activeRefactor(ctx.cwd);
+  if (!current) throw new Error("No active refactoring");
+  const entries = Object.entries(current.candidates ?? {})
+    .flatMap(([id, bundles]) => bundles.map(path => [id, path]));
+  if (!entries.length) return "No preserved candidates.";
+  if (!value) return entries.map(([id, path]) => `${id} ${path}`).join("\n");
+  const match = entries.find(([id, path]) => path === value || basename(path).startsWith(value) || id === value);
+  if (!match) throw new Error("Unknown preserved candidate");
+  const [id, path] = match;
+  const record = await read(path);
+  const step = current.steps[id];
+  if (!step) throw new Error("Preserved candidate references an unknown milestone");
+  const outside = record.paths.filter(item => !step.scope.some(scope => contains(scope, item)));
+  if (outside.length)
+    return `Candidate ${basename(path)} is outside milestone ${id} scope: ${outside.join(", ")}. Do not apply.`;
+  const tree = await snapshot(root);
+  const conflicts = record.paths.filter(item =>
+    JSON.stringify(record.tree.files[item] ?? null) !== JSON.stringify(tree.files[item] ?? null));
+  return `Candidate ${basename(path)} for ${id}: scope verified (${record.paths.join(", ")}). ` +
+    `Conflicts against the current checkout: ${conflicts.length ? conflicts.join(", ") : "none"}. ` +
+    "Re-apply the recorded patch and rerun the milestone; the campaign re-verifies scope, correctness and cumulative requirements. No candidate was applied.";
+}
+
 export async function refactorStatus(ctx, report = false, validate, signal) {
   const { directory, current, root } = await activeRefactor(ctx.cwd);
   if (!current) return "No active refactoring. Use /deadlion refactor start <approved-plan.md>.";
@@ -268,6 +292,8 @@ export async function refactorStatus(ctx, report = false, validate, signal) {
     lines.unshift("Campaign " + (current.id ?? "legacy") + " · " + (current.status ?? "ACTIVE"));
     if (current.goal) lines.unshift("Goal " + current.goal);
     if (active?.session) lines.push("OMP session " + active.session);
+    const preserved = Object.values(current.candidates ?? {}).flat();
+    if (preserved.length) lines.push("Preserved candidates " + preserved.length + " · /deadlion refactor reintegrate");
     return lines.join("\n");
   }
   const baseline = await read(join(directory, "global.json"));
@@ -369,6 +395,7 @@ export async function refactorCommand(command, ctx, verify, select, validate, si
   }
   if (operation === "verify") return finalizeCampaign(ctx, verify, validate, signal);
   if (operation === "reconcile") return reconcileCheckpoint(ctx);
+  if (operation === "reintegrate") return reintegrateCandidates(ctx, value);
   if (["plan", "status", "report"].includes(operation)) return refactorStatus(ctx, operation === "report", validate, signal);
   return manageCampaign(ctx, operation, value, select);
 }
@@ -430,7 +457,7 @@ function campaignTransition(current, active, operation, value) {
   if (operation === "pause" && current.status === "ACTIVE") return "PAUSED";
   if (operation === "resume" && current.status === "PAUSED") return "ACTIVE";
   if (operation === "cancel" && value === "campaign" && !active && current.status !== "ARCHIVED") return "CANCELLED";
-  throw new Error("Allowed operations are pause, resume, recover, cancel, revise, verify, archive, history and report.");
+  throw new Error("Allowed operations are pause, resume, recover, cancel, revise, verify, reconcile, reintegrate, archive, history and report.");
 }
 
 function measurementChecks(evidence) {

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { changes, digest, read, save, snapshot } from "./evidence.mjs";
+import { execute } from "./process.mjs";
+import { contains } from "./coverage.mjs";
 import { executionSnapshot, migrateExecution } from "./execution.mjs";
 import { blockerInputs } from "./blocker-inputs.mjs";
 
@@ -201,7 +203,18 @@ export async function deferMilestone(task, reason, ctx) {
         active.session !== ctx.sessionManager?.getSessionId() || active.owner?.pid !== process.pid)
       throw new Error("Milestone reservation changed");
     const tree = await snapshot(task.root);
-    if (digest(JSON.stringify(tree)) !== current.checkpoint) return false;
+    if (digest(JSON.stringify(tree)) !== current.checkpoint) {
+      const before = await checkpoint(directory, current);
+      const dirty = changes(before, tree);
+      const scope = task.refactor.step.scope ?? [];
+      const owned = dirty.filter(path => scope.some(entry => contains(entry, path)));
+      const foreign = dirty.filter(path => !owned.includes(path));
+      if (foreign.length)
+        throw new Error("Ambiguous ownership: unverified changes outside milestone scope: " + foreign.slice(0, 5).join(", "));
+      await preserveCandidate(task, directory, current, tree, owned);
+      if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
+        throw new Error("Could not restore the verified checkpoint before deferral");
+    }
     current.milestones ??= {};
     current.milestones[id] = "DEFERRED";
     current.execution = executionSnapshot(task);
@@ -220,6 +233,38 @@ export async function deferMilestone(task, reason, ctx) {
     await unlink(reservation(directory));
     return true;
   });
+}
+
+// Preserve a failed candidate away from the verified checkpoint, then restore only
+// the milestone-owned paths so independent work can continue from that checkpoint.
+async function preserveCandidate(task, directory, current, tree, owned) {
+  const id = randomUUID();
+  const bundle = join(directory, "candidates", id + ".json");
+  const patch = join(directory, "candidates", id + ".patch");
+  const untrackedList = join(directory, "candidates", id + ".untracked");
+  const staged = await execute(["git", "diff", "--cached", "--name-only", "-z", "--", ...owned], { cwd: task.root });
+  if (staged.code || staged.stdout.split("\0").filter(Boolean).length)
+    throw new Error("Ambiguous ownership: staged changes inside milestone scope: " + owned.slice(0, 5).join(", "));
+  const diff = await execute(["git", "diff", "--no-ext-diff", "--binary", "--", ...owned], { cwd: task.root });
+  if (diff.code) throw new Error("Could not capture the failed candidate: " + diff.stderr.trim());
+  const untracked = await execute(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", ...owned],
+    { cwd: task.root });
+  if (untracked.code) throw new Error("Could not list untracked candidate files: " + untracked.stderr.trim());
+  const extras = untracked.stdout.split("\0").filter(Boolean);
+  await save(bundle, { milestone: task.refactor.id, task: task.id, checkpoint: current.checkpoint,
+    paths: owned, receipt: task.last?.receipt, tree });
+  await writeFile(patch, diff.stdout, { mode: 0o600 });
+  await writeFile(untrackedList, extras.join("\n"), { mode: 0o600 });
+  if (diff.stdout) {
+    const reverse = await execute(["git", "apply", "--reverse", "--binary", patch], { cwd: task.root });
+    if (reverse.code) throw new Error("Could not restore the verified checkpoint: " + reverse.stderr.trim());
+  }
+  for (const path of extras) await unlink(join(task.root, path));
+  const reset = await execute(["git", "reset", "-q", "--", ...owned], { cwd: task.root });
+  if (reset.code) throw new Error("Could not re-sync the index after deferral: " + reset.stderr.trim());
+  current.candidates ??= {};
+  (current.candidates[task.refactor.id] ??= []).push(bundle);
+  return bundle;
 }
 
 export async function saveMissionBudget(task, change) {

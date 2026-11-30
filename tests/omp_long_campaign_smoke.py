@@ -159,6 +159,72 @@ def changed_blocker(root, server, nested=False):
     assert (directory / "final-receipt.json").is_file()
 
 
+def configure_capability(source, env):
+    (source / "runner.py").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "settings = Path(sys.argv[1]).read_text().strip()\n"
+        "if settings != 'available':\n"
+        "    print('required capability unavailable: missing-tool', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "candidate = Path('candidate')\n"
+        "sys.exit(0 if candidate.is_file() and candidate.read_text().strip() == 'verified' else 1)\n")
+    (source / "settings.conf").write_text("missing\n")
+    gate = {"name": "capability gate", "type": "functional", "scope": ["candidate"],
+            "argv": ["python3", "runner.py", "settings.conf"]}
+    checks = [gate, checks_for("settings.conf", 1), checks_for("result.txt", 1)]
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
+    plan = "# Capability blocker\nGoal: Complete the approved stages\nStatus: approved\n\n"
+    plan += stage("T1", "candidate", "Verify the capability gate", "—", gate["name"]) + "\n"
+    plan += stage("T2", "settings.conf", "Restore the capability", "—", checks[1]["name"]) + "\n"
+    plan += stage("T3", "result.txt", "Integrate the result", "T1", checks[2]["name"])
+    (source / "plan.md").write_text(plan)
+
+
+def capability_blocker(root, server):
+    source, env, session = prepare(root, server)
+    configure_capability(source, env)
+    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
+    original = json.loads((directory / "plan-state.json").read_bytes())
+    campaign_command(source, env, session, "/deadlion refactor run")
+    visited, written = [], set()
+
+    def steps(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        identifier = json.loads(reservation.read_bytes())["id"]
+        if not visited or visited[-1] != identifier:
+            visited.append(identifier)
+        if identifier == "T1" and visited.count("T1") == 2 and "candidate" not in written:
+            written.add("candidate")
+            return write("candidate", "verified\n")
+        if identifier == "T2" and "verify" not in written:
+            written.add("verify")
+            return write("settings.conf", "available\n")
+        if identifier == "T3" and "result" not in written:
+            written.add("result")
+            return write("result.txt", "complete\n")
+
+    server.steps, server.context, server.calls = steps, [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "120",
+                             "Continue the approved engineering mission."],
+                            cwd=source, env=env, capture_output=True, text=True, timeout=130)
+    verdict = json.loads(result.stdout)
+    if result.returncode != 0 or verdict["state"] != "VERIFIED":
+        deferrals = [json.loads(path.read_bytes()) for path in (directory / "deferrals").glob("*.json")]
+        raise AssertionError((verdict, result.stderr[-1500:], visited, deferrals))
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert visited == ["T1", "T2", "T1", "T3"], visited
+    assert current["id"] == original["id"] and current["baseline"] == original["baseline"]
+    assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3"}
+    assert len(list((directory / "deferrals").glob("*.json"))) == 1
+    assert len(list((directory / "reactivations").glob("*.json"))) == 1
+    reactivation, = (json.loads(path.read_bytes()) for path in (directory / "reactivations").glob("*.json"))
+    assert reactivation["changed"][0]["paths"] == ["settings.conf"]
+    assert (directory / "final-receipt.json").is_file()
+
+
 def long_campaign(root, server, goal=False):
     source, env, session = prepare(root, server)
     checks = [checks_for(f"part-{n:02}.txt", 1) for n in range(1, 13)]
@@ -365,6 +431,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="deadlion-nested-blocker-") as directory:
             changed_blocker(Path(directory), server, nested=True)
             print("PASSED reconsideration of a nested check blocker", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-capability-blocker-") as directory:
+            capability_blocker(Path(directory), server)
+            print("PASSED reconsideration of a resolved capability blocker", flush=True)
         with tempfile.TemporaryDirectory(prefix="deadlion-unborn-") as directory:
             unborn_campaign(Path(directory), server)
             print("PASSED unborn campaign through first commit", flush=True)

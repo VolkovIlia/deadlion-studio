@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -395,3 +396,30 @@ def test_adaptive_schedule_reduces_the_next_step():
     assert next(points)==(4,)
     costs.append(.4)
     assert next(points)==(5,)
+
+
+@pytest.mark.skipif(not shutil.which("rustc"), reason="rustc required")
+def test_rust_callback_growth_classification(tmp_path):
+    source = Path(__file__).resolve().parent / "fixtures/rust_growth.rs"
+    binary = tmp_path / "growth"
+    subprocess.run(["rustc", "-O", "--edition", "2021", "-o", str(binary), str(source)],
+                   check=True, capture_output=True)
+
+    def measure(mode, n):
+        out = subprocess.run([str(binary), mode, str(n)], capture_output=True, text=True,
+                             check=True).stdout.split()
+        return int(out[0]), int(out[1])
+
+    sizes = [64, 128, 256, 512, 1024, 2048]
+    rebuild, incremental = [], []
+    for n in sizes:
+        work, digest = measure("rebuild", n)
+        work_incremental, digest_incremental = measure("incremental", n)
+        assert digest == digest_incremental, "both variants must agree on the exact result"
+        rebuild.extend(dict(dimensions={"n": n}, cost=work) for _ in range(7))
+        incremental.extend(dict(dimensions={"n": n}, cost=work_incremental) for _ in range(7))
+    models = ["constant", "linear", "quadratic"]
+    quadratic = analyze(rebuild, models, ["n"], "cost", 1e-8)
+    bounded = analyze(incremental, models, ["n"], "cost", 1e-8)
+    assert quadratic["admissible"] == ["quadratic"], quadratic["fits"]
+    assert bounded["admissible"] == ["linear"], bounded["fits"]
