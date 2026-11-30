@@ -83,8 +83,9 @@ def policy_scenarios(source, env, server, policy):
     assert report["baseline"] == initial and {"a.txt", "b.txt"} <= set(report["paths"])
     (source / ".budget").write_text("sloc 0\n")
     report = trial(source, env, server, {0: ("bash", {"command": "echo 'x=1' > example.py"})},
-                   "INCOMPLETE", 3)
+                   "INCOMPLETE", 4)
     assert any(c["name"] == "dl-budget" and c["status"] == "FAIL" for c in report["checks"])
+    assert "DECOMPOSE" in server.context[-1]
     (source / ".budget").unlink()
     policy.write_text(json.dumps({"tests": ["/usr/bin/sleep", "4"], "analysisSeconds": 1}))
     report = trial(source, env, server, {}, "INCOMPLETE", 1)
@@ -397,8 +398,9 @@ def harness_scenarios(source, env, server, policy, trace):
                    "VERIFIED", 3)
     assert "candidate" in report["paths"] and report["status"] == "PASS"
     (source / "candidate").write_text("bad\n")
-    report = trial(source, env, server, {}, "INCOMPLETE", 2)
+    report = trial(source, env, server, {}, "INCOMPLETE", 3)
     assert report["checks"][0]["status"] == "FAIL"
+    assert "REPLACE" in server.context[-1]
     policy.write_text(json.dumps({"tests": ["python3", "-c", "from pathlib import Path; assert Path('candidate').is_file()"], "testsScope": ["."], "requireLsp": True}))
     (source / ".clangd").write_text("CompileFlags: {Add: [-Wall]}\n")
     # An opaque Bash write bypasses OMP writethrough. The gate must pull clangd diagnostics.

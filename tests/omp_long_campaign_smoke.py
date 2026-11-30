@@ -11,7 +11,24 @@ import time
 from omp_engineering_smoke import PLUGIN, Transport
 from omp_recovery_smoke import checks_for, stage
 from omp_refactoring_smoke import prepare
-from omp_stability_smoke import write
+from omp_stability_smoke import environment, write
+
+
+def long_correction(root, server):
+    source, env = environment(root, server)
+    policy = root / "policy.json"
+    policy.write_text(json.dumps({"checks": [checks_for("candidate", n) for n in range(1, 19)]}))
+    env["DL_ENGINEERING_POLICY"] = str(policy)
+    server.steps = {n * 2: write("candidate", "x" * n + "\n") for n in range(19)}
+    server.context, server.calls = [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--seconds", "180",
+                             "Correct the candidate while preserving all approved checks."],
+                            cwd=source, env=env, text=True, capture_output=True, timeout=190)
+    verdict = json.loads(result.stdout)
+    assert result.returncode == 0 and verdict["state"] == "VERIFIED", (verdict, result.stderr[-1500:])
+    task = json.loads((root / "state/deadlion" / verdict["task"] / "task.json").read_bytes())
+    assert task["corrections"] == 18, task["corrections"]
+    assert (source / "candidate").read_text() == "x" * 18 + "\n"
 
 
 def long_campaign(root, server, goal=False):
@@ -111,3 +128,6 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory(prefix="deadlion-long-") as directory:
                 long_campaign(Path(directory), server, goal)
                 print("PASSED", "native Goal" if goal else "unattended RPC", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-correction-") as directory:
+            long_correction(Path(directory), server)
+            print("PASSED 18 productive corrections in one task", flush=True)

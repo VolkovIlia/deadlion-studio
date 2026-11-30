@@ -177,6 +177,7 @@ test("native stop refusal dispatches an unused strategy and stops when alternati
   assert.equal(task.corrections, 0);
   const retried = await controller.correction(task, {}, ctx);
   assert.match(retried.reason, /INVESTIGATE/);
+  assert.equal(controller.blockingContinuations.has(directory), false);
   await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
     content: first.reason }] }, ctx);
   assert.equal(task.corrections, 0);
@@ -193,15 +194,76 @@ test("native stop refusal dispatches an unused strategy and stops when alternati
 
   const limited = { id: "limited", directory, corrections: 0, last: task.last };
   controller.blockingContinuations.set(directory, { task: limited.id, count: 8 });
-  const fallback = await controller.correction(limited, {}, ctx);
-  assert.equal(fallback.continue, true);
-  assert.equal(fallback.decision, undefined);
+  assert.equal(await controller.correction(limited, {}, ctx), undefined);
+  assert.equal(limited.state, "INCOMPLETE");
+  assert.match(limited.blocker, /no verified progress/);
   const next = { id: "next", directory, corrections: 0, last: task.last };
   assert.equal((await controller.correction(next, {}, ctx)).decision, "block");
-  const cancelled = { directory, corrections: 0, last: task.last };
+});
+
+test("cancelled or budget-limited recovery cannot dispatch a pending correction", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-cancel-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const controller = new EngineeringSession({});
+  const ctx = { cwd: directory };
+  const last = { status: "FAIL", source: "same",
+    failures: [{ name: "functional test", status: "FAIL", reason: "assertion failed" }] };
+  const cancelled = { directory, corrections: 0, last };
   assert.equal(await controller.correction(cancelled, { signal: AbortSignal.abort() }, ctx), undefined);
   assert.equal(cancelled.state, "CANCELLED");
   assert.equal(cancelled.corrections, 0);
+
+  const delayed = { id: "delayed", directory, corrections: 0, last };
+  controller.tasks.set(directory, delayed);
+  const pending = await controller.correction(delayed, {}, ctx);
+  await controller.correction(delayed, { signal: AbortSignal.abort() }, ctx);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: pending.reason }] }, ctx);
+  assert.equal(delayed.state, "CANCELLED");
+  assert.equal(delayed.corrections, 0);
+
+  const capped = { id: "capped", directory, corrections: 1, maxCorrections: 1, last };
+  assert.equal(await controller.correction(capped, {}, ctx), undefined);
+  assert.equal(capped.state, "INCOMPLETE");
+  assert.equal(capped.corrections, 1);
+});
+
+test("native recovery continues with verified progress but stops after eight unproductive dispatches", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-progress-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const controller = new EngineeringSession({});
+  const ctx = { cwd: directory };
+  const task = { id: "progress", directory, corrections: 0 };
+  controller.tasks.set(directory, task);
+
+  for (let n = 0; n < 18; n++) {
+    task.last = { status: "FAIL", source: `source-${n}`, confirmed: Array.from({ length: n }, (_, i) => `check-${i}`),
+      failures: [{ name: `suite-${n}`, status: "FAIL", reason: "assertion failed" }] };
+    const result = await controller.correction(task, {}, ctx);
+    assert.equal(result.decision, "block");
+    await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+      content: result.reason }] }, ctx);
+  }
+  assert.equal(task.corrections, 18);
+  assert.equal(controller.blockingContinuations.get(directory).count, 0);
+
+  const stalled = { id: "stalled", directory, corrections: 0 };
+  controller.tasks.set(directory, stalled);
+  for (let n = 0; n < 9; n++) {
+    stalled.last = { status: "FAIL", source: `stalled-${n}`, confirmed: [],
+      failures: [{ name: `suite-${n}`, status: "FAIL", reason: "assertion failed" }] };
+    const result = await controller.correction(stalled, {}, ctx);
+    if (n === 8) {
+      assert.equal(result, undefined);
+      assert.equal(stalled.state, "INCOMPLETE");
+      assert.match(stalled.blocker, /no verified progress/);
+    } else {
+      assert.equal(result.decision, "block");
+      await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+        content: result.reason }] }, ctx);
+    }
+  }
+  assert.equal(stalled.corrections, 8);
 });
 
 test("technical plan revisions can add prerequisites while retaining approved checks and scopes", () => {

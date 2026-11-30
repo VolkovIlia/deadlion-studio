@@ -97,6 +97,10 @@ export async function recoveryContext(controller, event, ctx) {
   const pending = task?.recovery?.pending;
   if (!pending || !event.messages?.some(message => message.role === "custom" &&
       message.customType === "session-stop-continuation" && message.content === pending.message)) return;
+  const key = controller.session(ctx);
+  const entry = controller.blockingContinuations.get(key);
+  const count = entry?.task === task.id ? entry.count : 0;
+  controller.blockingContinuations.set(key, { task: task.id, count: pending.record.progress ? 0 : count + 1 });
   recordRecovery(task.recovery, pending.record);
   task.corrections++;
   delete task.recovery.pending;
@@ -113,14 +117,9 @@ export function recoveryMessage(task, record) {
     guidance[record.strategy] + semantic + receipts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
 }
 
-export function advisory(message) {
-  return { continue: true, additionalContext: message };
-}
-
-export function recoveryContinuation(message, key, continuations, taskId) {
+export function recoveryContinuation(message, key, continuations, taskId, progress) {
   const entry = continuations.get(key);
-  const count = entry?.task === taskId ? entry.count : 0;
-  if (count >= 8) return advisory(message);
-  continuations.set(key, { task: taskId, count: count + 1 });
+  const count = entry?.task === taskId && !progress ? entry.count : 0;
+  if (count >= 8) return;
   return { decision: "block", reason: message };
 }

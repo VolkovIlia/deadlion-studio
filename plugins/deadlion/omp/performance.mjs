@@ -12,8 +12,9 @@ import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePromp
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
 import { interrupted, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
-import { recoveryContext, recoveryContinuation, recoveryDecision, recoveryMessage } from "./recovery.mjs";
-import { advanceMission, commitMission, continueAfterFailure } from "./mission.mjs";
+import { recoveryContext } from "./recovery.mjs";
+import { correction } from "./correction.mjs";
+import { advanceMission, commitMission } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
@@ -460,27 +461,7 @@ export class EngineeringSession {
     this.verified.delete(task.id);
     await persist(task);
   }
-  async correction(task, event, ctx) {
-    const canContinue = !event.signal?.aborted && !exhausted(task);
-    if (canContinue && task.last.failures?.some(check => check.restartRequired)) {
-      task.state = "AWAITING_RESTART";
-      return outcome(task, ctx);
-    }
-    const recovery = recoveryDecision(task, task.last, { dispatch: false });
-    if (!canContinue || task.corrections >= limit(task.maxCorrections) ||
-        recovery.cycle || recovery.strategy === "DEFER") {
-      task.state = event.signal?.aborted ? "CANCELLED" : "INCOMPLETE";
-      const next = canContinue && await continueAfterFailure(this, task, ctx, recovery.reason, this.signal(ctx, event.signal));
-      await outcome(task, ctx);
-      if (next) return { decision: "block", reason: next };
-      return;
-    }
-    task.state = "RECOVERING";
-    const message = recoveryMessage(task, recovery) + " Attempt: " + randomUUID();
-    task.recovery.pending = { record: recovery, message };
-    await outcome(task, ctx);
-    return recoveryContinuation(message, this.session(ctx), this.blockingContinuations, task.id);
-  }
+  async correction(task, event, ctx) { return correction(this, task, event, ctx); }
 }
 
 export default function performance(pi) {
