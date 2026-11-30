@@ -69,6 +69,8 @@ Use `/deadlion status` for the current task, goal, milestone, budget and recent 
 
 Existing tasks retain configured limits, policy, evidence and checkout baseline. Legacy `AWAITING_APPROVAL` tasks resume with the original ID. The agent receives the outstanding checks and continues through the standard verifier. Add `--seconds` to unattended `dl-omp` invocations.
 
+For a task started before a first Git commit, incremental analysis compares changed source files with the original snapshot, even after a repository is initialized or the first commit is created. This does not create a comparative Git baseline: campaigns still require an existing commit, and performance comparisons requiring one remain unverified.
+
 ### Resume after a plugin update
 
 When the installed integration changes during a running OMP process, Deadlion records `AWAITING_RESTART · NOT VERIFIED` and leaves continuation to OMP. Authorized independent work can continue. Restart OMP and reopen the **same** session when ready to verify. Use `omp --resume SESSION_ID` or OMP's session picker. Keep the current checkout and its edits in place.

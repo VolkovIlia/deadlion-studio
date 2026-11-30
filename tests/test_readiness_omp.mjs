@@ -70,6 +70,51 @@ test("opaque scans advance past an unchanged prefix of changed paths", async () 
   }
 });
 
+test("opaque scans retain the original snapshot across the first Git commit", async t => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execute } = await import("../plugins/deadlion/omp/process.mjs");
+  const { incremental, snapshot, save } = await import("../plugins/deadlion/omp/evidence.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-baseline-"));
+  const root = await mkdtemp(join(tmpdir(), "deadlion-unborn-"));
+  t.after(() => Promise.all([rm(directory, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]));
+  const git = async (...args) => {
+    const result = await execute(["git", ...args], { cwd: root });
+    assert.equal(result.code, 0, result.stderr);
+  };
+  await git("init", "-q");
+  await writeFile(join(root, "unchanged.py"), "x = 1\n");
+  await save(join(directory, "baseline.json"), await snapshot(root));
+  const task = { root, directory, deadline: Date.now() + 10000 };
+  await writeFile(join(root, "changed.py"), "x = 2\n");
+  assert.deepEqual(await incremental(task), [join(root, "changed.py")]);
+  await git("add", "changed.py", "unchanged.py");
+  await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "first");
+  assert.deepEqual(await incremental(task), [join(root, "changed.py")]);
+  await writeFile(join(root, "unchanged.py"), "x = 3\n");
+  assert.deepEqual(new Set(await incremental(task)), new Set([join(root, "unchanged.py"), join(root, "changed.py")]));
+});
+
+test("opaque scans work before Git initialization and honor later ignore rules", async t => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execute } = await import("../plugins/deadlion/omp/process.mjs");
+  const { incremental, snapshot, save } = await import("../plugins/deadlion/omp/evidence.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-baseline-"));
+  const root = await mkdtemp(join(tmpdir(), "deadlion-no-git-"));
+  t.after(() => Promise.all([rm(directory, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]));
+  await save(join(directory, "baseline.json"), await snapshot(root));
+  const task = { root, directory, deadline: Date.now() + 10000 };
+  await writeFile(join(root, "source.py"), "x = 1\n");
+  assert.deepEqual(await incremental(task), [join(root, "source.py")]);
+  assert.equal((await execute(["git", "init", "-q"], { cwd: root })).code, 0);
+  await writeFile(join(root, ".gitignore"), "ignored.py\n");
+  await writeFile(join(root, "ignored.py"), "x = 1\n");
+  assert.deepEqual(await incremental(task), [join(root, "source.py")]);
+});
+
 test("a cancelled process reports cancellation and kills its process group", async () => {
   const { execute } = await import("../plugins/deadlion/omp/process.mjs");
   const controller = new AbortController();
