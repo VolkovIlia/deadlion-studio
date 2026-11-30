@@ -120,7 +120,7 @@ def campaign(root, server, replan=False, dirty=False):
     later = checks_for("later.txt", 1)
     configuration = {"checks": [unavailable, good, later], "protectedPaths": ["storage-contract.json"]}
     first = stage("T1", "broken.txt", "Verify the blocked component", "—", unavailable["name"])
-    second = stage("T2", "good.txt", "Improve the independent component", "—", good["name"])
+    second = stage("T2", "recovered-config.txt", "Improve the independent component", "—", good["name"])
     waiting = stage("T3", "later.txt", "Integrate dependencies", "T1, T2", later["name"])
     text = head + first + "\n" + second + "\n" + waiting
     if replan:
