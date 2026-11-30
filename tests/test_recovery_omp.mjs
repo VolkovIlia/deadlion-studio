@@ -8,6 +8,7 @@ import { digest, openTask, read, save, snapshot } from "../plugins/deadlion/omp/
 import { exhausted, executionLimits, migrateExecution, updateBudget } from "../plugins/deadlion/omp/execution.mjs";
 import { recoveryContext, recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
 import { mergeDiagnostic, observedDiagnostic } from "../plugins/deadlion/omp/lsp.mjs";
+import { lspObservation } from "../plugins/deadlion/omp/diagnostics.mjs";
 import { activeRefactor, bindMilestone, refactorStatus, startRefactor } from "../plugins/deadlion/omp/refactor.mjs";
 import { reservation, state } from "../plugins/deadlion/omp/refactor-state.mjs";
 import { parsePlan, validateTechnicalRevision } from "../plugins/deadlion/omp/refactor-plan.mjs";
@@ -236,6 +237,17 @@ test("campaign scans use the configured operation deadline and the remaining sha
   await save(join(campaign.directory, "final-receipt.json"), { receipt, receiptHash: digest(JSON.stringify(evidence)) });
   assert.match(await refactorStatus(ctx, true), /→ 42/);
   assert.deepEqual(timeouts, []);
+});
+
+test("rust-analyzer accepts only complete fresh clean diagnostics", () => {
+  const report = (text, details = {}) => lspObservation({
+    toolName: "lsp", input: { action: "diagnostics", file: "src/lib.rs" },
+    content: [{ type: "text", text }], details: { serverName: "rust-analyzer", success: true, ...details },
+  });
+  assert.equal(report("OK").status, "INCONCLUSIVE");
+  assert.equal(report("OK", { ready: true }).status, "PASS");
+  assert.equal(report("1 error\nsrc/lib.rs:1:1 mismatched types").status, "FAIL");
+  assert.equal(report("OK", { ready: false }).status, "INCONCLUSIVE");
 });
 
 test("clearing a semantic failure requires a complete observation from the required server on one snapshot", async () => {
