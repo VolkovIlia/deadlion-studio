@@ -6,3 +6,4 @@ valid:
 invalid:
   - "fn on_event(&mut self, v: u8) { self.cells.push(v); self.rebuild(); }"
   - "fn on_event(&mut self, v: u8) { self.cells.push(v); self.recompute(); }"
+  - "fn on_cell(&mut self, d: u8) { self.accepted_digits.push(d); self.recompute_score(); }"

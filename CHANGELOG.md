@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Refuse a dirty-tree milestone deferral until candidate bytes and exact checkpoint identity are preserved, so a failed candidate is never deleted. [Issue #31](https://github.com/VolkovIlia/deadlion-studio/issues/31) [Issue #32](https://github.com/VolkovIlia/deadlion-studio/issues/32)
+- Bind algorithmic findings and stateful invariants per risk and obligation, and record the typed verification scope (changed, baseline or unchanged checkout) on every receipt. [Issue #14](https://github.com/VolkovIlia/deadlion-studio/issues/14) [Issue #16](https://github.com/VolkovIlia/deadlion-studio/issues/16) [Issue #37](https://github.com/VolkovIlia/deadlion-studio/issues/37)
+- Detect Rust rebuild helpers with suffixes such as `recompute_score`, and re-evaluate deferred stages when the campaign is run. [Issue #15](https://github.com/VolkovIlia/deadlion-studio/issues/15) [Issue #9](https://github.com/VolkovIlia/deadlion-studio/issues/9)
+
 ## [4.6.10] - 2026-11-30
 
 - Preserve a failed milestone candidate outside the verified checkpoint and restore only in-scope paths so independent milestones continue; ambiguous ownership fails safely with a resumable blocker, and `refactor reintegrate` reports scope and conflicts without applying. [Issue #10](https://github.com/VolkovIlia/deadlion-studio/issues/10)

@@ -147,28 +147,13 @@ def campaign(root, server, replan=False, dirty=False, foreign=False):
         assert verdict["report"]["status"] == "PASS"
         check_campaign_upgrade(command, installed, directory)
     elif dirty:
-        written = set()
-
-        def dirty_steps(_step, _request):
-            reservation = directory / "active.json"
-            if not reservation.exists():
-                return
-            identifier = json.loads(reservation.read_bytes())["id"]
-            if identifier == "T1" and "candidate" not in written:
-                written.add("candidate")
-                return write("broken.txt", "unverified candidate\n")
-            if identifier == "T2" and "independent" not in written:
-                written.add("independent")
-                return write("good.txt", "good independent result\n")
-
-        run(dirty_steps, "INCOMPLETE")
+        verdict = run({0: write("broken.txt", "unverified candidate\n")}, "INCOMPLETE")
         current = json.loads((directory / "plan-state.json").read_bytes())
-        assert set(current["results"]) == {"T2"} and current["milestones"]["T1"] == "DEFERRED", current
-        assert "T3" not in current["results"]
-        assert not (directory / "active.json").exists()
-        assert len(list((directory / "candidates").glob("*.json"))) == 1
-        assert not (source / "broken.txt").exists()
-        assert (source / "good.txt").read_text() == "good independent result\n"
+        assert current["results"] == {} and current["milestones"] == {}, current
+        assert (directory / "active.json").is_file()
+        assert "Dirty milestone retained" in verdict["reason"], verdict
+        assert (source / "broken.txt").read_text() == "unverified candidate\n"
+        assert not list((directory / "candidates").glob("*.json"))
     elif foreign:
         written = set()
 
@@ -191,7 +176,7 @@ def campaign(root, server, replan=False, dirty=False, foreign=False):
         assert (directory / "active.json").is_file()
         assert (source / "broken.txt").read_text() == "unverified candidate\n"
         assert (source / "foreign.txt").read_text() == "user data\n"
-        assert "Ambiguous ownership" in verdict["reason"], verdict
+        assert "Dirty milestone retained" in verdict["reason"], verdict
         assert not list((directory / "candidates").glob("*.json"))
     else:
         sent = False

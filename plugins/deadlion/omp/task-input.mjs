@@ -20,7 +20,7 @@ export async function outcome(task, ctx) {
   if (process.env.DL_VERDICT_FILE)
     await save(process.env.DL_VERDICT_FILE, { state: task.state, task: task.id, report: task.last,
       mission: task.refactor?.campaign ?? task.missionId, milestone: task.refactor?.id,
-      scope: task.refactor ? 'milestone' : 'mission', reason });
+      scope: task.refactor ? 'milestone' : 'mission', reason, receiptScope: task.last?.receiptScope });
 }
 
 export function resolveTaskInput(task, ctx, selection, newRequest) {

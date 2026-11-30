@@ -109,6 +109,8 @@ function currentStatus(task) {
     task.goal && `Goal ${task.goal.slice(0, 240)}`,
     task.refactor && `Milestone ${task.refactor.id} · ${task.refactor.step.title}`,
     `Verification ${task.last?.status ?? "pending"} · ${budgetStatus(task)}`,
+    task.last?.receiptScope && `Verification scope ${task.last.receiptScope.kind} · ` +
+      `${task.last.receiptScope.changedPaths?.length ?? 0} changed`,
     latest && `Recovery ${latest.cause} · ${latest.strategy}`,
     task.last?.failures?.[0]?.reason ?? task.blocker ?? task.designIssue ?? task.policy.setupIssue,
     task.last?.receipt,

@@ -11,6 +11,7 @@ export { ratchet } from "./ratchet.mjs";
 import { archiveCampaign, checkpoint, finalReceiptStatus, optional, ownerAlive, readyMilestones, recoverReservation, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { chargeAnalysis, exhausted, executionSnapshot, migrateExecution, operationTimeout, timeLeft } from "./execution.mjs";
 import { revalidateBorrowedChecks } from "./functional-receipts.mjs";
+import { reconsiderDeferred } from "./deferred-inputs.mjs";
 
 import { planSource, revisePlan } from "./refactor-plan.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
@@ -386,9 +387,10 @@ export async function refactorCommand(command, ctx, verify, select, validate, si
     return "Next prompt will start milestone " + value + ".";
   }
   if (operation === "run") {
-    const { current, directory } = await activeRefactor(ctx.cwd);
+    const { current, directory, root } = await activeRefactor(ctx.cwd);
     if (!current || await optional(reservation(directory))) throw new Error("Resolve the current reservation first");
-    const [first] = readyMilestones(current);
+    await reconsiderDeferred(directory, root, signal);
+    const [first] = readyMilestones(await read(state(directory)));
     if (!first) throw new Error("No ready milestones. Review /deadlion refactor status");
     select("campaign " + first.id);
     return "Next prompt will run the campaign from " + first.id + ".";

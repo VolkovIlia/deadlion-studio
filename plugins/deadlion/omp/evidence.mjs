@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
-import { scopeList } from "./coverage.mjs";
+import { scopeList, OBLIGATIONS } from "./coverage.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
 
@@ -236,6 +236,13 @@ function validateInvariantChecks(policy) {
         names.some(name => typeof name !== "string" || !name.trim()) || new Set(names).size !== names.length ||
         /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))
       throw new Error("invariant checks require a scope, unique nonempty invariant names and an executable command");
+    if (check.obligations !== undefined) {
+      const entries = check.obligations && typeof check.obligations === "object" && !Array.isArray(check.obligations)
+        ? Object.entries(check.obligations) : null;
+      if (!entries || !entries.length || entries.some(([id, name]) =>
+        !OBLIGATIONS.includes(id) || typeof name !== "string" || !names.includes(name)))
+        throw new Error("invariant obligations must map known obligation IDs to approved invariant names");
+    }
   }
 }
 

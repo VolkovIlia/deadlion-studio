@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import performance from "../plugins/deadlion/omp/performance.mjs";
 import evolution from "../plugins/deadlion/omp/evolution.mjs";
-import { algorithmicDisposition, bindInvariantEvidence, escalateAlgorithmic, invariantRequirement, invariantRisk }
+import { algorithmicDisposition, bindInvariantEvidence, escalateAlgorithmic, invariantRequirement, invariantRisk, verificationKind }
   from "../plugins/deadlion/omp/gate.mjs";
 
 test("edit feedback contains a real Ruff diagnostic", async () => {
@@ -88,9 +88,20 @@ test("algorithmic finding escalates Standard mode and routes to executable check
   assert.equal(findings[0].growth.operation, "rebuild");
   assert.equal(task.mode, "Performance");
   assert.equal(task.route.algorithmicOnly, true);
-  const disposition = algorithmicDisposition(task, "NOT APPLICABLE");
-  assert.deepEqual(disposition.map(check => [check.name, check.status]),
-    [["algorithmic disposition", "WARNING"]]);
+  const disposition = algorithmicDisposition(task, "NOT APPLICABLE", []);
+  assert.equal(disposition.length, 1);
+  assert.match(disposition[0].name, /^algorithmic disposition /);
+  assert.equal(disposition[0].status, "WARNING");
+
+  // A contract for one risk must not discharge another risk.
+  const two = { root: cwd, mode: "Performance", route: { mode: "Performance", algorithmic: [
+    { id: "a.rs:r:rebuild", file: "a.rs", rule: "r", growth: { operation: "rebuild", dimension: "n" } },
+    { id: "b.rs:r:clone", file: "b.rs", rule: "r", growth: { operation: "clone", dimension: "n" } },
+  ], algorithmicOnly: true } };
+  const covered = [{ status: "PASS", coverage: { type: "algorithmic", findings: ["a.rs:r:rebuild"],
+    paths: ["a.rs"], dimension: "n", resolution: "VERIFIED" } }];
+  const remaining = algorithmicDisposition(two, "NOT APPLICABLE", covered);
+  assert.deepEqual(remaining.map(check => check.name), ["algorithmic disposition b.rs:r:clone"]);
 
   const cheap = { root: cwd, mode: "Standard", route: { mode: "Standard" } };
   const ignored = escalateAlgorithmic(cheap, [{ name: "dl-analyze", data: { diagnostics: [
@@ -98,7 +109,7 @@ test("algorithmic finding escalates Standard mode and routes to executable check
   ] } }], area);
   assert.deepEqual(ignored, []);
   assert.equal(cheap.mode, "Standard");
-  assert.deepEqual(algorithmicDisposition(cheap, "NOT APPLICABLE"), []);
+  assert.deepEqual(algorithmicDisposition(cheap, "NOT APPLICABLE", []), []);
 });
 
 test("stateful pipeline requires invariant evidence, not a positive-only test", async t => {
@@ -108,22 +119,38 @@ test("stateful pipeline requires invariant evidence, not a positive-only test", 
   await writeFile(join(cwd, "src/engine.rs"),
     "enum State { A, B }\nfn run() { loop { match state { _ => {} } } }\n");
   const risk = await invariantRisk({ root: cwd }, ["src/engine.rs"]);
-  assert.deepEqual(risk, [{ path: "src/engine.rs", classes: ["state machine"] }]);
+  assert.deepEqual(risk, [{ path: "src/engine.rs", classes: ["state machine"],
+    obligations: ["terminal_state_absorption"] }]);
   assert.ok(invariantRequirement(risk, []));
   const positive = { status: "PASS", coverage: { type: "functional", paths: ["src/engine.rs"], invariants: [] } };
   assert.ok(invariantRequirement(risk, [positive]), "positive-only tests cannot clear the requirement");
+  const unrelated = { status: "PASS", coverage: { type: "functional", paths: ["src/engine.rs"],
+    invariants: ["queue_occupancy"], obligations: { queue_occupancy: "queue_occupancy" },
+    execution: { passedNames: ["queue_occupancy"] } } };
+  assert.ok(invariantRequirement(risk, [unrelated]), "an unrelated obligation cannot clear the risk");
   const bound = { status: "PASS", coverage: { type: "functional", paths: ["src/engine.rs"],
-    invariants: ["retry_phase_index_consistency"] } };
+    invariants: ["terminal_state_is_absorbing"],
+    obligations: { terminal_state_absorption: "terminal_state_is_absorbing" },
+    execution: { passedNames: ["terminal_state_is_absorbing"] } } };
   assert.equal(invariantRequirement(risk, [bound]), undefined);
 
   const step = { type: "invariant", scope: ["src/engine.rs"], argv: ["cargo", "test"],
-    invariants: ["retry_phase_index_consistency"] };
+    invariants: ["terminal_state_is_absorbing"],
+    obligations: { terminal_state_absorption: "terminal_state_is_absorbing" } };
   const observed = { status: "PASS" };
   bindInvariantEvidence(observed, step, { passed: 1, incomplete: false,
-    passedNames: ["retry_phase_index_consistency"] });
+    passedNames: ["terminal_state_is_absorbing"] });
   assert.equal(observed.status, "PASS");
-  assert.deepEqual(observed.coverage.invariants, ["retry_phase_index_consistency"]);
+  assert.deepEqual(observed.coverage.obligations,
+    { terminal_state_absorption: "terminal_state_is_absorbing" });
   const missing = { status: "PASS" };
   bindInvariantEvidence(missing, step, { passed: 3, incomplete: false, passedNames: ["tests::happy_path"] });
   assert.equal(missing.status, "NOT VERIFIED");
+});
+
+test("verification scope distinguishes unchanged checkout from changed mission", () => {
+  assert.equal(verificationKind({}, "hash", []), "UNCHANGED_CHECKOUT");
+  assert.equal(verificationKind({ baselineCapture: true }, "hash", []), "BASELINE_CAPTURE");
+  assert.equal(verificationKind({}, "hash", ["src/app.rs"]), "CHANGED_SCOPE");
+  assert.equal(verificationKind({}, undefined, []), "UNAVAILABLE");
 });
