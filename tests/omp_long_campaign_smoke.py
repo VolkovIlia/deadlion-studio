@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 
-from omp_engineering_smoke import PLUGIN, Transport
+from omp_engineering_smoke import PLUGIN, Transport, fixture, neighbour, trial
 from omp_recovery_smoke import checks_for, stage
 from omp_refactoring_smoke import prepare
 from omp_stability_smoke import environment, write
@@ -35,6 +35,60 @@ def long_correction(root, server):
     task = json.loads((root / "state/deadlion" / verdict["task"] / "task.json").read_bytes())
     assert task["corrections"] == 18, task["corrections"]
     assert (source / "candidate").read_text() == "x" * 18 + "\n"
+
+
+def unborn_campaign(root, server):
+    source, env = environment(root, server)
+    project = root / "unborn"
+    project.mkdir()
+    fixture.git(project, "init", "-q")
+    (project / "user-notes.txt").write_text("preserve dirty data\n")
+    checks = [checks_for("first.txt", 1), checks_for("second.txt", 1)]
+    plan = "# Unborn campaign\nGoal: Complete both stages\nStatus: approved\n\n"
+    plan += stage("T1", "first.txt", "First stage", "—", checks[0]["name"]) + "\n"
+    plan += stage("T2", "second.txt", "Second stage", "T1", checks[1]["name"])
+    (project / "plan.md").write_text(plan)
+    policy = root / "unborn-policy.json"
+    policy.write_text(json.dumps({"checks": checks, "maxCorrections": 5, "operationSeconds": 23}))
+    env["DL_ENGINEERING_POLICY"] = str(policy)
+    trace = root / "unborn-events.jsonl"
+    env["DL_TEST_TRACE"] = str(trace)
+    neighbour(Path(env["PI_CODING_AGENT_DIR"]), trace)
+    trial(project, env, server, {}, "VERIFIED", 1, prompt="Summarize the project.")
+    session = next(json.loads(row)[3] for row in trace.read_text().splitlines()
+                   if json.loads(row)[0] == "before_agent_start")
+    campaign_command(project, env, session, "/deadlion refactor start plan.md")
+    directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
+    baseline = (directory / "global.json").read_bytes()
+    original = json.loads((directory / "plan-state.json").read_bytes())
+    assert json.loads(baseline)["baseline"]["base"] is None
+    campaign_command(project, env, session, "/deadlion refactor begin T1")
+    unborn_stage(project, env, session, server, "first.txt")
+    fixture.git(project, "add", "first.txt")
+    fixture.git(project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "operator accepts first stage")
+    campaign_command(project, env, session, "/deadlion refactor reconcile")
+    campaign_command(project, env, session, "/deadlion refactor begin T2")
+    unborn_stage(project, env, session, server, "second.txt")
+    campaign_command(project, env, session, "/deadlion refactor verify")
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    report = json.loads((directory / "comparison.json").read_bytes())
+    assert current["id"] == original["id"] and current["baseline"] == original["baseline"]
+    assert current["execution"]["operationMs"] == original["execution"]["operationMs"] == 23000
+    assert all(json.loads((root / "state/deadlion" / row["task"] / "task.json").read_bytes())["maxCorrections"] == 5
+               for row in current["results"].values())
+    assert current["status"] == "COMPLETED" and report["status"] == "VERIFIED"
+    assert set(current["results"]) == {"T1", "T2"} and (directory / "global.json").read_bytes() == baseline
+    assert (project / "user-notes.txt").read_text() == "preserve dirty data\n"
+
+
+def unborn_stage(project, env, session, server, path):
+    server.steps, server.context, server.calls = {0: write(path, "verified\n")}, [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "30",
+                             "Implement the selected milestone."],
+                            cwd=project, env=env, text=True, capture_output=True, timeout=40)
+    verdict = json.loads(result.stdout)
+    assert result.returncode == 0 and verdict["state"] == "VERIFIED", (verdict, result.stderr[-1500:])
 
 
 def changed_blocker(root, server):
@@ -189,3 +243,6 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="deadlion-blocker-") as directory:
             changed_blocker(Path(directory), server)
             print("PASSED reconsideration of a changed blocker", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-unborn-") as directory:
+            unborn_campaign(Path(directory), server)
+            print("PASSED unborn campaign through first commit", flush=True)
