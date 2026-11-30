@@ -412,14 +412,6 @@ export async function verifyToolInputs(task, options) {
   const tools = await inventory(task.root, task.policy, options);
   if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
     const differences = inputDifferences(task.tools, tools);
-    if (tools.integration !== task.tools.integration) {
-      const error = new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
-      error.restartRequired = true;
-      throw error;
-    }
-    if (tools.core !== task.tools.core || tools.omp !== task.tools.omp)
-      throw new Error("Verification inputs changed: " + differences.join("; ") +
-        ". Core or OMP changes require explicit requalification; the original baseline and receipts remain intact.");
     const beforeInputs = task.tools.inputs ?? {};
     const afterInputs = tools.inputs ?? {};
     const changedInputs = [...new Set([...Object.keys(beforeInputs), ...Object.keys(afterInputs)])]
@@ -431,6 +423,14 @@ export async function verifyToolInputs(task, options) {
     if (protectedInputs.length)
       throw new Error("Pinned verification inputs changed: " + protectedInputs.join(", ") +
         ". Protected verification input or oracle changes require explicit approval; requalification is blocked.");
+    if (tools.integration !== task.tools.integration) {
+      const error = new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
+      error.restartRequired = true;
+      throw error;
+    }
+    if (tools.core !== task.tools.core || tools.omp !== task.tools.omp)
+      throw new Error("Pinned verification inputs changed: " + differences.join("; ") +
+        ". Core or OMP changes require explicit requalification; the original baseline and receipts remain intact.");
     task.inputRevisions = [...task.inputRevisions ?? [], {
       before: task.tools,
       after: tools,
