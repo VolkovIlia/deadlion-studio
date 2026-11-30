@@ -33,7 +33,7 @@ An expired technical verifier operation produces a local check failure with its 
 
 A repeated failure can still produce an OMP continuation when the recovery strategy has an unused alternative. Repetition after the available strategies are exhausted and detected cycles defer the stage when independent work is available. Otherwise the engineering result stays incomplete. OMP still owns continuation, cancellation and the configured resource limits.
 
-For a deferred stage, Deadlion records the failure receipt and any missing project-relative file explicitly named both in the failed check's arguments and its diagnostic. After an independent stage advances the verified checkpoint, a change to that recorded file makes the deferred stage eligible again. Unrelated edits do not trigger it; cancelled stages and stages with unverified prerequisites stay excluded. Other blocker types, including missing executables and toolchain changes, are not automatically reconsidered.
+For a deferred stage, Deadlion records the failure receipt and any missing file explicitly named both in the failed check's arguments and its diagnostic, resolving its path from the check's working directory within the project. After an independent stage advances the verified checkpoint, a change to that recorded file makes the deferred stage eligible again. Unrelated edits do not trigger it; cancelled stages and stages with unverified prerequisites stay excluded. Other blocker types, including missing executables and toolchain changes, are not automatically reconsidered.
 
 ### Autonomous verification
 

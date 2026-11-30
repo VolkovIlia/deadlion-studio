@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Reconsider deferred stages when a missing check input in a project subdirectory changes at a verified checkpoint.
 - Require matching Cargo targets and unambiguous test identities when composing ignored-test audits.
 - Label approved functional scopes as operator attestations, and prevent direct Rust library test suites from certifying non-Rust artifacts solely through their declared scope.
 - Require separately approved exact-path artifact checks for verification metadata, recording the checked requirement, command and result in receipts.
