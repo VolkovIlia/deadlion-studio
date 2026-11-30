@@ -93,6 +93,24 @@ def ignored_input(source, env, server):
     assert any("verification inputs" in c.get("reason", "") for c in report["checks"]), report["checks"]
 
 
+def unborn_incremental(source, env, server):
+    root = source.parent / "unborn"
+    root.mkdir()
+    fixture.git(root, "init", "-q")
+    (root / "user-notes.txt").write_text("preserve untracked user data\n")
+    policy = root.parent / "unborn-policy.json"
+    policy.write_text(json.dumps({"tests": ["python3", "-c", "from pathlib import Path; assert Path('loops.py').is_file()"],
+                                  "testsScope": ["loops.py"]}))
+    steps = {0: ("bash", {"command": "printf 'table = {\"a\": 1}\\nfor k, v in table.items():\\n    print(v)\\n' > loops.py"}),
+             1: ("bash", {"command": "printf 'table = {\"a\": 1}\\nfor v in table.values():\\n    print(v)\\n' > loops.py; "
+                         "git add loops.py && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm first"})}
+    report = trial(root, {**env, "DL_ENGINEERING_POLICY": str(policy)}, server, steps, "VERIFIED", 3)
+    assert "PERF102" in server.context[1]
+    assert report["baseline"] is None and report["paths"] == ["loops.py"]
+    assert (root / "user-notes.txt").read_text() == "preserve untracked user data\n"
+    assert fixture.git(root, "ls-files", "--others", "--exclude-standard").strip() == "user-notes.txt"
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Transport) as server:
         server.steps, server.context, server.calls, server.contracts = {}, [], 0, False
@@ -101,3 +119,4 @@ if __name__ == "__main__":
         coverage(source, env, server)
         staged_mismatch(source, env, server)
         ignored_input(source, env, server)
+        unborn_incremental(source, env, server)

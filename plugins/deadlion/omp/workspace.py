@@ -78,15 +78,9 @@ def snapshot():
 
 def incremental(directory, cursor):
     baseline = json.loads((directory / "baseline.json").read_bytes())
-    if not baseline["git"] or not baseline["base"]:
-        return {"paths": [], "cursor": ""}
     root = Path(baseline["root"])
     os.chdir(root)
-    changed = git("diff", "--no-renames", "--name-only", "-z", baseline["base"], "--")
-    extra = git("ls-files", "--others", "--exclude-standard", "-z")
-    changed.check_returncode()
-    extra.check_returncode()
-    paths = sorted(set(map(os.fsdecode, filter(None, (changed.stdout + extra.stdout).split(b"\0")))))
+    paths = incremental_paths(baseline, root)
     result = []
     start = bisect_right(paths, cursor)
     for offset in range(len(paths)):
@@ -102,6 +96,26 @@ def incremental(directory, cursor):
         if len(result) == 8:
             break
     return {"paths": result, "cursor": str(Path(result[-1]).relative_to(root)) if result else ""}
+
+
+def incremental_paths(baseline, root):
+    located = git("rev-parse", "--show-toplevel")
+    if located.returncode:
+        if baseline["git"]:
+            raise ValueError("Git worktree unavailable during incremental scan")
+        return sorted(unmanaged(root))
+    if Path(os.fsdecode(located.stdout).rstrip("\n")) != root:
+        raise ValueError("Workspace root changed during incremental scan")
+    if baseline["base"]:
+        changed = git("diff", "--no-renames", "--name-only", "-z", baseline["base"], "--")
+        changed.check_returncode()
+        names = changed.stdout
+        extra = git("ls-files", "--others", "--exclude-standard", "-z")
+    else:
+        names = b""
+        extra = git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+    extra.check_returncode()
+    return sorted(set(map(os.fsdecode, filter(None, (names + extra.stdout).split(b"\0")))))
 
 
 def same_python(base, name, expected):

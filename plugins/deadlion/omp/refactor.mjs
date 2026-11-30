@@ -56,8 +56,9 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
   const { baseline, source, checkout, checkpointHash } = await initialCheckpoint(task, root, spec.path, autonomous);
   const structure = await captureStructure(task, signal).catch(async error => { await persist(task); throw error; });
   const architecture = await discover(root);
-  const patch = await execute(["git", "diff", "--no-ext-diff", "--binary", baseline.base, "--"], { cwd: root, maxBytes: 32 << 20 });
-  if (patch.code || digest(JSON.stringify(await snapshot(root))) !== checkpointHash)
+  const patch = baseline.base && await execute(["git", "diff", "--no-ext-diff", "--binary", baseline.base, "--"],
+    { cwd: root, maxBytes: 32 << 20 });
+  if (patch?.code || digest(JSON.stringify(await snapshot(root))) !== checkpointHash)
     throw new Error("Could not capture a stable original checkout");
   const baselineEvidence = receipt && await read(receipt);
   const baselineStatus = captureStatus(baselineEvidence);
@@ -72,14 +73,14 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await save(join(directory, "global.json"), { source, baseline, structure, architecture, receipt,
       baselineStatus, measurements: measurementChecks(baselineEvidence),
-      baselineTask: task.directory, trackedPatch: patch.stdout });
+      baselineTask: task.directory, trackedPatch: patch?.stdout ?? null });
     const checkpointPath = checkpointHash !== source ? "checkpoint-plan-1.json" : undefined;
     if (checkpointPath) await save(join(directory, checkpointPath), checkout);
     await save(join(directory, "plans", "1.json"), { ...spec, reason: autonomous ? "Initial technical plan" : "Original approval" });
     await save(state(directory), { ...spec, id, goal: task.goal, status: "ACTIVE", revision: 1, root, execution: executionSnapshot(task),
       baseline: source, checkpoint: checkpointHash, checkpointPath, results: {}, milestones: {} });
   });
-  return `Campaign ${id} · snapshot ${baseline.base} · verification ${baselineStatus}`;
+  return `Campaign ${id} · snapshot ${baseline.base ?? "unborn Git worktree"} · verification ${baselineStatus}`;
 }
 
 async function initialCheckpoint(task, root, plan, autonomous) {
@@ -90,7 +91,7 @@ async function initialCheckpoint(task, root, plan, autonomous) {
   const protectedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
   const planOnly = autonomous && documentation(plan) && baseline.base === checkout.base &&
     !protectedPaths.some(path => contains(path, plan)) && changes(baseline, checkout).every(path => path === plan);
-  if (!baseline.base || task.root !== root || source !== task.baselineHash || checkpointHash !== source && !planOnly)
+  if (!baseline.git || !checkout.git || task.root !== root || source !== task.baselineHash || checkpointHash !== source && !planOnly)
     throw new Error("The checkout changed while capturing the global baseline");
   return { baseline, source, checkout, checkpointHash };
 }

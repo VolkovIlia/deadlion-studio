@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Analyze opaque edits against the original snapshot in projects without a Git commit, including after the first commit.
+- Start campaigns from unchanged unborn Git snapshots without inventing a comparative revision.
+
 - Use bounded native OMP stop-hook refusals for recovery and milestone advancement. Track dispatched strategies separately from selections, and deliver an unused alternative after a repeated non-LSP failure.
 - Continue productive corrections without consuming OMP's advisory allowance; stop after eight dispatched corrections without verified progress and retain a resumable incomplete result.
 - Identify changed verification input paths and tools when a pinned environment no longer matches, without accepting the changed inputs.

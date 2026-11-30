@@ -14,7 +14,7 @@ import { parsePlan, validateTechnicalRevision } from "../plugins/deadlion/omp/re
 import { compatibility } from "../plugins/deadlion/omp/omp-compat.mjs";
 import { campaignPlanPath } from "../plugins/deadlion/omp/task-verification.mjs";
 import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
-import { verifyToolInputs } from "../plugins/deadlion/omp/gate.mjs";
+import { verify, verifyToolInputs } from "../plugins/deadlion/omp/gate.mjs";
 import { blockerInputs } from "../plugins/deadlion/omp/blocker-inputs.mjs";
 import { reconsiderDeferred } from "../plugins/deadlion/omp/deferred-inputs.mjs";
 
@@ -65,6 +65,44 @@ test("changed LSP configuration identifies the pinned input without accepting it
   await writeFile(config, '{"servers":{}}');
   await assert.rejects(verifyToolInputs(task, {}), error =>
     error.message.includes(config) && error.message.includes("requalification") && error.message.includes("not yet supported"));
+});
+
+test("campaign can capture an unchanged unborn Git snapshot without inventing a revision", async t => {
+  const fixture = await mkdtemp(join(tmpdir(), "deadlion-unborn-campaign-"));
+  const previous = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = join(fixture, "state");
+  t.after(async () => {
+    if (previous === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previous;
+    await rm(fixture, { recursive: true, force: true });
+  });
+  const root = join(fixture, "source");
+  await mkdir(root);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const plan = "Status: approved\n\n### T1: Change\nFiles: module.py\nChange: Refactor\n" +
+    "Test: Preserve behavior\nVerify: Run check\nDepends: —\n";
+  await writeFile(join(root, "plan.md"), plan);
+  await writeFile(join(root, "user.txt"), "preserve user content");
+  await mkdir(join(root, ".performance", "example"), { recursive: true });
+  await writeFile(join(root, ".performance", "example", "contract.json"), "{}");
+  const task = await openTask({ cwd: root }, "Refactor module.");
+  assert.equal(task.base, null);
+  task.enforcement = true;
+  const unavailable = await verify(task);
+  assert.equal(unavailable.status, "NOT VERIFIED");
+  assert.match(unavailable.failures[0].reason, /approved revision required/);
+  const baseline = await read(join(task.directory, "baseline.json"));
+  await writeFile(join(root, "user.txt"), "changed");
+  await assert.rejects(startRefactor({ cwd: root }, "plan.md", task), /checkout changed/);
+  await writeFile(join(root, "user.txt"), "preserve user content");
+  await startRefactor({ cwd: root }, "plan.md", task);
+  const campaign = await activeRefactor(root);
+  const global = await read(join(campaign.directory, "global.json"));
+  assert.equal(global.baseline.base, null);
+  assert.equal(global.trackedPatch, null);
+  assert.equal(campaign.current.baseline, task.baselineHash);
+  assert.deepEqual(global.baseline, baseline);
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).includes("?? user.txt"), true);
 });
 
 test("only a changed recorded blocker reactivates an eligible deferred milestone", async t => {
