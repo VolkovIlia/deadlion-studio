@@ -58,6 +58,9 @@ export function coverageFor(area, checks) {
         !exact && paths?.some(scope => contains(scope, component))))
       : applicable.some(({ paths, exact }) =>
         paths?.some(scope => exact ? scope === row.path : contains(scope, row.path)));
-    return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED" };
+    const excluded = !covered && functional.some(claim => !applicable.includes(claim) &&
+      claim.paths?.some(scope => claim.exact ? scope === row.path : contains(scope, row.path)));
+    return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED",
+      ...(excluded && { reason: "A declared Rust library test scope does not demonstrate this non-Rust artifact." }) };
   });
 }

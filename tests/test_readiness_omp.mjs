@@ -40,9 +40,11 @@ test("cargo library scope alone does not certify scripts, data or receipts", asy
     argv: ["/usr/bin/cargo", "test", "--workspace", "--lib"] } };
   assert.deepEqual(coverageFor(area, [cargo]).map(row => row.status),
     ["VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED", "NOT VERIFIED"]);
+  assert.match(coverageFor(area, [cargo])[1].reason, /does not demonstrate/);
   const independent = { status: "PASS", coverage: { type: "functional", paths: ["scripts/package.sh"],
     argv: ["sh", "verify-package.sh"] } };
   assert.equal(coverageFor(area, [cargo, independent])[1].status, "VERIFIED");
+  assert.equal(coverageFor(area, [cargo, independent])[1].reason, undefined);
   cargo.coverage.argv = ["cargo", "test", "--", "--lib"];
   assert.equal(coverageFor(area, [cargo])[1].status, "VERIFIED");
 });

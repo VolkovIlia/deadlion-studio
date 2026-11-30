@@ -129,7 +129,8 @@ def cargo_library_scope(source, env, server):
     rust = next(c for c in report["checks"] if c["name"] == "functional tests")
     assert rust["status"] == "PASS" and rust["coverage"]["execution"]["passed"] > 0
     assert rust["coverage"]["scopeBasis"] == "operator-attested"
-    assert next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")["status"] == "NOT VERIFIED"
+    artifact = next(row for row in report["coverage"] if row["path"] == "scripts/package.sh")
+    assert artifact["status"] == "NOT VERIFIED" and "does not demonstrate" in artifact["reason"]
     config["checks"] = [{"name": "package", "type": "functional", "argv": ["sh", "scripts/package.sh"],
                          "scope": ["scripts/package.sh"]}]
     policy.write_text(json.dumps(config))
