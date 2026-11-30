@@ -50,28 +50,77 @@ export function verificationMetadata(path) {
     /(?:^|\/)deadlion-(?:pass|complete|blocker|refactor)(?:[-_.][^/]*)?\.(?:json|jsonl)$/i.test(path);
 }
 
+function validArtifactEvidence(claim) {
+  const check = claim.evidenceCheck;
+  return claim.exact === true && scopeList(claim.paths) &&
+    typeof claim.requirement === "string" && claim.requirement.trim() &&
+    Array.isArray(claim.argv) && claim.argv.length > 0 && claim.argv.every(arg => typeof arg === "string" && arg.length > 0) &&
+    !metadataPresenceCheck(claim) &&
+    claim.execution?.exitCode === 0 &&
+    (check.data?.code === 0 || check.borrowed?.receiptHash);
+}
+
+function metadataPresenceCheck(claim) {
+  if (!claim.paths.some(verificationMetadata)) return false;
+  const command = basename(claim.argv[0] ?? "");
+  const args = claim.argv.slice(1);
+  if (["test", "["].includes(command) && args.some(arg => /^-[efds]$/.test(arg))) return true;
+  if (["ls", "stat", "file"].includes(command)) return true;
+  return ["sh", "bash"].includes(command) &&
+    /(?:^|[;&]\s*)test\s+-[efds]\b/.test(args.join(" "));
+}
+
+function evidenceLevel(claim) {
+  const imported = {
+    "imported approved artifact check": "IMPORTED EXECUTABLE ARTIFACT CHECK",
+    "imported composed split suite": "IMPORTED COMPOSED EXECUTED TEST SUITES",
+    "imported operator attestation": "IMPORTED OPERATOR-ATTESTED SCOPE",
+  }[claim.scopeBasis];
+  if (imported) return imported;
+  if (claim.type === "artifact") return "EXECUTABLE ARTIFACT CHECK";
+  if (claim.type === "oracle") return "APPROVED WORKLOAD ORACLE";
+  if (claim.scopeBasis === "composed approved split suite") return "COMPOSED EXECUTED TEST SUITES";
+  if (claim.type === "functional" && claim.invariants?.length) return "SCOPED EXECUTABLE CHECK";
+  return "EXECUTED CHECK; PATH SCOPE OPERATOR-ATTESTED";
+}
+
 export function coverageFor(area, checks) {
   const claims = checks.flatMap(check => {
     const claim = check.coverage;
     if (check.status !== "PASS" || !claim || !["functional", "oracle", "artifact"].includes(claim.type)) return [];
-    return [claim];
+    return [{ ...claim, evidenceCheck: check }];
   });
   return area.filter(row => !documentation(row.path)).map(row => {
     const applicable = claims.filter(claim =>
       (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") ||
         /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&
-      (!verificationMetadata(row.path) || claim.type === "artifact"));
+      (!verificationMetadata(row.path) || claim.type === "artifact" && validArtifactEvidence(claim)) &&
+      (claim.type !== "artifact" || validArtifactEvidence(claim)));
+    const covers = (claim, path) => claim.paths?.some(scope =>
+      claim.exact ? scope === path : contains(scope, path));
+    const considered = claims.filter(claim => row.interface
+      ? row.affectedComponents.some(component => !claim.exact && covers(claim, component))
+      : covers(claim, row.path));
+    const supporting = considered.filter(claim => applicable.includes(claim));
     const covered = row.interface
-      ? row.affectedComponents.every(component => applicable.some(({ paths, exact }) =>
-        !exact && paths?.some(scope => contains(scope, component))))
-      : applicable.some(({ paths, exact }) =>
-        paths?.some(scope => exact ? scope === row.path : contains(scope, row.path)));
-    const excluded = !covered && claims.some(claim => !applicable.includes(claim) &&
-      claim.paths?.some(scope => claim.exact ? scope === row.path : contains(scope, row.path)));
+      ? row.affectedComponents.every(component => supporting.some(claim => !claim.exact && covers(claim, component)))
+      : supporting.length > 0;
+    const excluded = !covered && considered.some(claim => !applicable.includes(claim));
     const reason = !covered && verificationMetadata(row.path)
       ? "Verification metadata requires a separately approved executable artifact check."
       : excluded ? "A declared Rust library test scope does not demonstrate this non-Rust artifact." : undefined;
     return { ...row, requirement: "functional", status: covered ? "VERIFIED" : "NOT VERIFIED",
+      evidenceLevel: covered ? [...new Set(supporting.map(evidenceLevel))].join("; ") : "UNVERIFIED",
+      evidence: considered.map(claim => ({
+        check: claim.evidenceCheck.name,
+        type: claim.type,
+        declaredScope: claim.paths ?? [],
+        argv: claim.argv ?? [],
+        exitCode: claim.evidenceCheck.data?.code ?? claim.execution?.exitCode,
+        applicability: applicable.includes(claim) ? "APPLICABLE" : "INSUFFICIENT EVIDENCE TYPE",
+        ...(claim.requirement && { requirement: claim.requirement }),
+        ...(claim.evidenceCheck.borrowed && { borrowed: claim.evidenceCheck.borrowed }),
+      })),
       ...(reason && { reason }) };
   });
 }

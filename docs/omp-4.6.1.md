@@ -28,6 +28,8 @@ For an archive installation, download `deadlion-studio-4.6.1.tar.gz` and its `.s
 
 Discovered suites require positive runner evidence. The supported summaries include TAP, pytest, Cargo, Maven and Go test JSON. Skips, cancellations, filtered runs and zero completed tests can leave a suite unverified. For a runner whose output is unavailable or unsupported, approve an independently reviewed exit-code oracle through the operator policy and name its inputs. A receipt distinguishes invoked argv, observed runner counts and the operator's declared scope. Functional coverage of an individual behavior still depends on what the suite asserts.
 
+Coverage rows retain their supporting check, declared path scope, command, exit result and evidence level. An operator-attested path mapping is not semantic or line coverage. Artifact and workload-oracle evidence are reported separately; verification metadata remains unverified unless an exact approved artifact check or an independently bound receipt covers it.
+
 ```json
 {
   "checks": [
