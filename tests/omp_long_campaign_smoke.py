@@ -1,6 +1,7 @@
 """Exercise a long approved campaign in OMP RPC and native Goal modes."""
 from http.server import HTTPServer
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -193,6 +194,7 @@ def long_campaign(root, server, goal=False):
 
 def split_suite_campaign(root, server):
     source, env, session = prepare(root, server)
+    env["RUSTUP_HOME"] = os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup")
     rust = configure_split_suite(source, env)
     campaign_command(source, env, session, "/deadlion refactor start plan.md")
     directory, = (path for path in (root / "state/deadlion/refactoring").iterdir() if path.is_dir())
