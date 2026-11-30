@@ -1,0 +1,14 @@
+id: dl-rust-full-objective-recompute
+language: Rust
+severity: warning
+message: "A trial loop recomputes the whole objective. Check whether only incident terms change and measure the delta."
+rule:
+  all:
+    - kind: for_expression
+    - has:
+        kind: for_expression
+        stopBy: end
+    - has:
+        kind: field_identifier
+        regex: "^(recompute|recalculate|evaluate|score|cost|objective|total|bigram_cost)$"
+        stopBy: end

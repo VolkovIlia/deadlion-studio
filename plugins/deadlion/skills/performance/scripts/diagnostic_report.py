@@ -15,7 +15,7 @@ def aggregate(findings):
         keys = [(location, kind, finding[kind]) for kind in ("rule", "explanation")] if location else []
         item = next((by_problem[k] for k in keys if k in by_problem), None)
         if item is None:
-            item = dict(finding, provenance=[], category="performance",
+            item = dict(finding, provenance=[], category=finding.get("category", "performance"),
                         evidenceLevel=finding["confidence"] if finding["confidence"] in
                         {"STATICALLY BOUNDED", "INCONCLUSIVE"} else "HEURISTIC")
             reports.append(item)

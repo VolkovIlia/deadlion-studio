@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.10] - 2026-11-30
+
+- Preserve a failed milestone candidate outside the verified checkpoint and restore only in-scope paths so independent milestones continue; ambiguous ownership fails safely with a resumable blocker, and `refactor reintegrate` reports scope and conflicts without applying. [Issue #10](https://github.com/VolkovIlia/deadlion-studio/issues/10)
+- Reconsider a deferred milestone when a recorded capability, configuration, tool or dependency input changes, not only a missing file. [Issue #9](https://github.com/VolkovIlia/deadlion-studio/issues/9)
+- Detect Rust callbacks that rebuild a growing collection, clone and rewrite whole text, or recompute the whole objective per trial, and classify the quadratic and incremental variants with the existing scaling analyzer. [Issue #15](https://github.com/VolkovIlia/deadlion-studio/issues/15)
+- Escalate a Standard task to performance evidence when `dl-analyze` reports a confirmed algorithmic finding with a growth dimension; heuristic findings surface as a warning and route to `dl-perf scale` or an explicit scoped limitation. [Issue #14](https://github.com/VolkovIlia/deadlion-studio/issues/14)
+- Require targeted invariant evidence for stateful or loss-sensitive changes (state machines, queue occupancy, persistence continuity); positive-only tests cannot clear the requirement, and `type: "invariant"` plan checks bind observed invariant names. [Issue #16](https://github.com/VolkovIlia/deadlion-studio/issues/16)
 - Reconsider deferred stages when a missing check input in a project subdirectory changes at a verified checkpoint.
 - Require matching Cargo targets and unambiguous test identities when composing ignored-test audits.
 - Label approved functional scopes as operator attestations, and prevent direct Rust library test suites from certifying non-Rust artifacts solely through their declared scope.
@@ -20,7 +27,7 @@ All notable changes to this project are documented here. The format follows
 - Identify changed verification input paths and tools when a pinned environment no longer matches, without accepting the changed inputs.
 - Reconsider deferred milestones when a verified independent stage changes a missing project-relative input identified by the failed check.
 
-[4.6.9] - 2026-11-29
+## [4.6.9] - 2026-11-29
 
 - Accept lifecycle capability evidence from the active OMP runtime instead of blocking unknown OMP versions on a static version allowlist. Other compatibility capabilities remain unverified unless independently tested. [Issue #5](https://github.com/VolkovIlia/deadlion-studio/issues/5)
 - Accept `plan` as a campaign plan path alias, retain `path`, and report missing milestone fields by name. [Issue #6](https://github.com/VolkovIlia/deadlion-studio/issues/6)

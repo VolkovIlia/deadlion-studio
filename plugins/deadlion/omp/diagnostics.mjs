@@ -51,7 +51,7 @@ export async function analyze(files, options, native = false, infer = false, dee
     else if (/^(PERF|SIM|C901)/.test(d.rule)) source = "Ruff";
     else if (d.file.endsWith(".py")) source = "python_hints";
     source = d.source ?? source;
-    return { ...d, source, category: "performance", evidenceLevel: d.confidence === "STATICALLY BOUNDED"
+    return { ...d, source, category: d.category ?? "performance", evidenceLevel: d.confidence === "STATICALLY BOUNDED"
       ? d.confidence : d.confidence === "INCONCLUSIVE" ? "INCONCLUSIVE" : "HEURISTIC",
       range: d.range ?? { startLine: d.line }, provenance: d.provenance?.map(e => ({ ...e, source: e.source === "native" ? source : e.source })) ?? [{ source, rule: d.rule }] };
   });
@@ -69,6 +69,8 @@ export function compact(report, seen) {
   for (const [k, d] of fresh.sort((a,b) => Number(b[1].severity === "ERROR") - Number(a[1].severity === "ERROR"))) {
     const item = { file: d.file, line: d.line, rule: d.rule, severity: d.severity,
       explanation: d.explanation.slice(0, 300), typeContext: d.typeContext?.text.slice(0, 240), confirm: d.confirm?.slice(0, 160) };
+    if (d.category && d.category !== "performance") item.category = d.category;
+    if (d.growth) item.growth = d.growth;
     if (JSON.stringify([...diagnostics, item]).length > 3000) break;
     diagnostics.push(item);
     seen.add(k);

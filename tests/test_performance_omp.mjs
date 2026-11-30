@@ -5,6 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import performance from "../plugins/deadlion/omp/performance.mjs";
 import evolution from "../plugins/deadlion/omp/evolution.mjs";
+import { algorithmicDisposition, bindInvariantEvidence, escalateAlgorithmic, invariantRequirement, invariantRisk }
+  from "../plugins/deadlion/omp/gate.mjs";
 
 test("edit feedback contains a real Ruff diagnostic", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "dl-edit-"));
@@ -70,4 +72,58 @@ test("a missing mandatory gate refuses completion with an unverified verdict", a
     if (previous === undefined) delete process.env.DL_VERDICT_FILE;
     else process.env.DL_VERDICT_FILE = previous;
   }
+});
+
+test("algorithmic finding escalates Standard mode and routes to executable checks", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "dl-algorithmic-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const area = [{ path: "src/app.rs", component: "src" }];
+  const task = { root: cwd, mode: "Standard", route: { mode: "Standard" } };
+  const checks = [{ name: "dl-analyze", status: "WARNING", data: { diagnostics: [
+    { file: join(cwd, "src/app.rs"), rule: "dl-rust-callback-rebuild", category: "algorithmic",
+      evidenceLevel: "HEURISTIC", growth: { operation: "rebuild", boundary: "callback" } },
+  ] } }];
+  const findings = escalateAlgorithmic(task, checks, area);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].growth.operation, "rebuild");
+  assert.equal(task.mode, "Performance");
+  assert.equal(task.route.algorithmicOnly, true);
+  const disposition = algorithmicDisposition(task, "NOT APPLICABLE");
+  assert.deepEqual(disposition.map(check => [check.name, check.status]),
+    [["algorithmic disposition", "WARNING"]]);
+
+  const cheap = { root: cwd, mode: "Standard", route: { mode: "Standard" } };
+  const ignored = escalateAlgorithmic(cheap, [{ name: "dl-analyze", data: { diagnostics: [
+    { file: join(cwd, "src/app.rs"), rule: "dl-rust-loop-clone", category: "performance", evidenceLevel: "HEURISTIC" },
+  ] } }], area);
+  assert.deepEqual(ignored, []);
+  assert.equal(cheap.mode, "Standard");
+  assert.deepEqual(algorithmicDisposition(cheap, "NOT APPLICABLE"), []);
+});
+
+test("stateful pipeline requires invariant evidence, not a positive-only test", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "dl-invariant-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await mkdir(join(cwd, "src"));
+  await writeFile(join(cwd, "src/engine.rs"),
+    "enum State { A, B }\nfn run() { loop { match state { _ => {} } } }\n");
+  const risk = await invariantRisk({ root: cwd }, ["src/engine.rs"]);
+  assert.deepEqual(risk, [{ path: "src/engine.rs", classes: ["state machine"] }]);
+  assert.ok(invariantRequirement(risk, []));
+  const positive = { status: "PASS", coverage: { type: "functional", paths: ["src/engine.rs"], invariants: [] } };
+  assert.ok(invariantRequirement(risk, [positive]), "positive-only tests cannot clear the requirement");
+  const bound = { status: "PASS", coverage: { type: "functional", paths: ["src/engine.rs"],
+    invariants: ["retry_phase_index_consistency"] } };
+  assert.equal(invariantRequirement(risk, [bound]), undefined);
+
+  const step = { type: "invariant", scope: ["src/engine.rs"], argv: ["cargo", "test"],
+    invariants: ["retry_phase_index_consistency"] };
+  const observed = { status: "PASS" };
+  bindInvariantEvidence(observed, step, { passed: 1, incomplete: false,
+    passedNames: ["retry_phase_index_consistency"] });
+  assert.equal(observed.status, "PASS");
+  assert.deepEqual(observed.coverage.invariants, ["retry_phase_index_consistency"]);
+  const missing = { status: "PASS" };
+  bindInvariantEvidence(missing, step, { passed: 3, incomplete: false, passedNames: ["tests::happy_path"] });
+  assert.equal(missing.status, "NOT VERIFIED");
 });
