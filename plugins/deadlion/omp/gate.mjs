@@ -377,7 +377,7 @@ function bindComposedPolicyTests(policy, checks, composed) {
     const [baseName] = suite.coverage.checks;
     const base = policy.checks.find(step => "plan: " + step.name === baseName);
     const expected = suite.coverage.execution.expectedSkipped;
-    if (!base || JSON.stringify(base.argv) !== JSON.stringify(policy.tests) ||
+    if (!base || (base.cwd ?? ".") !== "." || JSON.stringify(base.argv) !== JSON.stringify(policy.tests) ||
         JSON.stringify([...observed.skippedNames].sort()) !== JSON.stringify([...expected].sort())) continue;
     general.status = "WARNING";
     general.reason = "Expected ignored tests are covered by the passing paired split suite.";

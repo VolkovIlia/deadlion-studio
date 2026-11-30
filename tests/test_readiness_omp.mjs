@@ -225,6 +225,48 @@ test('Rust split suites require exact ignored identities and a passing complemen
   assert.deepEqual(composeTestEvidence(policy, checks), []);
 });
 
+test('Rust split evidence rejects ambiguous names and different Cargo targets', async () => {
+  const { composeTestEvidence } = await import('../plugins/deadlion/omp/test-result.mjs');
+  const baseArgv = ["cargo", "test", "--test", "first"];
+  const auditArgv = [...baseArgv, "--", "--ignored"];
+  const policy = { checks: [
+    { name: "normal", testGroup: "g", expectedSkipped: ["shared"], scope: ["src/lib.rs"], argv: baseArgv },
+    { name: "audit", testGroup: "g", verifiesSkipped: ["shared"], scope: ["src/lib.rs"], argv: auditArgv },
+  ] };
+  const checks = [
+    { name: "plan: normal", status: "WARNING",
+      data: { code: 0, stdout: "test regular ... ok\ntest shared ... ignored\n1 passed; 1 ignored", stderr: "" },
+      coverage: { type: "test-stage", role: "base", testGroup: "g", paths: ["src/lib.rs"], argv: baseArgv } },
+    { name: "plan: audit", status: "PASS", data: { code: 0, stdout: "test shared ... ok\n1 passed", stderr: "" },
+      coverage: { type: "test-stage", role: "audit", testGroup: "g", paths: ["src/lib.rs"], argv: auditArgv } },
+  ];
+  assert.equal(composeTestEvidence(policy, checks).length, 1);
+  const wrongTarget = ["cargo", "test", "--test", "second", "--", "--ignored"];
+  policy.checks[1].argv = wrongTarget;
+  checks[1].coverage.argv = wrongTarget;
+  assert.deepEqual(composeTestEvidence(policy, checks), []);
+  policy.checks[1].argv = auditArgv;
+  checks[1].coverage.argv = auditArgv;
+  checks[0].data.stdout += "\ntest shared ... ok";
+  assert.deepEqual(composeTestEvidence(policy, checks), []);
+  checks[0].data.stdout = "test regular ... ok\ntest shared ... ignored\n1 passed; 1 ignored";
+  checks[1].data.stdout += "\ntest shared ... ok";
+  assert.deepEqual(composeTestEvidence(policy, checks), []);
+  checks[1].data.stdout = "test shared ... ok\n1 passed";
+  policy.checks[1].cwd = "other";
+  assert.deepEqual(composeTestEvidence(policy, checks), []);
+});
+
+test('Rust split commands preserve existing harness filters and require one ignored flag', async () => {
+  const { sameCargoAudit } = await import('../plugins/deadlion/omp/test-result.mjs');
+  const base = ["cargo", "test", "--test", "first", "--", "module::", "--exact"];
+  assert.equal(sameCargoAudit(base, [...base, "--ignored"]), true);
+  assert.equal(sameCargoAudit(base, [...base]), false);
+  assert.equal(sameCargoAudit(base, [...base, "--ignored", "--ignored"]), false);
+  assert.equal(sameCargoAudit(base, ["cargo", "test", "--test", "first", "--", "other::", "--exact", "--ignored"]), false);
+  assert.equal(sameCargoAudit([...base, "--ignored"], [...base, "--ignored"]), false);
+});
+
 test('Ratchet compares measured qualified symbols and rejects copied legacy violations', async () => {
   const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');

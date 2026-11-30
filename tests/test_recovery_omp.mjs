@@ -87,6 +87,27 @@ test("artifact evidence requires an exact scope, a stated requirement and an exe
   assert.equal(task.policy.checks[0].requirement, check.requirement);
 });
 
+test("split test policy requires identical Cargo targets and working directory", async t => {
+  const ctx = await structuralFixture(t);
+  const policyFile = join(ctx.cwd, "split-policy.json");
+  const previous = process.env.DL_ENGINEERING_POLICY;
+  t.after(() => previous === undefined ? delete process.env.DL_ENGINEERING_POLICY :
+    process.env.DL_ENGINEERING_POLICY = previous);
+  process.env.DL_ENGINEERING_POLICY = policyFile;
+  const base = { name: "normal", type: "functional", testGroup: "g", scope: ["module.py"],
+    expectedSkipped: ["shared"], argv: ["cargo", "test", "--test", "first"] };
+  const audit = { name: "audit", type: "functional", testGroup: "g", scope: ["module.py"],
+    verifiesSkipped: ["shared"], argv: ["cargo", "test", "--test", "first", "--", "--ignored"] };
+  await writeFile(policyFile, JSON.stringify({ checks: [base, { ...audit,
+    argv: ["cargo", "test", "--test", "second", "--", "--ignored"] }] }));
+  await assert.rejects(openTask(ctx, "Verify split suite."), /matching Cargo targets/);
+  await writeFile(policyFile, JSON.stringify({ checks: [base, { ...audit, cwd: "other" }] }));
+  await assert.rejects(openTask(ctx, "Verify split suite."), /working directory/);
+  await writeFile(policyFile, JSON.stringify({ checks: [base, audit] }));
+  const task = await openTask(ctx, "Verify split suite.");
+  assert.deepEqual(task.policy.checks[1].argv, audit.argv);
+});
+
 test("campaign can capture an unchanged unborn Git snapshot without inventing a revision", async t => {
   const fixture = await mkdtemp(join(tmpdir(), "deadlion-unborn-campaign-"));
   const previous = process.env.XDG_STATE_HOME;

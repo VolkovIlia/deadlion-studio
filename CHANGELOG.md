@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Require matching Cargo targets and unambiguous test identities when composing ignored-test audits.
 - Label approved functional scopes as operator attestations, and prevent direct Rust library test suites from certifying non-Rust artifacts solely through their declared scope.
 - Require separately approved exact-path artifact checks for verification metadata, recording the checked requirement, command and result in receipts.
 - Compose approved Rust test runs with intentionally ignored test identities only when a matching ignored-test audit passes; unexpected skips and missing audits remain unverified.

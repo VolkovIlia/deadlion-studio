@@ -56,7 +56,21 @@ function composeGroupEvidence(group, steps, checks) {
 
 function complementarySteps(base, audit) {
   return base && audit && sameItems(base.expectedSkipped, audit.verifiesSkipped) &&
-    sameItems(base.scope, audit.scope) && JSON.stringify(base.argv) !== JSON.stringify(audit.argv);
+    sameItems(base.scope, audit.scope) && (base.cwd ?? ".") === (audit.cwd ?? ".") &&
+    sameCargoAudit(base.argv, audit.argv);
+}
+
+export function sameCargoAudit(base, audit) {
+  if (!Array.isArray(base) || !Array.isArray(audit) || basename(base[0] ?? "") !== "cargo") return false;
+  const normal = base.indexOf("--");
+  const split = audit.indexOf("--");
+  if (split < 0 || !audit.slice(split + 1).includes("--ignored")) return false;
+  const cargoArgs = normal < 0 ? base : base.slice(0, normal);
+  const harnessArgs = normal < 0 ? [] : base.slice(normal + 1);
+  const auditArgs = audit.slice(split + 1);
+  return !harnessArgs.includes("--ignored") && auditArgs.filter(arg => arg === "--ignored").length === 1 &&
+    JSON.stringify(cargoArgs) === JSON.stringify(audit.slice(0, split)) &&
+    JSON.stringify(harnessArgs) === JSON.stringify(auditArgs.filter(arg => arg !== "--ignored"));
 }
 
 function successfulStages(baseCheck, auditCheck, base, audit, group) {
@@ -66,9 +80,11 @@ function successfulStages(baseCheck, auditCheck, base, audit, group) {
 }
 
 function completeAudit(baseStats, auditStats, expected) {
+  const baseNames = [...baseStats.passedNames ?? [], ...baseStats.skippedNames ?? []];
   return baseStats.passed > 0 && auditStats.passed > 0 && !auditStats.incomplete &&
     sameItems(baseStats.skippedNames, expected) &&
-    expected.every(name => auditStats.passedNames.includes(name));
+    expected.every(name => baseNames.filter(item => item === name).length === 1 &&
+      auditStats.passedNames.filter(item => item === name).length === 1);
 }
 
 const sameItems = (left, right) => Array.isArray(left) && Array.isArray(right) &&
