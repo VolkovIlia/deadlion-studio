@@ -138,7 +138,7 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory));
     const active = await read(reservation(directory));
-    const attempt = task.recovery?.recent.at(-1);
+    const attempt = task.recovery?.lastDecision ?? task.recovery?.recent.at(-1);
     if (current.id !== campaign || current.planHash !== task.refactor.planHash || active.task !== task.id ||
         active.session !== ctx.sessionManager?.getSessionId() || active.owner?.pid !== process.pid)
       throw new Error("Milestone no longer owns the approved plan");

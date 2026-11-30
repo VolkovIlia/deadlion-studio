@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { digest, openTask, read, save } from "../plugins/deadlion/omp/evidence.mjs";
 import { exhausted, executionLimits, migrateExecution, updateBudget } from "../plugins/deadlion/omp/execution.mjs";
-import { recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
+import { recoveryContext, recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
 import { mergeDiagnostic, observedDiagnostic } from "../plugins/deadlion/omp/lsp.mjs";
 import { activeRefactor, bindMilestone, refactorStatus, startRefactor } from "../plugins/deadlion/omp/refactor.mjs";
 import { reservation, state } from "../plugins/deadlion/omp/refactor-state.mjs";
@@ -151,28 +151,53 @@ test("alternating evidence and source noise cannot repeatedly renew a failed str
   assert.equal(record.strategy, "DEFER");
 });
 
+test("an undelivered continuation does not consume newly observed progress", () => {
+  const task = {};
+  const failure = { source: "same", failures: [{ name: "suite", status: "FAIL", reason: "failed" }] };
+  recoveryDecision(task, { ...failure, confirmed: ["one"] });
+  const improved = { ...failure, confirmed: ["one", "two"] };
+  assert.equal(recoveryDecision(task, improved, { dispatch: false }).progress, true);
+  assert.equal(recoveryDecision(task, improved, { dispatch: false }).progress, true);
+  assert.equal(task.recovery.occurrences[task.recovery.lastDecision.signature], 1);
+});
+
 test("native stop refusal dispatches an unused strategy and stops when alternatives are exhausted", async t => {
   const directory = await mkdtemp(join(tmpdir(), "deadlion-stop-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const controller = new EngineeringSession({});
   const ctx = { cwd: directory };
-  const task = { directory, corrections: 0, last: { status: "FAIL", source: "same",
+  const task = { id: "original", directory, corrections: 0, last: { status: "FAIL", source: "same",
     failures: [{ name: "functional test", status: "FAIL", reason: "assertion failed" }] } };
+  controller.tasks.set(directory, task);
   const first = await controller.correction(task, {}, ctx);
   assert.equal(first.decision, "block");
   assert.match(first.reason, /INVESTIGATE/);
+  assert.equal(task.corrections, 0);
+  await recoveryContext(controller, { messages: [] }, ctx);
+  assert.equal(task.corrections, 0);
+  const retried = await controller.correction(task, {}, ctx);
+  assert.match(retried.reason, /INVESTIGATE/);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: first.reason }] }, ctx);
+  assert.equal(task.corrections, 0);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: retried.reason }] }, ctx);
   const second = await controller.correction(task, {}, ctx);
   assert.equal(second.decision, "block");
   assert.match(second.reason, /REPLACE/);
+  await recoveryContext(controller, { messages: [{ role: "custom", customType: "session-stop-continuation",
+    content: second.reason }] }, ctx);
   assert.equal(await controller.correction(task, {}, ctx), undefined);
   assert.equal(task.state, "INCOMPLETE");
   assert.equal(task.corrections, 2);
 
-  const limited = { directory, corrections: 0, last: task.last };
-  controller.blockingContinuations.set(directory, 8);
+  const limited = { id: "limited", directory, corrections: 0, last: task.last };
+  controller.blockingContinuations.set(directory, { task: limited.id, count: 8 });
   const fallback = await controller.correction(limited, {}, ctx);
   assert.equal(fallback.continue, true);
   assert.equal(fallback.decision, undefined);
+  const next = { id: "next", directory, corrections: 0, last: task.last };
+  assert.equal((await controller.correction(next, {}, ctx)).decision, "block");
   const cancelled = { directory, corrections: 0, last: task.last };
   assert.equal(await controller.correction(cancelled, { signal: AbortSignal.abort() }, ctx), undefined);
   assert.equal(cancelled.state, "CANCELLED");

@@ -71,7 +71,7 @@ def productive(root, server):
     report = trial(source, options, server, {0: write("candidate", "a"), 2: write("candidate", "b"),
                                             4: write("candidate", "a")}, "INCOMPLETE", None)
     task = json.loads((root / "state/deadlion" / report["task"] / "task.json").read_bytes())
-    assert task["recovery"]["recent"][-1]["cycle"], task["recovery"]
+    assert task["recovery"]["lastDecision"]["cycle"], task["recovery"]
 
     check = checks_for("candidate", 4)
     check["argv"][2] = ("from pathlib import Path; import time; text = Path('candidate').read_text(); "

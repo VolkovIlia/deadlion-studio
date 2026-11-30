@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- Use bounded native OMP stop-hook refusals for recovery, and deliver an unused alternative after a repeated non-LSP failure.
+- Use bounded native OMP stop-hook refusals for recovery and milestone advancement. Track dispatched strategies separately from selections, and deliver an unused alternative after a repeated non-LSP failure.
 
 [4.6.9] - 2026-11-29
 

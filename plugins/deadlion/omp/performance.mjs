@@ -12,7 +12,7 @@ import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePromp
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
 import { interrupted, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
-import { advisory, recoveryContinuation, recoveryDecision, recoveryMessage } from "./recovery.mjs";
+import { recoveryContext, recoveryContinuation, recoveryDecision, recoveryMessage } from "./recovery.mjs";
 import { advanceMission, commitMission, continueAfterFailure } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
@@ -23,12 +23,10 @@ function locateParent(ctx) {
   const matches = [...owners.values()].filter(o => o.agent === ctx.agent.parentId && (o.cwd === ctx.cwd || o.task.refactor));
   return matches.length === 1 ? matches[0].task : undefined;
 }
-
 const entry = "deadlion.engineering.task", transitionEntry = "deadlion.engineering.transition";
 const terminal = new Set(["VERIFIED", "BLOCKED", "AWAITING_APPROVAL", "AWAITING_RESTART", "CANCELLED", "INCOMPLETE"]);
 export class EngineeringSession {
   constructor(pi) { this.pi = pi; }
-
   tasks = new Map();
   unavailable = new Set();
   pendingLsp = new Map();
@@ -200,7 +198,7 @@ export class EngineeringSession {
   async before_agent_start(event, ctx) {
     if (ctx.agent?.kind === "sub") return;
     const key = this.session(ctx);
-    this.blockingContinuations.set(key, 0);
+    this.blockingContinuations.delete(key);
     this.unavailable.delete(key);
     showTaskStatus(ctx, "Deadlion: preparing request…");
     let task;
@@ -415,7 +413,7 @@ export class EngineeringSession {
     task.state = "RECOVERING";
     await outcome(task, ctx);
     const next = await advanceMission(this, task, ctx, "Verified milestone " + task.refactor.id, signal);
-    if (next) return advisory(next);
+    if (next) return { decision: "block", reason: next };
     task.state = "INCOMPLETE";
     task.blocker = "No independent ready milestones. Deferred requirements remain open.";
     await outcome(task, ctx);
@@ -468,25 +466,27 @@ export class EngineeringSession {
       task.state = "AWAITING_RESTART";
       return outcome(task, ctx);
     }
-    const recovery = recoveryDecision(task, task.last);
+    const recovery = recoveryDecision(task, task.last, { dispatch: false });
     if (!canContinue || task.corrections >= limit(task.maxCorrections) ||
         recovery.cycle || recovery.strategy === "DEFER") {
       task.state = event.signal?.aborted ? "CANCELLED" : "INCOMPLETE";
       const next = canContinue && await continueAfterFailure(this, task, ctx, recovery.reason, this.signal(ctx, event.signal));
       await outcome(task, ctx);
-      if (next) return advisory(next);
+      if (next) return { decision: "block", reason: next };
       return;
     }
-    task.corrections++;
     task.state = "RECOVERING";
+    const message = recoveryMessage(task, recovery) + " Attempt: " + randomUUID();
+    task.recovery.pending = { record: recovery, message };
     await outcome(task, ctx);
-    return recoveryContinuation(recoveryMessage(task, recovery), this.session(ctx), this.blockingContinuations);
+    return recoveryContinuation(message, this.session(ctx), this.blockingContinuations, task.id);
   }
 }
 
 export default function performance(pi) {
   const controller = new EngineeringSession(pi);
   registerVerifier(pi, controller);
+  pi.on("context", (event, ctx) => recoveryContext(controller, event, ctx));
   pi.on("before_agent_start", controller.before_agent_start.bind(controller));
   pi.on("goal_updated", controller.goal_updated.bind(controller));
   pi.on("tool_call", controller.tool_call.bind(controller));
