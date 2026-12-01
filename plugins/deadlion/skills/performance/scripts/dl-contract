@@ -35,9 +35,12 @@ def validate_claims(record):
         if len(set(dimensions)) != len(dimensions):
             raise ValueError("claim dimensions must be unique")
         fixed = claim.get("fixed")
-        if not isinstance(fixed, dict) or not fixed or any(
+        if not isinstance(fixed, dict) or set(fixed) & set(dimensions) or any(
                 type(value) not in (int, float) or not math.isfinite(value) for value in fixed.values()):
             raise ValueError("claim fixed values must be finite numbers")
+        for key in ("model", "metric", "implementation"):
+            if key in claim and (not isinstance(claim[key], str) or not claim[key].strip()):
+                raise ValueError(f"claim {key} must be nonempty text")
         assumptions = claim.get("assumptions")
         if not isinstance(assumptions, list) or not assumptions or any(
                 not isinstance(item, str) or not item.strip() for item in assumptions):

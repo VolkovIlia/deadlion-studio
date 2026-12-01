@@ -30,7 +30,7 @@ jobs:
           npm install --global @ast-grep/cli@0.51.3
           ast-grep test --skip-snapshot-tests -c plugins/deadlion/skills/performance/ast/sgconfig.yml
       - name: OMP event adapter contracts
-        run: node --test tests/test_*_omp.mjs
+        run: node --test tests/test_*_omp.mjs tests/test_refactor_bundle.mjs
       - name: Verify performance contracts on this checkout
         if: github.event_name == 'push'
         shell: bash

@@ -266,10 +266,11 @@ export function escalateAlgorithmic(task, checks, area) {
       id: file + ":" + finding.rule + ":" + operation,
       file, rule: finding.rule, growth: finding.growth,
       confirmed: finding.evidenceLevel && !["HEURISTIC", "INCONCLUSIVE"].includes(finding.evidenceLevel),
+      requiresInvestigation: finding.source === "call-paths",
     };
   });
   task.route.algorithmicOnly ||= wasStandard;
-  task.mode = "Performance";
+  if (task.mode === "Standard") task.mode = "Performance";
   task.route.mode = task.mode;
   return task.route.algorithmic;
 }
@@ -282,8 +283,11 @@ const riskClasses = [
     trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\()/,
     parts: [/(?:high_water|occupancy|\.len\(\))/] },
   { name: "loss handling", obligations: ["loss_resync"],
-    trigger: /(?:dropped|lost|overflow|try_send|try_recv)/,
-    parts: [/(?:resync|recover|restore)/] },
+    trigger: /(?:dropped|lost|overflow)/,
+    parts: [/(?:try_send|try_recv|enqueue|dequeue|queue|resync|recover|restore)/] },
+  { name: "retry consistency", obligations: ["retry_phase_index_consistency"],
+    trigger: /\bfn\s+(?:retry|recover|cancel_pending)\b/,
+    parts: [/(?:phase|cell_index|origin_us)/] },
   { name: "persistence continuity", obligations: ["persistence_revision_continuity"],
     trigger: /(?:\.save\(|\.load\(|write_all\(|\.write\()/,
     parts: [/(?:undo|restore)/] },
@@ -413,7 +417,7 @@ export function algorithmicDisposition(task, performance, checks = []) {
       check.coverage.resolution === "VERIFIED");
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
-      status: risk.confirmed ? "NOT VERIFIED" : "WARNING",
+      status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
       reason: "Unresolved growth risk: " + risk.file + " / " + (risk.growth?.operation ?? "work"), risk }];
   });
   if (!task.route?.algorithmicOnly && performance === "NOT APPLICABLE")
@@ -445,7 +449,14 @@ async function approvedCommands(task, checks, run, area) {
     if (!neededInMilestone(task, step, area)) continue;
     const cwd = resolve(task.root, step.cwd ?? ".");
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
-    await run("plan: " + step.name, step.argv, false, process.env, cwd);
+    const algorithmic = step.type === "algorithmic";
+    if (algorithmic && (!task.approved || JSON.stringify(step.argv) !== JSON.stringify([
+      join(scripts, "dl-perf-gate"), task.approved, "--isolated", "--candidate-dir", task.candidate]))) {
+      checks.push({name: "plan: " + step.name, status: "NOT VERIFIED",
+        reason: "Algorithmic check requires the frozen native performance evaluator and exact candidate"});
+      continue;
+    }
+    await run("plan: " + step.name, step.argv, algorithmic, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
@@ -462,8 +473,12 @@ async function approvedCommands(task, checks, run, area) {
 // An algorithmic finding is discharged only by a measurement the approved
 // producer actually returned, never by the fact that a command exited zero.
 function algorithmicCoverage(result, step) {
+  const scaling = result.data?.scaling;
   const measured = result.status === "PASS" && result.data?.status === "VERIFIED" &&
-    Boolean(result.data.scaling || result.data.relative || result.data.input_sha256);
+    scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
+    scaling.settings?.dimensions?.includes(step.dimension) &&
+    new Set((scaling.rows ?? []).filter(row => row.phase === "confirmation")
+      .map(row => row.dimensions?.[step.dimension]).filter(Number.isFinite)).size >= 3;
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
 }
