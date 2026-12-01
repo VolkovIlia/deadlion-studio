@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Consolidate verification recovery: retain unfinished missions on unexpected checkout movement, collect session-owned long checks through the public tool, and manage verifier-owned scratch separately from project files.
+- Preserve the first baseline receipt filename and immutable later measurements; distinguish newly available reviewed executables from changed protected oracles.
+- Add reviewed artifact checks without replacing a standalone task baseline; keep preserved candidate restoration guarded by explicit checkout ownership and fresh verification.
+- Bind algorithmic evidence to the frozen contract, file scope and verified growth criteria. Exercise the public operation API and OMP 19.4.0 in CI.
+
 ## [4.6.14] - 2026-12-01
 
 - Report a plugin update that replaced the installed verifier directory as a restart requirement instead of an unreadable Python script error, so the same task continues after `omp --resume`.

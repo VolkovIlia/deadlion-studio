@@ -223,6 +223,54 @@ def design_scenario(source, env, server, policy):
     assert "initial-measurement.json" in server.context[3], server.context[3][-1200:]
 
 
+def operation_scenario(source, env, server, policy):
+    """Call the actual registered operation tool, not its JS implementation."""
+    name = "operation-artifact.txt"
+    check = {
+        "name": "operation artifact", "type": "artifact", "scope": [name],
+        "requirement": "The artifact contains the expected bytes.",
+        "argv": ["python3", "-c",
+                 "import time; from pathlib import Path; time.sleep(.25); "
+                 "assert Path('operation-artifact.txt').read_text() == 'expected\\n'"],
+    }
+    policy.write_text(json.dumps({"checks": [check]}))
+    collected = []
+
+    def steps(step, request):
+        if step == 0:
+            return "write", {"path": name, "content": "expected\n"}
+        if step == 1:
+            return "deadlion_verify", {"action": "operation", "op": "start"}
+        for msg in reversed(request["messages"]):
+            if msg["role"] != "tool":
+                continue
+            content = msg.get("content")
+            if isinstance(content, list):
+                content = "".join(row.get("text", "") for row in content if isinstance(row, dict))
+            try:
+                payload = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("status") == "PASS" and payload.get("receipt"):
+                collected.append(payload["receipt"])
+                return
+            operation = payload.get("operation", {})
+            if operation.get("id") and step < 8:
+                return "deadlion_verify", {"action": "operation", "op": "collect",
+                                          "id": operation["id"]}
+        return
+
+    report = trial(source, env, server, steps, "VERIFIED", None)
+    assert len(collected) == 1, server.context[-1][-3000:]
+    assert report["task"] == json.loads(Path(collected[0]).read_bytes())["task"]
+    assert name in report["paths"]
+    task = json.loads((Path(env["XDG_STATE_HOME"]) / "deadlion" /
+                       report["task"] / "task.json").read_bytes())
+    assert task["lastOperation"]["collected"], task["lastOperation"]
+
+
 def child_steps(step, request):
     marker = "DL_CHILD_WRITE_FIXTURE"
     if step == 0:
@@ -497,6 +545,7 @@ def main():
         fixture.git(source, "-c", "user.name=Smoke", "-c", "user.email=test@fixture", "commit", "-qm", "end contract scenarios")
         analyzer_failures(source, env, server, policy)
         design_scenario(source, env, server, policy)
+        operation_scenario(source, env, server, policy)
         required_and_simple(source, env, server, policy)
         research_scenario(source, env, server, policy)
         approved_checks(source, env, server, policy)

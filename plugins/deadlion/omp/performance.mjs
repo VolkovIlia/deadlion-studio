@@ -554,7 +554,7 @@ export class EngineeringSession {
         task.last = report;
       } else {
         const report = await this.finalEvidence(task, this.signal(ctx, event.signal));
-        if (!report) return this.scheduleVerification(task, ctx, "Full verification requires a longer operation");
+        if (!report) return await this.scheduleVerification(task, ctx, "Full verification requires a longer operation");
         task.last = report;
       }
       if (!task.receipts.includes(task.last.receipt)) task.receipts.push(task.last.receipt);
@@ -562,7 +562,7 @@ export class EngineeringSession {
           task.last.failures?.some(check => check.name === "verification interrupted" &&
             /time slice/i.test(check.reason ?? ""))) {
         task.longGate = true;
-        return this.scheduleVerification(task, ctx, "Final hook slice elapsed");
+        return await this.scheduleVerification(task, ctx, "Final hook slice elapsed");
       }
       if (interrupted(task, event)) return await outcome(task, ctx);
       if (task.last.status === "PASS") return await this.acceptVerification(task, ctx, this.signal(ctx, event.signal));

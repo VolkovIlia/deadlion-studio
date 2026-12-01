@@ -120,6 +120,8 @@ export async function cancelOperation(task, id) {
   const record = { ...job.record, status: "CANCELLED" };
   await save(pathFor(task, id), record);
   task.lastOperation = record;
+  delete task.fullGate;
+  if (record.kind === "baseline") delete task.baselineReceipt;
   await persist(task);
   return record;
 }
