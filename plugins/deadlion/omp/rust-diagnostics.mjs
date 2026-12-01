@@ -48,25 +48,30 @@ export function boundRustReport(report,workspace,file) {
 
 export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
   const base={source:"omp:rust-analyzer-pull",file,server:"rust-analyzer",status:"INCONCLUSIVE"};
+  let stage="runtime";
   try {
     if(runtime!==requiredRuntime)throw new Error("Native Rust pull freshness is not qualified for this OMP version");
     const workspace=await realpath(cwd), document=await realpath(resolve(cwd,file));
     if(!inside(workspace,document) || document!==resolve(cwd,file))
       throw new Error("Rust document is outside the canonical session workspace");
     const text=await readFile(document,"utf8");
+    stage="native-client-import";
     const {client:host,config}=api??{
       client:await import("@oh-my-pi/pi-coding-agent/lsp/client"),
       config:await import("@oh-my-pi/pi-coding-agent/lsp/config")
     };
+    stage="server-selection";
     const servers=config.getServersForFile(config.getConfig(workspace),document);
     if(servers.length!==1 || servers[0][0]!=="rust-analyzer" ||
         basename(servers[0][1].command)!=="rust-analyzer")
       throw new Error("Exactly one configured rust-analyzer server is required for this document");
+    stage="client-workspace";
     const client=await host.getOrCreateClient(servers[0][1],workspace,undefined,signal);
     if(!host.isRustAnalyzerClient(client) || await realpath(client.cwd)!==workspace ||
         await host.foreignCheckout(client,document))
       throw new Error("Rust server workspace does not match the requested checkout");
     if(client.status!=="ready")throw new Error("Rust server is not ready");
+    stage="document-sync";
     await host.reconcileOpenFilesFromDisk(client,signal);
     // Always send the current text and a new document version; do not reuse a
     // summary, global notification counter, or a cached unversioned publish.
@@ -75,6 +80,7 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
     const version=client.openFiles.get(uri)?.version;
     if(!Number.isSafeInteger(version)||version<=0)
       throw new Error("OMP did not expose a document version");
+    stage="project-load";
     await host.waitForProjectLoaded(client,signal);
     signal?.throwIfAborted();
     if(!host.supportsDocumentDiagnostics(client))
@@ -88,12 +94,17 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
           await readFile(document,"utf8")!==text)
         throw new Error("Rust document or workspace is still changing");
       const status=await request("rust-analyzer/analyzerStatus");
-      if(!rustWorkspaceLoaded(status,workspace))
-        throw new Error("Rust analyzer has not confirmed the requested document's crate and workspace");
+      if(!rustWorkspaceLoaded(status,workspace)){
+        const relevant=typeof status==="string"?status.split("\n").filter(line=>
+          /^(Workspaces:|No workspaces|Loaded |Workspace root folders:|Crates for file |Crate: |Does not belong to any crate|Analysis retrieval was cancelled)/.test(line)).join("; ").slice(0,600):typeof status;
+        throw new Error("Rust analyzer has not confirmed the requested document's crate and workspace ("+relevant+")");
+      }
       if(await request("rust-analyzer/viewFileText",{uri})!==text)
         throw new Error("Rust analyzer document text differs from the checkout");
     };
+    stage="workspace-and-document";
     await verifyDocument();
+    stage="full-diagnostic-pull";
     // LSP full report with no previousResultId, from this native client.
     // Retry only explicit server cancellation/ContentModified, bounded by the
     // caller's deadline; neither cancellation nor a null response is clean.
@@ -123,6 +134,6 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
         reportKind:"full",crateLoaded:true,documentTextConfirmed:true,progressIdle:true,
         requestId,diagnosticCount:response.items.length}};
   } catch(error) {
-    return {...base,reason:"Rust native diagnostic completion not verified: "+error.message};
+    return {...base,reason:"Rust native diagnostic completion not verified ("+stage+"): "+error.message};
   }
 }

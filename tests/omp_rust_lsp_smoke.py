@@ -11,9 +11,9 @@ from omp_engineering_smoke import Transport, trial
 from omp_stability_smoke import environment, write
 
 FILE = "src/lib.rs"
-INITIAL = "pub fn answer() -> u32 { 1 }\n"
-BROKEN = 'pub fn answer() -> u32 { let value: u32 = "wrong"; value }\n'
-CLEAN = "pub fn answer() -> u32 { let value: u32 = 42; value }\n"
+INITIAL = "pub fn answer() -> u32 { 1 }\n#[cfg(test)] mod tests;\n"
+BROKEN = 'pub fn answer() -> u32 { let value: u32 = "wrong"; value }\n#[cfg(test)] mod tests;\n'
+CLEAN = "pub fn answer() -> u32 { let value: u32 = 42; value }\n#[cfg(test)] mod tests;\n"
 
 
 def cargo_project(root, server):
@@ -22,6 +22,7 @@ def cargo_project(root, server):
     (source / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
     (source / ".gitignore").write_text("target/\n")
     (source / FILE).write_text(INITIAL)
+    (source / "src/tests.rs").write_text("#[test]\nfn value_positive() { assert!(super::answer()>0); }\n")
     env = {**env, "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home()/".rustup")),
            "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home()/".cargo"))}
     toolchain = subprocess.check_output(["rustup", "show", "active-toolchain"], text=True).split()[0]
@@ -29,8 +30,8 @@ def cargo_project(root, server):
     subprocess.run(["rust-analyzer","--version"],env=env,check=True)
     subprocess.run(["cargo","generate-lockfile","--offline"],cwd=source,env=env,check=True)
     policy = root / "policy.json"
-    policy.write_text(json.dumps({"requireLsp":True, "maxCorrections":0, "checks":[
-        {"name":"lib compiles","type":"functional","scope":[FILE],"argv":["cargo","check","--offline"]}]}))
+    policy.write_text(json.dumps({"requireLsp":True, "maxCorrections":0, "protectedPaths":["src/tests.rs"], "checks":[
+        {"name":"lib compiles","type":"functional","scope":[FILE],"argv":["cargo","test","--lib","--offline"]}]}))
     return source, {**env,"DL_ENGINEERING_POLICY":str(policy)}
 
 
@@ -87,8 +88,10 @@ def rust_verdict(root, server):
             if phase=="final" and check and check["status"] in {"PASS","WARNING"} and evidence["status"]=="PASS":
                 phase="done"
                 return None
+        if evidence:
+            print("Rust freshness phase",phase,check,flush=True)
         attempts+=1
-        assert attempts<15,(phase,evidence)
+        assert attempts<8,(phase,evidence)
         return "deadlion_verify",{}
 
     report=trial(source,env,server,steps,"VERIFIED",None,seconds=180)

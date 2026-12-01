@@ -62,6 +62,8 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
         reason:"Rust diagnostic freshness evidence missing"});
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
     if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;
+    if (p.endsWith(".rs") && report.status === "INCONCLUSIVE" && observed === item)
+      return {...observed,freshnessAttempt:{status:report.status,reason:report.reason}};
     return observed;
   } catch (error) {
     return { status: "NOT VERIFIED", sourceHash: source, reason: error.message };
