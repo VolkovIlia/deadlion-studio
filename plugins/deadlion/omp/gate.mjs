@@ -385,6 +385,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
   if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
   const performance = await checkContracts(task, paths, checks, run);
+  await bindAlgorithmicChecks(task, area, checks);
   if (task.designIssue) checks.push({ name: "design", status: "BLOCKED", reason: task.designIssue });
   let gap = functionalGap(area, checks);
   if (gap) {
@@ -444,13 +445,13 @@ async function approvedCommands(task, checks, run, area) {
     if (!neededInMilestone(task, step, area)) continue;
     const cwd = resolve(task.root, step.cwd ?? ".");
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
+    if (step.type === "algorithmic") continue; // bind the actual approved contract below, not arbitrary stdout
     await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
-    else if (step.type === "algorithmic") result.coverage = algorithmicCoverage(result, step);
     else result.coverage = { type: step.type ?? "policy", paths: step.scope ?? [], argv: step.argv };
   }
   const composed = composeTestEvidence(task.policy, checks);
@@ -460,11 +461,30 @@ async function approvedCommands(task, checks, run, area) {
 
 // An algorithmic finding is discharged only by a measurement the approved
 // producer actually returned, never by the fact that a command exited zero.
-function algorithmicCoverage(result, step) {
-  const measured = result.status === "PASS" && result.data?.status === "VERIFIED" &&
-    Boolean(result.data.scaling || result.data.relative || result.data.input_sha256);
-  return { type: "algorithmic", paths: step.scope, findings: step.findings,
-    dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
+async function bindAlgorithmicChecks(task, area, checks) {
+  const contract = checks.find(check => check.name === "performance contract");
+  for (const step of task.policy.checks ?? []) {
+    if (step.type !== "algorithmic" || !neededInMilestone(task, step, area)) continue;
+    const producer = step.argv[0] === "dl-perf-gate" ||
+      step.argv[0] === join(scripts, "dl-perf-gate");
+    const approvedPath = task.approved && [task.approved, task.contract].filter(Boolean)
+      .some(path => resolve(task.root, path) === resolve(task.root, step.argv[1] ?? ""));
+    const scaling = contract?.data?.scaling;
+    const dimension = step.dimension;
+    const varied = new Set((scaling?.rows ?? []).filter(row => row.phase !== "exploration" &&
+      row.implementation === scaling.choice).map(row => row.dimensions?.[dimension]).filter(v => v !== undefined));
+    const measured = producer && approvedPath && contract?.status === "PASS" &&
+      contract.data?.status === "VERIFIED" && scaling?.status === "MEASURED" &&
+      scaling.correctness === "VERIFIED" && varied.size > 1 &&
+      (scaling.checks ?? []).some(row => row.status === "VERIFIED" &&
+        row.from?.[dimension] !== undefined && row.to?.[dimension] !== undefined &&
+        row.from[dimension] !== row.to[dimension]) &&
+      step.scope.every(path => contract.coverage?.paths?.includes(path));
+    checks.push({ name: "plan: " + step.name, status: measured ? "PASS" : "NOT VERIFIED",
+      reason: measured ? undefined : "A matching frozen-contract scaling measurement and verified growth limit are required.",
+      coverage: { type: "algorithmic", paths: step.scope, findings: step.findings,
+        dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" } });
+  }
 }
 
 function neededInMilestone(task, check, area) {
