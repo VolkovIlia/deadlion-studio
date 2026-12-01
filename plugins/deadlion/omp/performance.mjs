@@ -13,7 +13,7 @@ import { requalificationDigest, verify, verifyToolInputs } from "./gate.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
-import { interrupted, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
+import { interrupted, movedCheckout, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
@@ -83,11 +83,23 @@ export class EngineeringSession {
     const milestone = ["milestone", "campaign"].includes(transition) ? selection.split(" ")[1] : undefined;
     const input = resolveTaskInput(task, ctx, selection, newRequest);
     const nativeGoal = this.nativeGoals.get(this.session(ctx));
-    if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal })) {
+    const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
+      await movedCheckout(task) : { revision: "", external: [] };
+    if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
       if (task) this.release(ctx, task);
-      return this.createTask(ctx, prompt, milestone, transition === "campaign");
+      const created = await this.createTask(ctx, prompt, milestone, transition === "campaign");
+      if (task && moved.external.length) {
+        // The operator asked to continue; the checkout moved underneath. The old
+        // task keeps its baseline and receipts, the new one measures today's tree.
+        created.supersedes = { task: task.id, baselineHash: task.baselineHash, base: task.base,
+          revision: moved.revision, reason: "checkout moved", paths: moved.external.slice(0, 40), at: Date.now() };
+        await persist(created);
+        ctx.ui?.notify?.(`Deadlion: checkout moved since task ${task.id}; started ${created.id} with a fresh baseline. ` +
+          "The previous baseline and receipts are retained.", "info");
+      }
+      return created;
     }
     return resumeInput(task, input, { newRequest, terminal, nativeGoal });
   }

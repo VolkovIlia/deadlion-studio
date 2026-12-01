@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [engineering_smoke, engineering_evolution, autoresearch_smoke, refactoring_smoke, stability_smoke, recovery_smoke, long_campaign_smoke, lsp_matrix]
+        scenario: [engineering_smoke, engineering_evolution, autoresearch_smoke, refactoring_smoke, stability_smoke, recovery_smoke, long_campaign_smoke, lsp_matrix, runtime_upgrade_smoke, moved_checkout_smoke]
         include:
           - version: 19.3.0
             sha256: 426c08121237d300912ae86359bc3d5c56feb52e0b8b2159d7ec782468faed96

@@ -75,15 +75,17 @@ Use `/deadlion status` for the current task, goal, milestone, budget and recent 
 
 Existing tasks retain configured limits, policy, evidence and checkout baseline. Legacy `AWAITING_APPROVAL` tasks resume with the original ID. The agent receives the outstanding checks and continues through the standard verifier. Add `--seconds` to unattended `dl-omp` invocations.
 
+When a new prompt finds that the checkout moved since the task baseline (a pull, rebase or branch switch) and the delta includes paths the task did not commit, the agent starts a new task with a fresh baseline instead of resuming a stale one. Paths the task itself committed keep the task. The new task records `supersedes` with the previous task, its baseline and the external paths; the previous baseline and every receipt stay byte-identical, and no operator command is required. The operator can still run `/deadlion new` to start a task explicitly.
+
 For a task started before a first Git commit, incremental analysis compares changed source files with the original snapshot, even after a repository is initialized or the first commit is created. A campaign can start from an unchanged snapshot in an unborn Git worktree. After the operator commits a verified milestone, use `/deadlion refactor reconcile` before the next stage. This does not create a comparative Git baseline: the snapshot contains fingerprints rather than restorable historical files, and performance comparisons requiring an approved revision remain unverified.
 
 ### Resume after a plugin update
 
 When the installed integration changes during a running OMP process, Deadlion records `AWAITING_RESTART · NOT VERIFIED` and leaves continuation to OMP. Authorized independent work can continue. Restart OMP and reopen the **same** session when ready to verify. Use `omp --resume SESSION_ID` or OMP's session picker. Keep the current checkout and its edits in place.
 
-The restarted process runs the gate against the original baseline with the updated integration. A fresh receipt records both integration identities. The Core, analyzer executables, pinned policy and verification inputs must still match. If OMP restores a native Goal as paused, resume it with its native control. A campaign's final receipt must match the loaded verifier.
+The restarted process runs the gate against the original baseline with the updated integration. A fresh receipt records both integration identities. The Core, analyzer executables, pinned policy and verification inputs must still match. The OMP runtime is not a verification input: a newer OMP version and binary continue the same task, record the new runtime, and leave the baseline and earlier receipts intact. If OMP restores a native Goal as paused, resume it with its native control. A campaign's final receipt must match the loaded verifier.
 
-When a pinned tool or verification input changes, the gate identifies the changed tool names or input paths and remains `NOT VERIFIED`. Restore the pinned inputs to continue the same task. Requalifying changed inputs against the original baseline is not yet supported; changing an oracle or policy is never silently approved.
+When a pinned analyzer, the Deadlion Core or an approved verification input changes, the gate identifies the changed tool names or input paths and remains `NOT VERIFIED`. Review the change and run `/deadlion requalify <challenge>` to continue the same task; a protected oracle cannot be requalified, and a policy change is never silently approved. An OMP upgrade never requires requalification.
 
 Recovery runs within an active OMP session and its existing permissions. Missing dependencies or unsatisfied requirements leave the result incomplete when available alternatives run out. Scripted transport validates this lifecycle and the evidence checks.
 
@@ -92,6 +94,8 @@ Recovery runs within an active OMP session and its existing permissions. Missing
 ```sh
 node --test tests/test_*_omp.mjs
 python3 tests/omp_recovery_smoke.py
+python3 tests/omp_runtime_upgrade_smoke.py
+python3 tests/omp_moved_checkout_smoke.py
 python3 tests/omp_long_campaign_smoke.py
 python3 tests/omp_refactoring_smoke.py
 python3 tests/omp_engineering_smoke.py

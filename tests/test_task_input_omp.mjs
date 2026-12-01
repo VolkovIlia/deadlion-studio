@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import performance from '../plugins/deadlion/omp/performance.mjs';
-import { resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
+import { movedCheckout, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
 
 async function scenario(t, { moved = false, mode = 'tui', corrupt = false, refactor, pending } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dl-input-'));
@@ -74,4 +75,39 @@ test('legacy verifier drift permits the next prompt in the same OMP session', as
   const ctx = { mode: 'tui', cwd: task.cwd, ui: { confirm() { assert.fail('continuing should need no confirmation'); } } };
   const input = await resolveTaskInput(task, ctx, undefined, true, new Set(['BLOCKED']));
   assert.equal(input.selection, 'continue');
+});
+
+async function repository(t) {
+  const root = await mkdtemp(join(tmpdir(), 'dl-moved-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=fixture', '-c', 'user.email=fixture@test', ...args],
+    { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  await writeFile(join(root, 'module.py'), 'answer = 42\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  return { root, git, task: { root, base: git('rev-parse', 'HEAD'), last: { paths: ['module.py'] } } };
+}
+
+test('an unchanged checkout keeps the recorded task', async t => {
+  const { task } = await repository(t);
+  assert.deepEqual(await movedCheckout(task), { revision: task.base, external: [] });
+});
+
+test('an unrelated commit moves the checkout out of the task scope', async t => {
+  const { root, git, task } = await repository(t);
+  await writeFile(join(root, 'pulled.md'), 'upstream\n');
+  git('add', 'pulled.md');
+  git('commit', '-qm', 'external');
+  const moved = await movedCheckout(task);
+  assert.equal(moved.revision, git('rev-parse', 'HEAD'));
+  assert.deepEqual(moved.external, ['pulled.md']);
+});
+
+test('paths committed by the task itself stay in scope', async t => {
+  const { root, git, task } = await repository(t);
+  await writeFile(join(root, 'module.py'), 'answer = 43\n');
+  git('add', 'module.py');
+  git('commit', '-qm', 'task work');
+  assert.deepEqual(await movedCheckout(task), { revision: git('rev-parse', 'HEAD'), external: [] });
 });
