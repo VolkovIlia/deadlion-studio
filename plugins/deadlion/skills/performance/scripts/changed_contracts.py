@@ -40,10 +40,13 @@ def check():
     )
     if not approved:
         return {"status": "NOT APPLICABLE"}
-    selected = selected_contracts(root, revision, approved, changed_paths(root, revision))
+    rationale = []
+    selected = selected_contracts(root, revision, approved, changed_paths(root, revision), rationale)
     if not selected:
-        return {"status": "NOT APPLICABLE"}
-    return evaluate(root, revision, selected)
+        return {"status": "NOT APPLICABLE", "approved_revision": revision, "selection": rationale}
+    report = evaluate(root, revision, selected)
+    report["selection"] = rationale
+    return report
 
 
 def approved_revision(root):
@@ -82,38 +85,65 @@ def changed_paths(root, revision):
     return changed
 
 
-def selected_contracts(root, revision, approved, changed):
-    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "0")
+def reviewed_paths(values, label, *, allow_empty=False):
+    if not isinstance(values, list) or (not values and not allow_empty) or any(
+        not isinstance(p, str) or not p or p == "." or Path(p).is_absolute()
+        or ".." in Path(p).parts or str(Path(p)) != p or "\\" in p
+        for p in values
+    ):
+        raise ValueError(f"invalid approved {label}")
+    if len(set(values)) != len(values):
+        raise ValueError(f"duplicate approved {label}")
+    return values
+
+
+def selected_contracts(root, revision, approved, changed, rationale=None):
+    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "conservative")
+    if project_scope not in {"0", "1", "conservative"}:
+        raise ValueError("invalid project contract selection mode")
     selected = []
     for path in approved:
         c = json.loads(git("show", revision + ":" + path, cwd=root))
+        spec = c["benchmark"]
         directory = Path(path).parent
-        impl = Path(c["benchmark"].get("candidate_root", directory))
-        if (
-            impl.is_absolute()
-            or ".." in impl.parts
-            or (root / impl).resolve() != root / impl
-        ):
+        impl = Path(spec.get("candidate_root", directory))
+        if impl.is_absolute() or ".." in impl.parts or (root / impl).resolve() != root / impl:
             raise ValueError("invalid candidate_root")
-        names = c["benchmark"].get("candidate_files")
+        names = spec.get("candidate_files")
         if names is None:
-            names = [
-                arg
-                for arg in c["benchmark"]["candidate"]
-                if not Path(arg).is_absolute() and ".." not in Path(arg).parts
-            ]
+            names = [arg for arg in spec["candidate"]
+                     if not Path(arg).is_absolute() and ".." not in Path(arg).parts]
         if s := c.get("scaling"):
             names = [*names, *s["implementations"][c["choice"]]["files"]]
-        dependencies = c["benchmark"].get("dependency_paths")
-        complete = c["benchmark"].get("dependency_scope_complete") is True and dependencies
-        if complete:
-            if not isinstance(dependencies, list) or any(not isinstance(p, str) or not p or Path(p).is_absolute() or ".." in Path(p).parts or p == "." for p in dependencies):
-                raise ValueError("invalid approved dependency paths")
-        matched = any(Path(f).is_relative_to(directory) for f in changed) or bool(any(Path(f).is_relative_to(impl / name) for f in changed for name in names)) or bool(complete and any(Path(f).is_relative_to(p) for f in changed for p in dependencies))
-        if project_scope == "1" or (project_scope == "conservative" and not complete) or matched:
+        complete = spec.get("dependency_scope_complete") is True
+        dependencies = reviewed_paths(spec.get("dependency_paths"), "dependency paths") if complete else []
+        exclusions = reviewed_paths(spec.get("reviewed_non_dependency_paths", []),
+                                    "non-dependency paths", allow_empty=True)
+        if exclusions and not complete:
+            raise ValueError("non-dependency paths require a complete reviewed dependency scope")
+        closure = [directory, *(impl / name for name in names), *map(Path, dependencies)]
+        matched = sorted(f for f in changed if any(Path(f).is_relative_to(p) for p in closure))
+        unknown = sorted(set(changed) - set(matched) - set(exclusions))
+        if project_scope == "1":
+            reason = "full baseline or cumulative mission"
+        elif matched:
+            reason = "changed approved dependency"
+        elif project_scope == "conservative" and not complete:
+            reason = "incomplete dependency scope"
+        elif project_scope == "conservative" and unknown:
+            reason = "unreviewed changes outside declared dependency scope"
+        else:
+            reason = None
+        if reason:
             if not (root / path).is_file():
                 raise ValueError(f"approved contract removed: {path}")
             selected.append((path, root / impl))
+        if rationale is not None:
+            rationale.append({"contract": path, "selected": bool(reason),
+                              "reason": reason or "no affected dependency; excluded changes explicitly reviewed",
+                              "dependency_scope_complete": complete,
+                              "matched_paths": matched, "unreviewed_paths": unknown,
+                              "reviewed_exclusions": sorted(set(changed) & set(exclusions))})
     return selected
 
 
