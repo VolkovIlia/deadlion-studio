@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, mkdir, open as openFile, readFile, readlink, realpath, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open as openFile, readFile, readlink, realpath, rename, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix } from "node:path";
 import { contains } from "./coverage.mjs";
 import { digest } from "./evidence.mjs";
@@ -39,9 +39,10 @@ export async function captureEntries(root, tree, paths, maxBytes = 64 << 20) {
       continue;
     }
     const full = join(root, path);
+    if (await realpath(dirname(full)) !== dirname(full)) throw new Error("Symlink parent: " + path);
     if (expected[0] === "link") {
       const target = await readlink(full).catch(() => undefined);
-      if (!target) throw new Error("Candidate changed during capture: " + path);
+      if (target !== expected[1]) throw new Error("Candidate changed during capture: " + path);
       entries.push({ path, kind: "symlink", target });
       continue;
     }
@@ -72,8 +73,23 @@ export async function captureEntries(root, tree, paths, maxBytes = 64 << 20) {
 export async function saveBundle(bundleDir, manifest, blobs) {
   const directory = join(bundleDir, "blobs");
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const [hash, bytes] of blobs) await writeFile(join(directory, hash), bytes, { mode: 0o600 });
-  await writeFile(join(bundleDir, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 });
+  for (const [hash, bytes] of blobs) await durableFile(join(directory, hash), bytes);
+  await syncDirectory(directory);
+  await durableFile(join(bundleDir, "manifest.json"), JSON.stringify(manifest));
+  await syncDirectory(bundleDir);
+  await syncDirectory(dirname(bundleDir));
+}
+
+async function durableFile(path, bytes) {
+  const handle = await openFile(path, "wx", 0o600);
+  try { await handle.writeFile(bytes); await handle.sync(); }
+  finally { await handle.close(); }
+}
+
+async function syncDirectory(path) {
+  const handle = await openFile(path, "r");
+  try { await handle.sync(); }
+  finally { await handle.close(); }
 }
 
 export async function readBundle(bundleDir) {
@@ -81,12 +97,18 @@ export async function readBundle(bundleDir) {
   if (manifest.schema !== 1 || !Array.isArray(manifest.entries))
     throw new Error("Candidate bundle is incomplete: " + bundleDir);
   const blobs = new Map();
+  const paths = new Set();
   for (const entry of manifest.entries) {
     checked(entry.path);
+    if (paths.has(entry.path)) throw new Error("Duplicate candidate path: " + entry.path);
+    paths.add(entry.path);
     if (entry.kind === "symlink") {
       if (typeof entry.target !== "string" || !entry.target)
         throw new Error("Candidate bundle is corrupt: " + entry.path);
     } else if (entry.kind === "file") {
+      if (!/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isInteger(entry.mode) ||
+          (entry.mode & constants.S_IFMT) !== constants.S_IFREG)
+        throw new Error("Candidate bundle is corrupt: " + entry.path);
       const bytes = await readFile(join(bundleDir, "blobs", String(entry.sha256))).catch(() => {
         throw new Error("Candidate bundle is corrupt: " + entry.path);
       });
@@ -95,7 +117,13 @@ export async function readBundle(bundleDir) {
     } else if (entry.kind !== "deleted") {
       throw new Error("Candidate bundle is corrupt: " + entry.path);
     }
+    const tree = manifest.candidate ?? manifest.tree;
+    if (tree) {
+      const fingerprint = entry.kind === "deleted" ? null : entry.kind === "symlink" ? ["link", entry.target] : [entry.mode, entry.sha256];
+      if (!same(tree.files[entry.path]?.[1], fingerprint)) throw new Error("Candidate fingerprint mismatch: " + entry.path);
+    }
   }
+  if (manifest.paths && !same([...paths].sort(), [...manifest.paths].sort())) throw new Error("Candidate path list changed");
   return { manifest, blobs };
 }
 
@@ -112,9 +140,14 @@ export async function materialize(root, entries, blobs) {
     } else {
       const bytes = blobs.get(entry.sha256);
       if (!bytes) throw new Error("Candidate bundle is corrupt: " + entry.path);
-      await mkdir(parent, { recursive: true });
-      await writeFile(full, bytes, { mode: entry.mode });
-      await chmod(full, entry.mode & 0o7777);
+      const temporary = join(parent, ".deadlion-restore-" + randomUUID());
+      const handle = await openFile(temporary, "wx", entry.mode & 0o777);
+      try {
+        try { await handle.writeFile(bytes); await handle.chmod(entry.mode & 0o7777); await handle.sync(); }
+        finally { await handle.close(); }
+        if (await realpath(parent) !== parent) throw new Error("Symlink parent changed: " + entry.path);
+        await rename(temporary, full); // Replaces a symlink rather than following it.
+      } finally { await unlink(temporary).catch(error => { if (error.code !== "ENOENT") throw error; }); }
     }
   }
 }
@@ -132,7 +165,8 @@ export async function loadCheckpointBytes(taskDirectory, checkpoint) {
   const bundle = await readBundle(join(taskDirectory, "checkpoint-bytes")).catch(() => {
     throw new Error("Checkpoint bytes unavailable; manual recovery only.");
   });
-  if (bundle.manifest.checkpoint !== checkpoint || !bundle.manifest.tree)
+  if (bundle.manifest.checkpoint !== checkpoint || !bundle.manifest.tree ||
+      digest(JSON.stringify(bundle.manifest.tree)) !== checkpoint)
     throw new Error("Checkpoint bytes unavailable; manual recovery only.");
   return { tree: bundle.manifest.tree, entries: bundle.manifest.entries, blobs: bundle.blobs };
 }
