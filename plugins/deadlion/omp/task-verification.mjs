@@ -20,9 +20,12 @@ export const hashTree = async (task, options) => digest(JSON.stringify(await sna
 
 export async function reusableReceipt(task, report, signal) {
   if (!report || task.refactor || task.policy.semgrepConfig || signal?.aborted) return false;
+  if (report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) return false;
   try {
     const evidence = await read(report.receipt);
-    if (report.receiptHash !== digest(JSON.stringify(evidence)) || report.source !== await hashTree(task)) return false;
+    if (evidence.task !== task.id || evidence.baselineHash !== task.baselineHash ||
+        evidence.status !== report.status || report.receiptHash !== digest(JSON.stringify(evidence)) ||
+        report.source !== await hashTree(task)) return false;
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);

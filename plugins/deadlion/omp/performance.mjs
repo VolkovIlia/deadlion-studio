@@ -85,6 +85,9 @@ export class EngineeringSession {
     const nativeGoal = this.nativeGoals.get(this.session(ctx));
     const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
       await movedCheckout(task) : { revision: "", external: [] };
+    if (moved.external.length && task && selection !== "new" && task.state !== "VERIFIED" && !milestone) {
+      throw new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained.");
+    }
     if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
@@ -298,7 +301,8 @@ export class EngineeringSession {
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
     task.last = report;
     task.receipts.push(report.receipt);
-    if (report.status === "PASS") this.verified.set(task.id, report);
+    if (!report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? "")))
+      this.verified.set(task.id, report);
     await persist(task);
     return report;
   }
@@ -540,7 +544,7 @@ export class EngineeringSession {
   }
 
   async finalEvidence(task, signal) {
-    const previous = this.verified.get(task.id);
+    const previous = this.verified.get(task.id) ?? task.last;
     this.verified.delete(task.id);
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
     return verify(task, signal, 20000, this.semanticProbe(task));

@@ -121,7 +121,11 @@ def evaluate(root, revision, selected):
                 ["git", "archive", revision], cwd=root, stdout=archive, check=True
             )
             archive.seek(0)
-            subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, check=True)
+            unpack = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, capture_output=True, text=True)
+            if unpack.returncode:
+                return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+                        "stage": "archive_extract", "exitCode": unpack.returncode,
+                        "reason": unpack.stderr[-4000:] or "archive extraction failed"}
         gate = Path(__file__).with_name("dl-perf-gate")
         for path, impl in selected:
             r = subprocess.run(
