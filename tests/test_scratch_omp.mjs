@@ -72,3 +72,44 @@ test("repeated timed out scratch checks do not accumulate checkout copies",async
     assert.deepEqual(await readdir(root),["unrelated"]);
   }
 });
+
+
+test("timeout and SIGKILL of the evaluator drain detached descendants",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"dl-scratch-detached-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const pidfile=join(root,"pids");
+  const alive=async pid=>{
+    const row=await readFile("/proc/"+pid+"/stat","utf8").catch(()=>null);
+    return row&&!["Z","X","x"].includes(row.slice(row.lastIndexOf(")")+2).split(" ")[0]);
+  };
+  for(const mode of ["timeout","evaluator-kill"]){
+    await assert.rejects(withScratch(async scratch=>{
+      const program=[
+        "import os,subprocess,sys,time,pathlib",
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],start_new_session=True)",
+        "pathlib.Path("+JSON.stringify(pidfile)+").write_text(str(os.getpid())+' '+str(child.pid))",
+        "time.sleep(120)"
+      ].join("\n");
+      const promise=execute(["python3","-c",program],{scratch,timeout:mode==="timeout"?1000:8000});
+      // Register rejection before checking external process state.
+      promise.catch(()=>{});
+      let ids;
+      for(let i=0;i<100;i++){
+        const value=await readFile(pidfile,"utf8").catch(()=>null);
+        if(value){ids=value.split(" ").map(Number);break;}
+        await new Promise(resolve=>setTimeout(resolve,20));
+      }
+      assert.ok(ids);
+      if(mode==="evaluator-kill")process.kill(ids[0],"SIGKILL");
+      try {
+        const result=await promise;
+        if(result.code!==0)throw Error("evaluator exited "+result.code);
+      } finally {
+        for(let i=0;i<100&&(await alive(ids[1]));i++)await new Promise(r=>setTimeout(r,20));
+        assert.ok(!await alive(ids[1]),"detached evaluator child survived");
+      }
+    },root),/timeout|evaluator exited/);
+    await rm(pidfile,{force:true});
+    assert.deepEqual(await readdir(root),[]);
+  }
+});

@@ -1,4 +1,5 @@
 """Private verifier scratch supervisor and conservative orphan reaper (Linux)."""
+import ctypes
 import fcntl
 import json
 import os
@@ -20,7 +21,7 @@ def process_info(pid):
         row = Path(f"/proc/{int(pid)}/stat").read_text()
         fields = row[row.rfind(")") + 2:].split()
         return {"pid": int(pid), "state": fields[0], "group": int(fields[2]),
-                "session": int(fields[3]), "start": fields[19]}
+                "session": int(fields[3]), "start": fields[19], "ppid": int(fields[1])}
     except (OSError, ValueError, IndexError):
         return None
 
@@ -51,7 +52,7 @@ def read_private(path):
 
 def lease_for(directory):
     lease = read_private(directory / "lease.json")
-    if lease.get("schema") != 2 or lease.get("name") != directory.name or lease.get("uid") != UID:
+    if lease.get("schema") not in (2, 3) or lease.get("name") != directory.name or lease.get("uid") != UID:
         raise ValueError("unrecognized scratch lease")
     if lease.get("root") != identity(directory.parent) or lease.get("directory") != identity(directory):
         raise ValueError("scratch identity changed")
@@ -118,9 +119,63 @@ def register(directory, lease):
         os.fsync(fd)
     finally:
         os.close(fd)
+    return entry
 
 
-def run(directory, token, argv):
+def direct_children():
+    # The guard is single-threaded and a Linux child subreaper. Children
+    # adopted from an exiting evaluator remain ours even after setsid().
+    children = Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()
+    return [int(pid) for pid in children]
+
+
+def drain_children():
+    deadline = time.monotonic() + 4
+    had_children = False
+    while True:
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return had_children
+            if pid == 0:
+                break
+        for pid in direct_children():
+            had_children = True
+            try:
+                # A child which has not been reaped cannot have its PID reused.
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError("owned evaluator descendants have not exited")
+        time.sleep(0.02)
+
+
+def service_module():
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "skills/performance/scripts/scratch_service.py"
+    spec = importlib.util.spec_from_file_location("deadlion_scratch_service", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def launch(directory, token, argv):
+    # The controller may terminate this launcher group at any time. The
+    # separate guard survives those signals, owns all evaluator descendants,
+    # and observes both launcher and controller PID/start identities.
+    info = process_info(os.getpid())
+    if not info or info["group"] != os.getpid():
+        raise ValueError("scratch launcher must own a detached process group")
+    command = [sys.executable, "-I", __file__, "guard", str(directory), token,
+               str(info["pid"]), info["start"], *argv]
+    child = subprocess.Popen(command, start_new_session=True)
+    code = child.wait()
+    return code if code >= 0 else 128 - code
+
+
+def run(directory, token, argv, launcher):
     if not argv:
         raise ValueError("missing evaluator command")
     if not re.fullmatch(r"job-(?:[A-Za-z0-9]{6}|[a-f0-9-]{36})", directory.name):
@@ -133,19 +188,49 @@ def run(directory, token, argv):
         lease = lease_for(directory)
         if lease["token"] != token or lease["boot"] != BOOT or not parent_alive(lease["parent"]):
             raise ValueError("scratch owner disappeared before evaluator start")
-        register(directory, lease)
-        # Keep the caller's environment, cwd and stdio. The direct evaluator
-        # and its ordinary descendants share this supervisor's process group.
+        if not parent_alive(launcher):
+            raise ValueError("scratch launcher disappeared before evaluator start")
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "cannot adopt evaluator descendants")
+        entry = register(directory, lease)
+        # A guard's normal completion is not inferred just from the main
+        # child's exit: detached descendants and transient candidate services
+        # must also be drained. Keep a durable proof for crash reaping.
+        finished = entry.with_name(entry.name.replace("group-", "drained-", 1))
+        guard = process_info(os.getpid())
+        env = {**os.environ, "TMPDIR": str(directory),
+               "DL_SCRATCH_LEASE": str(directory), "DL_SCRATCH_TOKEN": token,
+               "DL_SCRATCH_GUARD": json.dumps({"pid": guard["pid"], "start": guard["start"], "boot": BOOT})}
         os.umask(original_umask)
-        child = subprocess.Popen(argv)
-        while True:
-            if not parent_alive(lease["parent"]):
-                os.killpg(os.getpgrp(), signal.SIGKILL)
+        code = 2
+        try:
+            child = subprocess.Popen(argv, env=env)
+            while True:
+                if not parent_alive(lease["parent"]) or not parent_alive(launcher):
+                    break
+                try:
+                    code = child.wait(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            descendants = drain_children()
+            # Services created by the native candidate runner are not direct
+            # children: stop their exact recorded transient unit identities.
+            service_module().stop_services(directory, token, BOOT)
+            if descendants and code == 0:
+                code = 2
+                print("verifier scratch: evaluator left live descendants", file=sys.stderr)
+            # Rename the existing record: no new report or result is created
+            # when storage is already exhausted.
+            entry.replace(finished)
+            parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                code = child.wait(timeout=0.15)
-                return code if code >= 0 else 128 - code
-            except subprocess.TimeoutExpired:
-                continue
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        return code if code >= 0 else 128 - code
     finally:
         os.close(fd)
 
@@ -196,15 +281,27 @@ def reap(root, caller_pid, caller_start, own):
                 if lease_for(directory) != lease:
                     continue
                 groups = []
-                for entry in directory.glob("group-*.json"):
+                unfinished = []
+                for entry in [*directory.glob("group-*.json"), *directory.glob("drained-*.json")]:
                     item = read_private(entry)
                     if item.get("token") != lease["token"] or item.get("boot") != lease["boot"]:
                         raise ValueError("foreign worker record")
-                    if entry.name != f"group-{item['pid']}-{item['start']}.json":
+                    prefix = entry.name.split("-", 1)[0]
+                    if entry.name != f"{prefix}-{item['pid']}-{item['start']}.json":
                         raise ValueError("worker identity changed")
                     groups.append(item["pid"])
-                if lease["boot"] == BOOT and any(group_live(pid) for pid in groups):
-                    continue
+                    if prefix == "group":
+                        unfinished.append(item)
+                if lease["boot"] == BOOT:
+                    if any(group_live(pid) for pid in groups):
+                        continue
+                    if lease.get("schema") == 3 and unfinished:
+                        # Guard death without a drain proof cannot establish
+                        # that an escaped descendant is gone. Retain rather
+                        # than deleting a directory that may still be in use.
+                        service_module().stop_services(directory, lease["token"], BOOT)
+                        continue
+                    service_module().stop_services(directory, lease["token"], BOOT)
                 shutil.rmtree(directory)
             finally:
                 os.close(fd)
@@ -218,10 +315,13 @@ if __name__ == "__main__":
     try:
         command, *args = sys.argv[1:]
         if command == "run":
-            sys.exit(run(Path(args[0]), args[1], args[2:]))
+            sys.exit(launch(Path(args[0]), args[1], args[2:]))
+        if command == "guard":
+            sys.exit(run(Path(args[0]), args[1], args[4:],
+                         {"pid": int(args[2]), "start": args[3]}))
         if command == "reap" and len(args) == 4:
             sys.exit(reap(Path(args[0]), *args[1:]))
         raise ValueError("invalid scratch supervisor request")
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"verifier scratch: {error}", file=sys.stderr)
         sys.exit(2)
