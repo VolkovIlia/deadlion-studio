@@ -307,3 +307,20 @@ def test_held_out_sweep_supports_a_matching_claim(tmp_path, monkeypatch):
     assert claim_status(claim, {**evidence, "trusted_inputs": {"input": "0" * 64}}, tmp_path) == "NOT VERIFIED"
     (tmp_path / "derivation.md").write_text("Operator derivation\n")
     assert claim_status({**claim, "derivation": "derivation.md"}, None, tmp_path) == "NOT VERIFIED"
+
+
+def test_changed_contract_child_preserves_error_and_rejects_false_success(monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from changed_contracts import child_evidence
+
+    for stdout in ("", "null", "[]", "not JSON", "{}"):
+        result = child_evidence(subprocess.CompletedProcess(
+            [], 2, stdout, "tar: Cannot write: Disk quota exceeded"))
+        assert result["status"] == "NOT VERIFIED"
+        assert "Disk quota exceeded" in result["reason"]
+    result = child_evidence(subprocess.CompletedProcess([], 2, '{"status":"VERIFIED"}', "EDQUOT"))
+    assert result["status"] == "NOT VERIFIED"
+    assert result["reason"] == "EDQUOT"
+    result = child_evidence(subprocess.CompletedProcess([], 0, '{"status":"INCONCLUSIVE"}', ""))
+    assert result["status"] == "INCONCLUSIVE"
+    assert child_evidence(subprocess.CompletedProcess([], 0, '{"status":"VERIFIED"}', ""))["status"] == "VERIFIED"
