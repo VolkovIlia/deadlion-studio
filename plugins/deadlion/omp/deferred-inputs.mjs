@@ -4,7 +4,7 @@ import { digest, inventory, read, save, snapshot } from "./evidence.mjs";
 import { optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 
 export function changedBlockerTools(blocker, currentTools) {
-  return Object.keys(blocker.tools ?? {}).filter(name =>
+  return Object.keys(blocker.tools ?? {}).filter(name => Object.hasOwn(currentTools, name) &&
     JSON.stringify(blocker.tools[name]) !== JSON.stringify(currentTools[name]));
 }
 
