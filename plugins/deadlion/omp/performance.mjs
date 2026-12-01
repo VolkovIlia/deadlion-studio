@@ -246,7 +246,7 @@ export class EngineeringSession {
       .filter(path => JSON.stringify(before[path]) !== JSON.stringify(after[path]));
     if (requalificationDigest(task, observed, changedInputs) !== challenge)
       throw new Error("Requalification challenge is stale. Verify again for the current digest.");
-    const guarded = new Set(task.tools.protected ?? observed.protected ?? []);
+    const guarded = new Set([...(task.tools.protected ?? []), ...(observed.protected ?? [])]);
     const protectedInputs = changedInputs.filter(path => guarded.has(path));
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", "));
