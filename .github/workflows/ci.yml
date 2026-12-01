@@ -11,7 +11,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -30,7 +30,7 @@ jobs:
           npm install --global @ast-grep/cli@0.51.3
           ast-grep test --skip-snapshot-tests -c plugins/deadlion/skills/performance/ast/sgconfig.yml
       - name: OMP event adapter contracts
-        run: node --test tests/test_*_omp.mjs tests/test_refactor_bundle.mjs
+        run: node --test tests/test_*_omp.mjs tests/test_refactor_bundle.mjs tests/test_field_recovery_hotfix.mjs
       - name: Verify performance contracts on this checkout
         if: github.event_name == 'push'
         shell: bash
@@ -74,7 +74,7 @@ jobs:
             sha256: 74cb641d3fcdc22fa3f2141dafa4e66c9fc581d7d2d71753e690160980472c31
         version: [19.4.0, 19.3.0, 19.2.1, 19.2.0]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -172,7 +172,7 @@ jobs:
     container: fedora:44
     steps:
       - run: dnf -y install git python3 python3-pip gcc make groff tar gzip diffutils
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - run: |
