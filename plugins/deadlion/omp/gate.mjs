@@ -583,7 +583,7 @@ export async function verifyToolInputs(task, options) {
       .filter(path => JSON.stringify(beforeInputs[path]) !== JSON.stringify(afterInputs[path]));
     // Protection is pinned with the task: a newly available tool was never part of
     // the approved evidence, while a changed oracle was.
-    const guarded = new Set(task.tools.protected ?? tools.protected ?? []);
+    const guarded = new Set([...(task.tools.protected ?? []), ...(tools.protected ?? [])]);
     const protectedInputs = changedInputs.filter(path => guarded.has(path));
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
@@ -617,8 +617,8 @@ export async function verifyToolInputs(task, options) {
   if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
   if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
     throw new Error("operator policy changed");
-  if (!task.policyFile && (task.policy.testsScope || task.policy.setupApproval &&
-      task.policy.setupApproval !== (await projectPolicy(task.root, stateHome(), options)).setupApproval))
+  if (!task.policyFile && task.policy.setupApproval &&
+      task.policy.setupApproval !== (await projectPolicy(task.root, stateHome(), options)).setupApproval)
     throw new Error("Project setup or approved test scope changed. Review /deadlion setup and start a new task.");
   if (task.policy.semgrepConfig && task.semgrepConfigHash !== digest(await readFile(task.policy.semgrepConfig)))
     throw new Error("Semgrep configuration changed");
@@ -658,7 +658,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   const claims = checks.flatMap(check => check.data?.claims ?? []);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
     route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, paths, checks, status,
-    inputRevisions: task.inputRevisions ?? [], claims, receiptScope,
+    inputRevisions: task.inputRevisions ?? [], policyRevisions: task.policyRevisions ?? [], claims, receiptScope,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),
     elapsedMs: Date.now() - started };
