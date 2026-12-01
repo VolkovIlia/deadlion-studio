@@ -1,9 +1,7 @@
 """Exercise a checkout that moved under an unfinished task through real OMP.
 
-The operator sends the next prompt; nobody types `/deadlion new`. The agent must
-start a new task with a fresh baseline, keep the previous baseline and receipts
-byte-identical, and verify the current checkout. An explicit `/deadlion continue`
-keeps the stored task, so the operator can still override the replacement.
+An unfinished task keeps its original baseline on unexpected checkout movement.
+An explicit continue records the operator decision to use the current checkout.
 """
 from http.server import HTTPServer
 import json
@@ -45,15 +43,9 @@ def moved_checkout(root, server):
     head = fixture.git(source, "rev-parse", "HEAD")
 
     report = command(source, env, session, "Continue the review.", root / "verdict.json")
-    assert report["state"] == "VERIFIED", report
-    assert report["task"] != prior.name, "a moved checkout must start a fresh task"
-
-    state = root / "state/deadlion"
-    successor = json.loads((state / report["task"] / "task.json").read_bytes())
-    supersedes = successor.get("supersedes") or {}
-    assert supersedes.get("task") == prior.name, supersedes
-    assert supersedes.get("paths") == ["unrelated.md"], supersedes
-    assert successor["base"] == head, (successor["base"], head)
+    assert report["state"] == "INCOMPLETE", report
+    assert "Checkout moved during unfinished mission" in report["reason"], report
+    assert [p for p in (root / "state/deadlion").iterdir() if (p / "task.json").is_file()] == [prior]
     for name, content in retained.items():
         assert (prior / name).read_bytes() == content, f"previous {name} changed"
 
@@ -73,4 +65,4 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory(prefix=f"deadlion-moved-{name}-") as directory:
                 run(Path(directory), server)
                 print(f"PASSED {name} checkout handling", flush=True)
-        print("PASSED a moved checkout starts a fresh task without an operator command")
+        print("PASSED a moved checkout retains the unfinished task until operator decision")

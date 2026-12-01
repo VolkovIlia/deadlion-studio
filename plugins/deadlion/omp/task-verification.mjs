@@ -12,19 +12,20 @@ import { advanceMission, continueAfterFailure, startMission } from "./mission.mj
 import { completeMilestone } from "./refactor.mjs";
 import { recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
-import { cancelOperation, collectOperation, operationStatus, startOperation } from "./operations.mjs";
+import { activeOperation, cancelOperation, collectOperation, operationStatus, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { outcome } from "./task-input.mjs";
 
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
 
 export async function reusableReceipt(task, report, signal) {
-  if (!report || task.refactor || task.policy.semgrepConfig || signal?.aborted) return false;
+  if (!report || task.policy.semgrepConfig || signal?.aborted) return false;
   if (report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) return false;
   try {
     const evidence = await read(report.receipt);
     if (evidence.task !== task.id || evidence.baselineHash !== task.baselineHash ||
-        evidence.status !== report.status || report.receiptHash !== digest(JSON.stringify(evidence)) ||
+        evidence.status !== report.status || JSON.stringify(evidence.policy) !== JSON.stringify(task.policy) ||
+        report.receiptHash !== digest(JSON.stringify(evidence)) ||
         report.source !== await hashTree(task)) return false;
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
@@ -117,13 +118,16 @@ export function registerVerifier(pi, controller) {
   pi.registerTool({
     name: "deadlion_verify", label: "Deadlion verification",
     description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a project-relative Markdown plan path (path, or plan as an alias). verify advances a passing milestone, defer selects independent work, replan adds prerequisites, characterize_imports prepares a native import test check, and operation starts, polls, collects or cancels an approved long measurement (op, id).",
-    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports"]).optional(),
+    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports", "operation"]).optional(),
+      op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
     async execute(_id, args, signal, _update, ctx) {
       if (ctx.agent.kind === "sub") throw new Error("The main session owns verification.");
       const task = await controller.taskFor(ctx);
       if (!task) throw new Error("There is no available Deadlion baseline. Continue with native OMP tools.");
+      if (activeOperation(task) && args?.action !== "operation")
+        throw new Error("Collect or cancel the pending verification operation first");
       if (running.has(task)) throw new Error("An engineering check is already running for this task.");
       running.add(task);
       const missionSignal = controller.signal(ctx);
@@ -136,7 +140,7 @@ export function registerVerifier(pi, controller) {
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
-    case "operation": return operation(task, args);
+    case "operation": return operation(controller, task, ctx, args, signal, missionSignal);
     case "campaign": return result({ next: await startMission(controller, task, ctx, campaignPlanPath(args), signal) });
     case "replan": return replan(controller, task, ctx, args, signal);
     case "defer": return defer(controller, task, ctx, signal);
@@ -178,13 +182,25 @@ async function pending(task, reason) {
     guidance: "Local tool call interrupted. Keep the mission; resume using the approved long-operation route." });
 }
 
-async function operation(task, args) {
+async function operation(controller, task, ctx, args, signal, missionSignal) {
   const op = args.op ?? "status";
-  if (op === "start") return result({ next: await startOperation(task) });
+  if (op === "start") {
+    const record = await startOperation(task, inner => controller.fullCheck(task, inner, ctx, true), missionSignal,
+      task.approved && !task.baselineReceipt ? "baseline" : "verification");
+    return result({ status: "NOT VERIFIED", operation: record });
+  }
   if (!args.id) throw new Error("Provide the operation identity");
   if (op === "status") return result(await operationStatus(task, args.id));
   if (op === "cancel") return result({ cancelled: await cancelOperation(task, args.id) });
-  return result(await collectOperation(task, args.id));
+  if (op !== "collect") throw new Error("Unknown operation action");
+  const report = await collectOperation(task, args.id, async (value, inner) => {
+    if (value.purpose && task.baselineReceipt === value.receipt)
+      return !inner?.aborted && Boolean(await verifyToolInputs(task, { signal: inner }));
+    return reusableReceipt(task, value, inner);
+  }, signal);
+  const next = report.status === "PASS" && task.refactor && task.autonomous ?
+    await advanceVerified(controller, task, ctx, report, signal) : undefined;
+  return result({ ...report, next });
 }
 
 export function campaignPlanPath(args) {

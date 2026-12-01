@@ -19,7 +19,7 @@ import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
-import { stopOperations } from "./operations.mjs";
+import { activeOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -152,6 +152,7 @@ export class EngineeringSession {
       return refactorCommand(command, ctx, check, value => this.select(key, value), verifyToolInputs, this.signal(ctx));
     }
     const task = await this.taskFor(ctx, "", false, true);
+    if (activeOperation(task ?? {}) && command !== "stop") throw new Error("Collect or cancel the pending verification operation first");
     if (command === "budget" || command.startsWith("budget ")) return this.changeBudget(task, key, command);
     if (command.startsWith("requalify ")) return this.requalify(task, key, command.slice("requalify ".length).trim());
     if (command.startsWith("contract ")) return this.contract(task, command.slice("contract ".length).trim());
@@ -289,7 +290,8 @@ export class EngineeringSession {
     const current = ctx && this.active.get(this.session(ctx))?.signal;
     return current && signal ? AbortSignal.any([current, signal]) : current ?? signal;
   }
-  async fullCheck(task, signal, ctx) {
+  async fullCheck(task, signal, ctx, fromOperation = false) {
+    if (!fromOperation && activeOperation(task)) throw new Error("Collect or cancel the pending verification operation first");
     this.verified.delete(task.id);
     if (ctx) task.enforcement = lifecycleContext(this.pi, ctx);
     signal = this.signal(ctx, signal);
@@ -366,6 +368,8 @@ export class EngineeringSession {
     if (!task) return;
     const reason = exhausted(task);
     if (reason) return { block: true, reason };
+    if (activeOperation(task) && !["read", "grep", "find", "ls", "deadlion_verify"].includes(event.toolName))
+      return { block: true, reason: "Collect or cancel the current verification operation before changing the checkout" };
     if (task.refactor) {
       const reason = await authorizeRefactorTool(task, event, ctx, editPaths(event));
       if (reason) return { block: true, reason };
@@ -469,6 +473,7 @@ export class EngineeringSession {
     const task = await this.tasks.get(this.session(ctx));
     const last = event.messages?.filter(m => m.role === "assistant").at(-1);
     if (!task || terminal.has(task.state) || !["aborted","error"].includes(last?.stopReason)) return;
+    await stopOperations(task);
     task.state = last.stopReason === "aborted" ? "CANCELLED" : "INCOMPLETE";
     await outcome(task, ctx);
   }
@@ -499,9 +504,25 @@ export class EngineeringSession {
     try {
       task = await this.taskFor(ctx, "", false, !!ctx.sessionManager);
       if (!task) throw new Error("session has no recorded task baseline");
-      if (interrupted(task, event)) return await outcome(task, ctx);
+      if (interrupted(task, event)) {
+        await stopOperations(task);
+        return await outcome(task, ctx);
+      }
+      const job = activeOperation(task);
+      if (job) return { decision: "block", reason: "Verification operation " + job.id +
+        " is " + job.status + ". Use deadlion_verify action=operation op=collect id=" + job.id +
+        " (or cancel explicitly). Do not change files while it is active." };
       task.last = await this.finalEvidence(task, this.signal(ctx, event.signal));
-      task.receipts.push(task.last.receipt);
+      if (!task.receipts.includes(task.last.receipt)) task.receipts.push(task.last.receipt);
+      if (!exhausted(task) && !event.signal?.aborted &&
+          task.last.failures?.some(check => check.name === "verification interrupted" &&
+            /time slice/i.test(check.reason ?? ""))) {
+        const job = await startOperation(task, inner => this.fullCheck(task, inner, ctx, true), this.signal(ctx));
+        task.state = "RECOVERING";
+        await outcome(task, ctx);
+        return { decision: "block", reason: "Final hook slice elapsed, full gate operation " + job.id +
+          " started on the same task. Use deadlion_verify action=operation op=collect id=" + job.id + "." };
+      }
       if (interrupted(task, event)) return await outcome(task, ctx);
       if (task.last.status === "PASS") return await this.acceptVerification(task, ctx, this.signal(ctx, event.signal));
       return await this.correction(task, event, ctx);
@@ -544,7 +565,7 @@ export class EngineeringSession {
   }
 
   async finalEvidence(task, signal) {
-    const previous = this.verified.get(task.id) ?? task.last;
+    const previous = this.verified.get(task.id);
     this.verified.delete(task.id);
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
     return verify(task, signal, 20000, this.semanticProbe(task));
