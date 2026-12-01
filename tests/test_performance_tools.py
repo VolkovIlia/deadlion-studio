@@ -299,10 +299,12 @@ def test_held_out_sweep_supports_a_matching_claim(tmp_path, monkeypatch):
     evidence = {"status": "MEASURED", "correctness": "VERIFIED",
                 "settings": {"dimensions": {"n": [10, 100, 1000]}},
                 "trusted_inputs": {"input": __import__("hashlib").sha256(b"held-out\n").hexdigest()}}
-    assert claim_status(claim, evidence, tmp_path) == "EMPIRICALLY SUPPORTED"
+    assert claim_status(claim, evidence, tmp_path) == "NOT VERIFIED"
+    evidence["rows"] = [{"phase": "confirmation", "dimensions": {"n": n}} for n in (10, 100, 1000)]
+    assert claim_status(claim, evidence, tmp_path) == "WORKLOAD MEASURED"
     assert claim_status(claim, None, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, {**evidence, "status": "INCONCLUSIVE"}, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, {**evidence, "settings": {"dimensions": {"m": [1]}}}, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, {**evidence, "trusted_inputs": {"input": "0" * 64}}, tmp_path) == "NOT VERIFIED"
     (tmp_path / "derivation.md").write_text("Operator derivation\n")
-    assert claim_status({**claim, "derivation": "derivation.md"}, None, tmp_path) == "REVIEWED DERIVATION"
+    assert claim_status({**claim, "derivation": "derivation.md"}, None, tmp_path) == "NOT VERIFIED"
