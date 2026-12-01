@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { digest, persist, read, save, snapshot } from "./evidence.mjs";
 import { exhausted, timeLeft } from "./execution.mjs";
+import { ownerAlive } from "./refactor-state.mjs";
 
 // A job belongs to this OMP process/session. Never detach an unowned evaluator.
 // After a restart a pending manifest is interrupted, not a completed sample.
 const jobs = new Map();
-const key = task => task.directory;
+const key = task => task?.directory;
 const pathFor = (task, id) => {
   if (!/^[a-f0-9-]{36}$/.test(id ?? "") || !task.operations?.includes(id))
     throw new Error("Unknown operation for this task");
@@ -126,4 +127,13 @@ export async function cancelOperation(task, id) {
 export async function stopOperations(task) {
   const job = task && jobs.get(key(task));
   if (job) await cancelOperation(task, job.record.id);
+  for (const id of task?.operations ?? []) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) continue;
+    const legacy = await read(join(task.directory, "operations", id, "manifest.json")).catch(() => undefined);
+    if (!legacy || legacy.task !== task.id || legacy.id !== id || legacy.status === "CANCELLED") continue;
+    if (!await ownerAlive({pid:legacy.pid,start:legacy.start,boot:legacy.boot})) continue;
+    try { process.kill(-legacy.pid,"SIGKILL"); }
+    catch (error) { if (error.code !== "ESRCH") throw error; }
+    await save(join(task.directory,"operations",id,"manifest.json"),{...legacy,status:"CANCELLED"});
+  }
 }

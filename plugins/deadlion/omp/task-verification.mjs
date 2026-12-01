@@ -1,4 +1,5 @@
-import { mkdtemp } from "node:fs/promises";
+import { access, mkdtemp } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { withScratch } from "./scratch.mjs";
 import { join, relative, resolve } from "node:path";
 import { execute } from "./process.mjs";
@@ -18,6 +19,13 @@ import { outcome } from "./task-input.mjs";
 
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
 
+async function baselineMeasurementPath(task) {
+  const first = join(task.directory, "initial-measurement.json");
+  try { await access(first); }
+  catch (error) { if (error.code === "ENOENT") return first; throw error; }
+  return join(task.directory, "initial-measurement-" + randomUUID() + ".json");
+}
+
 export async function reusableReceipt(task, report, signal, allowIncomplete = false) {
   if (!report || (!allowIncomplete && task.policy.semgrepConfig) || signal?.aborted) return false;
   if (!allowIncomplete && report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) return false;
@@ -27,7 +35,7 @@ export async function reusableReceipt(task, report, signal, allowIncomplete = fa
         evidence.status !== report.status || JSON.stringify(evidence.policy) !== JSON.stringify(task.policy) ||
         report.receiptHash !== digest(JSON.stringify(evidence)) ||
         evidence.source !== report.source || evidence.verificationContext !== verificationContext(task) ||
-        report.source !== await hashTree(task)) return false;
+        report.source !== await hashTree(task, { signal })) return false;
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);
@@ -81,7 +89,7 @@ async function measureArchivedBaseline(task, original, scratch, signal, tools, s
     if (signal?.aborted || await hashTree(task, {signal}) !== source ||
         toolIdentity(await verifyToolInputs(task, {signal})) !== toolIdentity(tools))
       throw new Error("Verification inputs changed during original baseline measurement");
-    const receipt = join(task.directory, "initial-measurement-" + Date.now() + ".json");
+    const receipt = await baselineMeasurementPath(task);
     await save(receipt, data);
     if (!["VERIFIED", "PERFORMANCE REGRESSION"].includes(data.status))
       throw new Error("baseline: " + data.status);
@@ -119,7 +127,7 @@ export async function measureBaseline(task, signal) {
   if (digest(JSON.stringify(current)) !== await hashTree(task)) throw new Error("workspace changed during baseline measurement");
   if (signal?.aborted || toolIdentity(await verifyToolInputs(task, { signal })) !== toolIdentity(initialTools))
     throw new Error("Verification inputs changed during baseline measurement");
-  const receipt = join(task.directory, "initial-measurement-" + Date.now() + ".json");
+  const receipt = await baselineMeasurementPath(task);
   await save(receipt, data);
   if (!["VERIFIED", "PERFORMANCE REGRESSION"].includes(data.status)) throw new Error("baseline: " + data.status);
   task.baselineReceipt = receipt;
@@ -175,7 +183,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
         if (!signal?.aborted || missionSignal?.aborted) throw error;
         return pending(task, error.message);
       }
-      if (report.status === "CANCELLED" && !missionSignal?.aborted)
+      if ((signal?.aborted || report.status === "CANCELLED") && !missionSignal?.aborted)
         return pending(task, "Local tool call cancelled");
       const { status, receipt, scaling, failures, receiptNotes } = report;
       let next;
@@ -208,7 +216,16 @@ async function operation(controller, task, ctx, args, signal, missionSignal) {
   }
   if (!args.id) throw new Error("Provide the operation identity");
   if (op === "status") return result(await operationStatus(task, args.id));
-  if (op === "cancel") return result({ cancelled: await cancelOperation(task, args.id) });
+  if (op === "cancel") {
+    const cancelled = await cancelOperation(task, args.id);
+    controller.verified.delete(task.id);
+    if (cancelled.kind === "baseline") delete task.baselineReceipt;
+    delete task.fullGate;
+    task.state = "INCOMPLETE";
+    task.last = {status:"NOT VERIFIED", reason:"Verification operation cancelled"};
+    await persist(task);
+    return result({status:"NOT VERIFIED", cancelled});
+  }
   if (op !== "collect") throw new Error("Unknown operation action");
   const report = await collectVerificationOperation(controller, task, args.id, signal);
   const next = report.status === "PASS" && task.refactor && task.autonomous ?
@@ -226,6 +243,7 @@ export async function collectVerificationOperation(controller, task, id, signal,
     }, signal, waitMs);
   } catch (error) {
     controller.verified.delete(task.id);
+    delete task.fullGate;
     if (task.lastOperation?.kind === "baseline") delete task.baselineReceipt;
     await persist(task);
     throw error;

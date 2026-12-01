@@ -6,7 +6,7 @@ import { optional, reservation, state, withCampaignLock } from "./refactor-state
 
 export function changedBlockerTools(blocker, currentTools) {
   return Object.keys(blocker.tools ?? {}).filter(name =>
-    JSON.stringify(blocker.tools[name]) !== JSON.stringify(currentTools[name]));
+    Object.hasOwn(currentTools, name) && JSON.stringify(blocker.tools[name]) !== JSON.stringify(currentTools[name]));
 }
 
 export async function reconsiderDeferred(directory, root, signal) {

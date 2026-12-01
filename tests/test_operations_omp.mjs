@@ -108,3 +108,16 @@ test("a mission abort still surfaces the failure instead of a pending result", a
   await assert.rejects(tool.execute("call", {}, caller.signal, undefined, { agent: { kind: "main" } }),
     /mission aborted/);
 });
+
+test("mission cancellation terminates the owned operation without collecting a verdict", async t => {
+  const { task }=await workspace(t);
+  const mission=new AbortController();
+  const job=await startOperation(task,signal=>new Promise(resolve=>{
+    if(signal.aborted) return resolve({status:"CANCELLED"});
+    signal.addEventListener("abort",()=>resolve({status:"CANCELLED"}),{once:true});
+  }),mission.signal);
+  mission.abort();
+  const status=await settle(task,job.id);
+  assert.equal(status.status,"CANCELLED");
+  await assert.rejects(collectOperation(task,job.id,async()=>true),/CANCELLED|Cancelled/);
+});

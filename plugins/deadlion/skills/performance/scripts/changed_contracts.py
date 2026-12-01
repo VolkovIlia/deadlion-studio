@@ -109,9 +109,7 @@ def selected_contracts(root, revision, approved, changed):
         if complete:
             if not isinstance(dependencies, list) or any(not isinstance(p, str) or not p or Path(p).is_absolute() or ".." in Path(p).parts or p == "." for p in dependencies):
                 raise ValueError("invalid approved dependency paths")
-        matched = any(Path(f).is_relative_to(directory) for f in changed) or bool(changed & {
-            str(impl / f) for f in names
-        }) or bool(complete and any(Path(f).is_relative_to(p) for f in changed for p in dependencies))
+        matched = any(Path(f).is_relative_to(directory) for f in changed) or bool(any(Path(f).is_relative_to(impl / name) for f in changed for name in names)) or bool(complete and any(Path(f).is_relative_to(p) for f in changed for p in dependencies))
         if project_scope == "1" or (project_scope == "conservative" and not complete) or matched:
             if not (root / path).is_file():
                 raise ValueError(f"approved contract removed: {path}")
@@ -123,9 +121,11 @@ def evaluate(root, revision, selected):
     reports = []
     with tempfile.TemporaryDirectory() as tmp:
         with tempfile.TemporaryFile() as archive:
-            subprocess.run(
-                ["git", "archive", revision], cwd=root, stdout=archive, check=True
-            )
+            packed = subprocess.run(["git", "archive", revision], cwd=root, stdout=archive, stderr=subprocess.PIPE)
+            if packed.returncode:
+                return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+                        "stage": "archive_pack", "exitCode": packed.returncode,
+                        "reason": packed.stderr.decode(errors="replace")[-4000:] or "archive creation failed"}
             archive.seek(0)
             unpack = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, capture_output=True, text=True)
             if unpack.returncode:

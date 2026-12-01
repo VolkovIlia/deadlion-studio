@@ -3,13 +3,15 @@ import { commands } from "./commands.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { approvalHash, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
-  restoreTask, resumeTask, save, scripts, stateHome, validatePolicy, toolIdentity } from "./evidence.mjs";
+  restoreTask, resumeTask, save, scripts, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
 import { design, permitsDesignTool } from "./design.mjs";
 import { semgrepResult } from "./semgrep.mjs";
 import { requalificationDigest, verify, verifyToolInputs } from "./gate.mjs";
+import { protectedInputChanges } from "./input-diff.mjs";
+import { reviseArtifactPolicy } from "./policy-revision.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
@@ -146,6 +148,8 @@ export class EngineeringSession {
   async transition(command, ctx) {
     const key = this.session(ctx);
     if (command === "refactor" || command.startsWith("refactor ")) {
+      const current = await this.taskFor(ctx, "", false, true);
+      if (activeOperation(current)) throw new Error("Collect or cancel the pending verification operation first");
       const check = async task => {
         task.enforcement = lifecycleContext(this.pi, ctx);
         return verify(task, this.signal(ctx), Infinity, this.semanticProbe(task));
@@ -160,9 +164,11 @@ export class EngineeringSession {
       if (this.active.has(key)) throw new Error("Stop the active turn before changing its approved contract");
       return this.contract(task, command.slice("contract ".length).trim());
     }
-    if (command.startsWith("artifacts ")) {
+    if (command.startsWith("artifacts ") || command.startsWith("policy ")) {
       if (this.active.has(key)) throw new Error("Stop the active turn before approving additional checks");
-      return this.artifactPolicy(task, command.slice("artifacts ".length).trim());
+      const result = await reviseArtifactPolicy(task, command.slice(command.indexOf(" ") + 1).trim());
+      if (task) this.verified.delete(task.id);
+      return result;
     }
     if (command === "stop") {
       if (task && !terminal.has(task.state)) {
@@ -235,6 +241,7 @@ export class EngineeringSession {
       task.approvalDirectory = join(proposal.directory, "approved");
       delete task.contractProposal;
       delete task.baselineReceipt;
+      delete task.fullGate;
       delete task.contractIssue;
       delete task.comparativeIssue;
       this.verified.delete(task.id);
@@ -258,8 +265,7 @@ export class EngineeringSession {
       .filter(path => JSON.stringify(before[path]) !== JSON.stringify(after[path]));
     if (requalificationDigest(task, observed, changedInputs) !== challenge)
       throw new Error("Requalification challenge is stale. Verify again for the current digest.");
-    const guarded = new Set([...(task.tools.protected ?? []), ...(observed.protected ?? [])]);
-    const protectedInputs = changedInputs.filter(path => guarded.has(path));
+    const protectedInputs = protectedInputChanges(task.tools, observed, changedInputs);
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", "));
     if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
@@ -272,6 +278,7 @@ export class EngineeringSession {
     task.inputRevisions = [...task.inputRevisions ?? [], { before: task.tools, after: observed, changedInputs,
       cause: "operator requalification", at: Date.now() }];
     task.tools = observed;
+    delete task.fullGate;
     delete task.baselineReceipt;
     if (observed.core !== task.originalTools.core || observed.integration !== task.originalTools.integration)
       task.designIssue = await design(task);
@@ -283,46 +290,6 @@ export class EngineeringSession {
     delete task.semgrep;
     await persist(task);
     return `${task.id} · requalified ${changedInputs.length} verification inputs`;
-  }
-
-  // Add only reviewed artifact checks, never silently adopt a repository policy
-  // or relax an approved requirement. Campaign policy revisions need their own
-  // checkpoint migration; do not mutate an active campaign here.
-  async artifactPolicy(task, command) {
-    if (!task || task.refactor || task.refactorFinal) throw new Error("A standalone existing task is required");
-    const proposal = command.startsWith("propose ") ? JSON.parse(command.slice(8)) : task.artifactProposal?.additions;
-    if (!Array.isArray(proposal) || !proposal.length || proposal.some(check => check?.type !== "artifact"))
-      throw new Error("Provide an array of additional artifact checks");
-    const source = await hashTree(task);
-    const previous = await verifyToolInputs(task, {});
-    const policy = { ...task.policy, checks: [...task.policy.checks ?? [], ...proposal] };
-    const baseline = await read(join(task.directory, "baseline.json"));
-    validatePolicy(policy, ["Standard","Performance","Research","Evolution"], baseline.files);
-    const observed = await inventory(task.root, policy);
-    if (Object.entries(previous.inputs ?? {}).some(([path, value]) =>
-      JSON.stringify(observed.inputs[path]) !== JSON.stringify(value)) ||
-      previous.core !== observed.core || previous.integration !== observed.integration ||
-      JSON.stringify(previous.tools) !== JSON.stringify(observed.tools))
-      throw new Error("Existing verification inputs changed; requalify separately");
-    const challenge = digest(JSON.stringify({task:task.id, baseline:task.baselineHash,
-      previous:task.policy, additions:proposal, source, inputs:toolIdentity(observed)}));
-    if (command.startsWith("propose ")) {
-      task.artifactProposal = { additions: proposal, challenge };
-      await persist(task);
-      return JSON.stringify({ additions:proposal, challenge });
-    }
-    if (command !== "approve " + challenge || task.artifactProposal?.challenge !== challenge)
-      throw new Error("Artifact approval is missing or stale. Propose again.");
-    if (await hashTree(task) !== source) throw new Error("Checkout changed during approval");
-    task.policyRevisions = [...task.policyRevisions ?? [], { previous: task.policy, additions: proposal,
-      source, challenge, at: Date.now() }];
-    task.policy = policy;
-    task.tools = observed;
-    task.policySource = "operator-approved additions";
-    delete task.artifactProposal;
-    this.verified.delete(task.id);
-    await persist(task);
-    return "Artifact checks approved for " + task.id;
   }
 
   async changeBudget(task, key, command) {
@@ -352,6 +319,7 @@ export class EngineeringSession {
   async fullCheck(task, signal, ctx, fromOperation = false) {
     if (!fromOperation && activeOperation(task)) throw new Error("Collect or cancel the pending verification operation first");
     this.verified.delete(task.id);
+    delete task.fullGate;
     if (ctx) task.enforcement = lifecycleContext(this.pi, ctx);
     signal = this.signal(ctx, signal);
     const reason = exhausted(task);
@@ -362,8 +330,11 @@ export class EngineeringSession {
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
     task.last = report;
     task.receipts.push(report.receipt);
-    if (!report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? "")))
+    if (!report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) {
       this.verified.set(task.id, report);
+      task.fullGate = report;
+    }
+    if (report.status === "PASS" && report.verifiedBytes) task.lastVerifiedBytes = report.verifiedBytes;
     await persist(task);
     return report;
   }
@@ -540,6 +511,7 @@ export class EngineeringSession {
   async session_shutdown(_event, ctx) {
     const key = this.session(ctx);
     const task = await this.tasks.get(key);
+    const unavailable = this.unavailable.has(key);
     this.release(ctx, task);
     this.tasks.delete(key);
     this.unavailable.delete(key);
@@ -548,7 +520,7 @@ export class EngineeringSession {
     this.blockingContinuations.delete(key);
     await stopOperations(task).catch(() => {});
     await parkMilestone(task);
-    if (task && !terminal.has(task.state)) await persist(task);
+    if (task && !unavailable && !terminal.has(task.state)) await persist(task);
   }
 
   goal_updated(event, ctx) {
@@ -601,6 +573,7 @@ export class EngineeringSession {
   }
 
   async acceptVerification(task, ctx, signal) {
+    if (task.last.verifiedBytes) task.lastVerifiedBytes = task.last.verifiedBytes;
     if (task.refactor) await completeMilestone(task, task.last);
     if (task.refactorFinal) await commitMission(task, task.last);
     if (task.refactor && task.autonomous) return this.afterMilestone(task, ctx, signal);
@@ -629,8 +602,9 @@ export class EngineeringSession {
   }
 
   async finalEvidence(task, signal) {
-    const previous = this.verified.get(task.id);
+    const previous = this.verified.get(task.id) ?? task.fullGate;
     this.verified.delete(task.id);
+    delete task.fullGate;
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
     return verify(task, signal, 20000, this.semanticProbe(task));
   }

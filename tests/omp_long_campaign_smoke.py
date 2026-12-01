@@ -236,7 +236,8 @@ def tool_blocker(root, server):
     unrelated.chmod(0o755)
     gate = {"name": "detekt gate", "type": "functional", "scope": ["candidate"], "argv": ["detekt", "--version"]}
     other = checks_for("other.txt", 1)
-    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": [gate, other]}))
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": [gate, other],
+                                                           "isolatedCheckout": str(source)}))
     plan = "# Tools\nGoal: Recover a missing verification tool\nStatus: approved\n\n"
     plan += stage("T1", "candidate", "Verify the tool gate", "—", gate["name"]) + "\n"
     plan += stage("T2", "other.txt", "Independent work", "—", other["name"])

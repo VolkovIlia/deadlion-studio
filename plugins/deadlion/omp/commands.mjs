@@ -69,7 +69,7 @@ async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition }) 
   if (command === "setup" || command.startsWith("setup approve "))
     return setup(ctx.cwd, stateHome(), command.slice(14), save);
   if (["new", "resume", "continue", "retry", "stop", "budget", "refactor"].includes(command) ||
-      /^(?:budget|refactor|requalify|contract|artifacts) /.test(command))
+      /^(?:budget|refactor|requalify|contract|artifacts|policy) /.test(command))
     return transition(command, ctx);
   const task = await taskFor(ctx, "", false, true);
   if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools().includes("lsp"), task);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import { digest, openTask, read, save, snapshot, toolIdentity } from "../plugins/deadlion/omp/evidence.mjs";
 import { missingVerifier, pluginDir, verifierMoved } from "../plugins/deadlion/omp/runtime.mjs";
@@ -18,6 +18,7 @@ import { campaignPlanPath } from "../plugins/deadlion/omp/task-verification.mjs"
 import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
 import { verify, verifyToolInputs } from "../plugins/deadlion/omp/gate.mjs";
 import { blockerInputs } from "../plugins/deadlion/omp/blocker-inputs.mjs";
+import { protectedInputChanges } from "../plugins/deadlion/omp/input-diff.mjs";
 import { reconsiderDeferred } from "../plugins/deadlion/omp/deferred-inputs.mjs";
 
 async function structuralFixture(t) {
@@ -495,4 +496,39 @@ test("technical plan revisions can add prerequisites while retaining approved ch
   assert.throws(() => validateTechnicalRevision(initial, plan(next.replace("Required: functional tests", "Advisory: Keep it fast"))), /requirements/);
   assert.throws(() => validateTechnicalRevision(initial, plan(next, header.replace("Preserve", "Remove"))), /goal/);
   assert.throws(() => validateTechnicalRevision({ ...initial, results: { T1: {} } }, plan(next)), /requirements/);
+});
+
+test("new approved missing command is reviewable but a replaced protected oracle is not", () => {
+  const path = "/opt/bin/detekt", oracle = "/project/check.py";
+  const before = {inputs:{[oracle]:"old"},protected:[oracle],approvedCommands:[{command:"detekt",cwd:"/project",path:null}]};
+  const after = {inputs:{[oracle]:"changed",[path]:"new"},protected:[oracle,path],
+    protectedArtifacts:[oracle],approvedCommands:[{command:"detekt",cwd:"/project",path}]};
+  assert.deepEqual(protectedInputChanges(before,after,[oracle,path]),[oracle]);
+  assert.deepEqual(protectedInputChanges(before,{...after,protectedArtifacts:[oracle,path]},[path]),[path]);
+  assert.deepEqual(protectedInputChanges({...before,protected:[oracle,path]},after,[path]),[path]);
+});
+
+test("an arbitrary approved missing executable reactivates only its eligible milestone", async t => {
+  const ctx = await structuralFixture(t);
+  const directory = join(ctx.cwd,"..","campaign-command");
+  const bin = join(ctx.cwd,"..","bin");
+  await mkdir(bin);
+  const previous = process.env.PATH;
+  t.after(() => {process.env.PATH=previous;});
+  const command="deadlion-fixture-missing-command";
+  const tree = await snapshot(ctx.cwd);
+  const task = {root:ctx.cwd,policy:{checks:[{name:"suite",argv:[command]}]},
+    last:{failures:[{name:"plan: suite",reason:"spawn "+command+" ENOENT"}]}};
+  const blocker={record:"deferrals/original.json",...blockerInputs(task,tree)};
+  assert.deepEqual(blocker.commands,[{command,cwd:ctx.cwd}]);
+  const current={id:"campaign",root:ctx.cwd,status:"ACTIVE",checkpoint:digest(JSON.stringify(tree)),
+    steps:{T1:{id:"T1",depends:[]},T2:{id:"T2",depends:[]}},results:{},
+    milestones:{T1:"DEFERRED",T2:"CANCELLED"},blockers:{T1:blocker,T2:blocker}};
+  await save(state(directory),current);
+  await reconsiderDeferred(directory,ctx.cwd);
+  assert.equal((await read(state(directory))).milestones.T1,"DEFERRED");
+  await writeFile(join(bin,command),"#!/bin/sh\nexit 0\n",{mode:0o700});
+  process.env.PATH=bin+delimiter+previous;
+  await reconsiderDeferred(directory,ctx.cwd);
+  assert.deepEqual((await read(state(directory))).milestones,{T1:"READY",T2:"CANCELLED"});
 });

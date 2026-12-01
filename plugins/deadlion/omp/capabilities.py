@@ -68,22 +68,34 @@ def config_inputs(root=None):
     return inputs
 
 
-def command_paths(policy, root):
-    """Yield (path, protected) for every approved command, script and interpreter."""
+def command_specs(policy, root):
     commands = [(policy.get("tests"), root), ((policy.get("profile") or {}).get("argv"), root)]
     commands.extend((step["argv"], root / step.get("cwd", ".")) for step in policy.get("checks", []))
-    for argv, cwd in commands:
-        if not argv:
-            continue
-        command = shutil.which(str(cwd / argv[0])) if "/" in argv[0] else shutil.which(argv[0])
+    return [(argv, cwd) for argv, cwd in commands if argv]
+
+
+def command_location(argv, cwd):
+    command = shutil.which(str(cwd / argv[0])) if "/" in argv[0] else shutil.which(argv[0])
+    return str(Path(command).absolute()) if command else None
+
+
+def approved_commands(policy, root):
+    return [{"command": argv[0], "cwd": str(cwd), "path": command_location(argv, cwd)}
+            for argv, cwd in command_specs(policy, root)]
+
+
+def command_paths(policy, root, include_executable=True):
+    """Yield (path, protected) for every approved command, script and interpreter."""
+    for argv, cwd in command_specs(policy, root):
+        command = command_location(argv, cwd)
         for raw in argv[1:]:
             path = Path(raw)
             if path.is_absolute() and not path.is_relative_to(root) and path.is_file():
                 yield path, True
         if len(argv) > 1 and Path(argv[0]).name in INTERPRETERS and not argv[1].startswith("-"):
             yield cwd / argv[1], True
-        if command:
-            resolved = Path(command).absolute()
+        if command and include_executable:
+            resolved = Path(command)
             yield resolved, not resolved.is_relative_to(root)
 
 
@@ -108,14 +120,21 @@ def approval_inputs(policy, root=None):
             if item.is_file():
                 with item.open("rb") as handle:
                     inputs[str(item)] = hashlib.file_digest(handle, "sha256").hexdigest()
+    # Explicit protected paths are also pinned by the inventory, not only the Git gate.
+    for name in policy.get("protectedPaths", []):
+        path = root / name
+        paths = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for item in paths:
+            if item.is_file() and not item.is_symlink():
+                inputs[str(item)] = hashlib.sha256(item.read_bytes()).hexdigest()
     return inputs
 
 
-def protected_inputs(policy, root=None):
+def protected_inputs(policy, root=None, include_executable=True):
     """Inputs whose change invalidates the approved evidence itself, not just its tools."""
     root = Path(root or Path.cwd())
     protected = {}
-    for path, guarded in command_paths(policy, root):
+    for path, guarded in command_paths(policy, root, include_executable):
         if guarded and path.is_file():
             protected[str(path)] = identity(path)
     for name in policy.get("verificationInputs", []):
@@ -126,8 +145,10 @@ def protected_inputs(policy, root=None):
                 protected[str(item)] = hashlib.sha256(item.read_bytes()).hexdigest()
     for name in policy.get("protectedPaths", []):
         path = root / name
-        if path.is_file():
-            protected[str(path)] = identity(path)
+        files = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for item in files:
+            if item.is_file():
+                protected[str(item)] = identity(item)
     return protected
 
 
@@ -239,5 +260,7 @@ if __name__ == "__main__":
     policy = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
     print(json.dumps(dict(core=h.hexdigest(), integration=integration_digest(), inputs=approval_inputs(policy),
                           configs=sorted(config_inputs()), protected=sorted(protected_inputs(policy)),
+                          approvedCommands=approved_commands(policy, Path.cwd()),
+                          protectedArtifacts=sorted(protected_inputs(policy, include_executable=False)),
                           tools=inventory(policy.get("projectVenv", ".venv")),
                           omp=version)))

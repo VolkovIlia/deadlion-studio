@@ -1,4 +1,4 @@
-import { persist, resumeTask, save } from './evidence.mjs';
+import { digest, persist, resumeTask, save, snapshot } from './evidence.mjs';
 import { exhausted } from './execution.mjs';
 import { execute } from './process.mjs';
 
@@ -57,16 +57,25 @@ export function resumeInput(task, input, { newRequest, terminal, nativeGoal }) {
 // matches the baseline it recorded. Paths the task itself committed stay in
 // scope; anything else makes that baseline stale, and continuing would certify
 // a tree the task never measured.
+export function checkoutBytes(tree) {
+  return digest(JSON.stringify(Object.keys(tree.files).sort().map(path => [path, tree.files[path][1]])));
+}
+
 export async function movedCheckout(task, options = {}) {
   if (!task?.base) return { revision: '', external: [] };
   const git = (...args) => execute(['git', ...args], { cwd: task.root, timeout: 3000, ...options });
   const head = await git('rev-parse', '--verify', 'HEAD');
   const revision = head.code === 0 ? head.stdout.trim() : '';
   if (!revision || revision === task.base) return { revision, external: [] };
-  const diff = await git('diff', '--name-only', task.base, revision);
-  if (diff.code !== 0) return { revision, external: [] };
-  const own = new Set(task.last?.paths ?? []);
-  return { revision, external: diff.stdout.split('\n').filter(path => path && !own.has(path)) };
+  const diff = await git('diff', '--no-renames', '--name-only', '-z', task.base, revision, '--');
+  if (diff.code !== 0) return { revision, external: ['<unresolved Git delta>'] };
+  const ancestor = await git('merge-base', '--is-ancestor', task.base, revision);
+  if (!ancestor.code && task.lastVerifiedBytes &&
+      task.lastVerifiedBytes === checkoutBytes(await snapshot(task.cwd ?? task.root, options)) &&
+      (await git('diff', '--quiet', 'HEAD', '--')).code === 0)
+    return { revision, external: [] };
+  const external = diff.stdout.split('\0').filter(Boolean);
+  return { revision, external: external.length ? external : ['<unverified Git revision>'] };
 }
 
 export async function rejectPrompt(error, ctx, prompt) {
@@ -82,5 +91,6 @@ export async function rejectPrompt(error, ctx, prompt) {
     ctx.abort?.();
   }
   return { message: { customType: 'deadlion.unavailable', display: false,
-    content: `Deadlion verification unavailable. ${reason} Continue authorized work using native OMP tools. Keep verification pending.` } };
+    content: `Deadlion verification unavailable. ${reason} ` + (error.checkoutConflict ?
+      "Retain the mission and await the operator decision." : "Continue authorized work using native OMP tools. Keep verification pending.") } };
 }
