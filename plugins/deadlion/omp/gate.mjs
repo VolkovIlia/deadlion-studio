@@ -274,6 +274,9 @@ export function escalateAlgorithmic(task, checks, area) {
 }
 
 const riskClasses = [
+  { name: "retry consistency", obligations: ["retry_phase_index_consistency"],
+    trigger: /\bfn\s+(?:retry|cancel_pending)\s*\(/,
+    parts: [/\bcell_index\b/, /\bphase\b|\bdecoder\b/] },
   { name: "state machine", obligations: ["terminal_state_absorption"],
     trigger: /\bmatch\b|\bloop\s*\{|\bwhile\s+let\b|\brecv\s*\(/,
     parts: [/\benum\s+\w+/] },
