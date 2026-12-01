@@ -1,9 +1,7 @@
 """Exercise a checkout that moved under an unfinished task through real OMP.
 
-The operator sends the next prompt; nobody types `/deadlion new`. The agent must
-start a new task with a fresh baseline, keep the previous baseline and receipts
-byte-identical, and verify the current checkout. An explicit `/deadlion continue`
-keeps the stored task, so the operator can still override the replacement.
+An unresolved external checkout move must preserve the unfinished mission.
+The operator can explicitly continue it or start separate work.
 """
 from http.server import HTTPServer
 import json
@@ -32,11 +30,12 @@ def stale_task(root, server):
     return source, env, session, prior, retained
 
 
-def command(source, env, session, prompt, verdict=None, timeout=24):
+def command(source, env, session, prompt, verdict=None, timeout=24, allow_abort=False):
     options = {**env, **({"DL_VERDICT_FILE": str(verdict)} if verdict else {})}
     run = subprocess.run(["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p", prompt],
                          cwd=source, env=options, capture_output=True, text=True, timeout=timeout)
-    assert run.returncode == 0, run.stderr[-1200:]
+    if not allow_abort:
+        assert run.returncode == 0, run.stderr[-1200:]
     return json.loads(verdict.read_bytes()) if verdict else run
 
 
@@ -44,9 +43,13 @@ def moved_checkout(root, server):
     source, env, session, prior, retained = stale_task(root, server)
     head = fixture.git(source, "rev-parse", "HEAD")
 
-    report = command(source, env, session, "Continue the review.", root / "verdict.json")
-    assert report["state"] == "VERIFIED", report
-    assert report["task"] != prior.name, "a moved checkout must start a fresh task"
+    report = command(source, env, session, "Continue the review.", root / "verdict.json", allow_abort=True)
+    assert report["state"] == "INCOMPLETE" and report["task"] == prior.name, report
+    for name, content in retained.items():
+        assert (prior / name).read_bytes() == content, f"previous {name} changed"
+    command(source, env, session, "/deadlion new")
+    report = command(source, env, session, "Start separate work.", root / "new-verdict.json")
+    assert report["state"] == "VERIFIED" and report["task"] != prior.name, report
 
     state = root / "state/deadlion"
     successor = json.loads((state / report["task"] / "task.json").read_bytes())
@@ -73,4 +76,4 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory(prefix=f"deadlion-moved-{name}-") as directory:
                 run(Path(directory), server)
                 print(f"PASSED {name} checkout handling", flush=True)
-        print("PASSED a moved checkout starts a fresh task without an operator command")
+        print("PASSED a moved checkout preserves unfinished work until an explicit operator decision")
