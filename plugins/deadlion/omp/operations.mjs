@@ -1,101 +1,120 @@
-import { spawn } from "node:child_process";
+// Session-owned full verification jobs. No detached evaluator survives the
+// controller's cancellation signal. Persist only real gate receipts, never a
+// fabricated result inferred from a missing PID or partial stdout.
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { digest, persist, snapshot } from "./evidence.mjs";
+import { exhausted } from "./execution.mjs";
+import { ownerAlive } from "./refactor-state.mjs";
 import { join } from "node:path";
-import { approvalHash, digest, persist, read, save, scripts, snapshot } from "./evidence.mjs";
-import { ownerAlive, ownerIdentity } from "./refactor-state.mjs";
+import { read } from "./evidence.mjs";
 
-const home = (task, id) => join(task.directory, "operations", id);
-const manifest = (task, id) => join(home(task, id), "manifest.json");
-
-// A long approved measurement outlives one tool call, so its identity, inputs
-// and complete timing protocol are pinned before it may become evidence.
-export function operationCommand(task) {
-  if (!task.approved) throw new Error("An approved contract or baseline is required before starting an operation");
-  return [join(scripts, "dl-perf-gate"), task.approved, "--isolated", "--candidate-dir", task.candidate];
+const jobs = new Map();
+const identity = task => digest(JSON.stringify({
+  id: task.id, baseline: task.baselineHash, policy: task.policy,
+  contract: task.approvalHash, tools: task.tools,
+}));
+const source = async task => digest(JSON.stringify(await snapshot(task.cwd)));
+export function currentOperation(task) {
+  return jobs.get(task?.id)?.record;
 }
 
-async function active(task) {
-  for (const id of task.operations ?? []) {
-    const record = await read(manifest(task, id)).catch(() => undefined);
-    if (record && record.status !== "CANCELLED" &&
-        await ownerAlive({ pid: record.pid, start: record.start, boot: record.boot }))
-      return record;
-  }
-}
-
-export async function startOperation(task, argv = operationCommand(task), kind = "verification") {
-  if (!Array.isArray(argv) || !argv.length || argv.some(item => typeof item !== "string" || !item))
-    throw new Error("An operation requires an executable argv");
-  if (await active(task)) throw new Error("An operation is already running for this task");
+export async function startOperation(task, run, signal) {
+  if (typeof run !== "function") throw new Error("Use the session-owned full verifier");
+  if (jobs.has(task.id)) throw new Error("Collect or cancel the existing operation first");
+  if (signal?.aborted || exhausted(task)) throw new Error(exhausted(task) || "CANCELLED");
+  const controller = new AbortController();
   const id = randomUUID();
-  const directory = home(task, id);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const out = openSync(join(directory, "stdout"), "a");
-  const err = openSync(join(directory, "stderr"), "a");
-  const child = spawn(argv[0], argv.slice(1), { cwd: task.root, detached: true, env: process.env,
-    stdio: ["ignore", out, err] });
-  child.unref();
-  closeSync(out);
-  closeSync(err);
-  const owner = await ownerIdentity(child.pid);
-  const record = { id, task: task.id, kind, argv, source: digest(JSON.stringify(await snapshot(task.cwd))),
-    policyHash: task.policyHash ?? null, contractHash: task.approvalHash ?? null,
-    started: new Date().toISOString(), pid: child.pid, start: owner.start, boot: owner.boot, status: "PENDING" };
-  await save(manifest(task, id), record);
-  task.operations = [...task.operations ?? [], id];
-  task.lastOperation = record;
-  await persist(task);
-  return record;
+  const record = { id, task: task.id, status: "PENDING", started: Date.now() };
+  const job = { record, controller };
+  jobs.set(task.id, job);
+  const cancel = () => controller.abort(signal.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
+  task.lastOperation = { ...record };
+  try { await persist(task); }
+  catch (error) {
+    signal?.removeEventListener("abort", cancel);
+    jobs.delete(task.id);
+    throw error;
+  }
+  job.promise = (async () => {
+    try {
+      job.source = await source(task);
+      if (controller.signal.aborted) throw new Error("CANCELLED");
+      job.report = await run(controller.signal);
+      if (controller.signal.aborted) throw new Error("CANCELLED");
+      job.identity = identity(task);
+      job.record.status = "COMPLETE";
+    } catch (error) {
+      job.record.status = controller.signal.aborted ? "CANCELLED" : "INTERRUPTED";
+      job.record.reason = error.message;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      task.lastOperation = { ...record };
+      await persist(task).catch(error => {
+        record.status = "INTERRUPTED";
+        record.reason = error.message;
+      });
+    }
+  })();
+  return { ...record };
+}
+
+function get(task, id) {
+  const job = jobs.get(task.id);
+  if (!job || job.record.id !== id)
+    throw new Error("Unknown or interrupted operation; start a fresh check in this same task");
+  return job;
 }
 
 export async function operationStatus(task, id) {
-  const record = await read(manifest(task, id));
-  const alive = await ownerAlive({ pid: record.pid, start: record.start, boot: record.boot });
-  return { ...record, alive, status: alive ? "PENDING" : record.status === "CANCELLED" ? "CANCELLED" : "COMPLETE" };
+  const job = get(task, id);
+  if (job.record.status === "PENDING" && job.promise) {
+    let timer;
+    try {
+      await Promise.race([job.promise, new Promise(resolve => { timer = setTimeout(resolve, 750); })]);
+    } finally { clearTimeout(timer); }
+  }
+  return { ...job.record, alive: job.record.status === "PENDING" };
 }
 
 export async function collectOperation(task, id) {
-  const record = await operationStatus(task, id);
-  if (record.status === "PENDING") throw new Error("The operation has not finished");
-  if (record.status === "CANCELLED") throw new Error("A cancelled operation is not a completed sample");
-  if (record.source !== digest(JSON.stringify(await snapshot(task.cwd))))
-    throw new Error("The checkout changed since the operation started");
-  if (record.contractHash && task.approved && record.contractHash !== await approvalHash(task))
-    throw new Error("The approved contract changed since the operation started");
-  const text = (await readFile(join(home(task, id), "stdout"), "utf8")).trim();
-  const data = JSON.parse(text.split("\n").at(-1));
-  if (!data || typeof data.status !== "string") throw new Error("The operation produced no verdict");
-  const planned = (await read(task.approved).catch(() => ({})))?.benchmark?.runs;
-  if (Number.isFinite(planned) && data.parameters?.runs !== planned)
-    throw new Error("The operation did not complete the planned timing protocol");
-  const receipt = join(task.directory, "operation-" + id + ".json");
-  await save(receipt, data);
-  task.lastOperation = { ...record, status: data.status, receipt, collected: Date.now() };
-  task.baselineReceipt ??= receipt;
+  const job = get(task, id);
+  if (job.record.status === "PENDING") throw new Error("The operation has not finished");
+  await job.promise;
+  jobs.delete(task.id);
+  if (job.record.status !== "COMPLETE")
+    throw new Error(job.record.reason || "Operation interrupted or cancelled");
+  if (job.identity !== identity(task) || job.source !== await source(task))
+    throw new Error("Checkout or verification inputs changed; rerun the same task's gate");
+  if (!job.report?.receipt) throw new Error("The operation did not produce a gate receipt");
+  task.lastOperation = { ...job.record, receipt: job.report.receipt, collected: Date.now() };
   await persist(task);
-  return { status: data.status, receipt, operation: { id, kind: record.kind, argv: record.argv } };
+  return job.report;
 }
 
 export async function cancelOperation(task, id) {
-  const record = await operationStatus(task, id);
-  if (record.alive) {
-    try { process.kill(-record.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
-  }
-  const cancelled = { ...record, status: "CANCELLED", cancelled: Date.now() };
-  delete cancelled.alive;
-  await save(manifest(task, id), cancelled);
-  task.lastOperation = { ...cancelled, status: "NOT VERIFIED" };
+  const job = get(task, id);
+  job.controller.abort();
+  await job.promise;
+  jobs.delete(task.id);
+  job.record.status = "CANCELLED";
+  task.lastOperation = { ...job.record };
   await persist(task);
-  return cancelled;
+  return { ...job.record };
 }
 
 export async function stopOperations(task) {
-  for (const id of task?.operations ?? []) {
-    const record = await read(manifest(task, id)).catch(() => undefined);
-    if (!record || record.status === "CANCELLED") continue;
+  if (!task) return;
+  const job = jobs.get(task.id);
+  if (job) await cancelOperation(task, job.record.id);
+  // Clean up exact recorded legacy worker identities, not arbitrary PIDs.
+  for (const id of task.operations ?? []) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) continue;
+    const record = await read(join(task.directory, "operations", id, "manifest.json")).catch(() => undefined);
+    if (!record || record.task !== task.id || record.status === "CANCELLED") continue;
     if (!await ownerAlive({ pid: record.pid, start: record.start, boot: record.boot })) continue;
-    await cancelOperation(task, id);
+    try { process.kill(-record.pid, "SIGKILL"); }
+    catch (error) { if (error.code !== "ESRCH") throw error; }
   }
 }
