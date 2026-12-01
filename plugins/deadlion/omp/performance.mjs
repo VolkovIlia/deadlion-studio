@@ -21,6 +21,7 @@ import { advanceMission, commitMission } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
 import { collectOperation, currentOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
+import { reviseArtifactPolicy } from "./policy-revision.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
 const delegates = new WeakMap();
@@ -154,12 +155,18 @@ export class EngineeringSession {
     }
     const task = await this.taskFor(ctx, "", false, true);
     if (command === "budget" || command.startsWith("budget ")) return this.changeBudget(task, key, command);
+    if (command.startsWith("policy ")) {
+      if (this.active.has(key) || currentOperation(task)) throw new Error("Stop the active turn before approving artifact checks");
+      const result = await reviseArtifactPolicy(task, command.slice("policy ".length).trim());
+      if (task) this.verified.delete(task.id);
+      return result;
+    }
     if (command.startsWith("requalify ")) {
       if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
       return this.requalify(task, key, command.slice("requalify ".length).trim());
     }
     if (command.startsWith("contract ")) {
-      if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
+      if (this.active.has(key) || currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
       return this.contract(task, command.slice("contract ".length).trim());
     }
     if (command === "stop") {
@@ -220,13 +227,17 @@ export class EngineeringSession {
         throw new Error("Frozen contract fixtures changed");
       const check = await execute([join(scripts, "dl-contract"), proposal.frozen], { cwd: task.root, timeout: 5000 });
       if (check.code) throw new Error("dl-contract: " + String(check.stdout || check.stderr).slice(0, 350));
+      task.contractRevisions = [...task.contractRevisions ?? [], { ...proposal, previous: task.approvalHash ?? null,
+        baseline: task.baselineHash, at: Date.now() }];
       task.contract = proposal.path;
       task.approved = proposal.frozen;
       task.approvalHash = proposal.frozenHash;
       task.approvalDirectory = join(proposal.directory, "approved");
       delete task.contractProposal;
       delete task.baselineReceipt;
-      delete task.designIssue;
+      delete task.fullGate;
+      this.verified.delete(task.id);
+      task.designIssue = await design(task);
       await persist(task);
       return "Contract approved for " + task.id;
     }
@@ -260,6 +271,7 @@ export class EngineeringSession {
     task.inputRevisions = [...task.inputRevisions ?? [], { before: task.tools, after: observed, changedInputs,
       cause: "operator requalification", at: Date.now() }];
     task.tools = observed;
+    delete task.fullGate;
     delete task.baselineReceipt;
     if (observed.core !== task.originalTools.core || observed.integration !== task.originalTools.integration)
       task.designIssue = await design(task);
