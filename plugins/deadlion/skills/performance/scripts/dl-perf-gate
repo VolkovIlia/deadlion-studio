@@ -294,11 +294,12 @@ def run(path, candidate_dir, isolated=False):
         if verdict:
             report["status"] = "PERFORMANCE REGRESSION" if verdict == 1 else evidence["status"]
     if contract.get("claims"):
-        from scale_report import claim_status
+        from scale_report import claim_details
 
-        report["claims"] = [dict(claim_id=claim["claim_id"],
-                                 status=claim_status(claim, report.get("scaling"), path.parent))
-                            for claim in contract["claims"]]
+        report["claim_evidence"] = [claim_details(claim, report.get("scaling"), path.parent)
+                                    for claim in contract["claims"]]
+        report["claims"] = [dict(claim_id=row["claim_id"], status=row["status"])
+                            for row in report["claim_evidence"]]
     report.update(contract=str(path), max_wall_ratio=ceiling)
     print(json.dumps(report))
     return {"VERIFIED": 0, "PERFORMANCE REGRESSION": 1, "ERROR": 1}.get(report["status"], 2)

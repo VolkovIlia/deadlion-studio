@@ -198,9 +198,13 @@ def claim_status(claim, evidence, directory=None):
         return "NOT VERIFIED"
     if evidence.get("complete") is not True:
         return "NOT VERIFIED"
-    measured = set((evidence.get("settings") or {}).get("dimensions") or {})
+    settings = evidence.get("settings") or {}
+    measured = set(settings.get("dimensions") or {})
     dimensions = set(claim.get("dimensions") or [])
-    if not dimensions or not dimensions <= measured:
+    fixed = claim.get("fixed", {})
+    # Every varying dimension must be declared. An unobserved constant is an
+    # assumption, not a measured fact. Do not mix distributions or sweep axes.
+    if not dimensions or dimensions | set(fixed) != measured or dimensions & set(fixed):
         return "NOT VERIFIED"
     workload = claim.get("workload")
     if not workload or not directory:
@@ -213,13 +217,39 @@ def claim_status(claim, evidence, directory=None):
     model = claim.get("model")
     if not all((choice, metric, model)) or choice != evidence.get("choice"):
         return "NOT VERIFIED"
-    rows = [r for r in evidence.get("rows", []) if r.get("implementation") == choice and r.get("phase") == "confirmation"]
-    if not rows or any(len({r.get("dimensions", {}).get(d) for r in rows if d in r.get("dimensions", {})}) < 3 for d in dimensions):
+    distributions = settings.get("distributions", [])
+    if not distributions or model not in settings.get("models", DEFAULT_MODELS):
         return "NOT VERIFIED"
-    for name, value in claim.get("fixed", {}).items():
-        if name in measured and any(r.get("dimensions", {}).get(name) != value for r in rows):
+    rows = [r for r in evidence.get("rows", []) if r.get("implementation") == choice and r.get("phase") == "confirmation"]
+    if {r.get("distribution") for r in rows} != set(distributions):
+        return "NOT VERIFIED"
+    for distribution in distributions:
+        cohort = [r for r in rows if r.get("distribution") == distribution]
+        if any(set(r.get("dimensions", {})) != measured or
+               any(r["dimensions"][name] != value for name, value in fixed.items()) or
+               type(r.get(metric)) not in (int, float) or not math.isfinite(r[metric]) or r[metric] <= 0
+               for r in cohort):
             return "NOT VERIFIED"
-    fits = [row.get("metrics", {}).get(metric, {}) for row in evidence.get("models", []) if row.get("implementation") == choice]
-    if fits and all(f.get("status") == "EMPIRICALLY CONSISTENT" and f.get("admissible") == [model] for f in fits):
-        return "EMPIRICALLY SUPPORTED"
-    return "NOT VERIFIED"
+        for dimension in dimensions:
+            values = {r["dimensions"][dimension] for r in cohort}
+            if len(values) < 3 or max(values) < claim.get("required_max", {}).get(dimension, 0):
+                return "NOT VERIFIED"
+        # Fit again from the actual confirmation rows. A claimed admissible
+        # model or a model fit from a different cohort cannot certify this claim.
+        fit = analyze(cohort, settings.get("models", DEFAULT_MODELS),
+                      settings["dimensions"], metric,
+                      settings.get("model_tolerance", 0.1), settings.get("confidence", 0.95))
+        if fit["status"] != "EMPIRICALLY CONSISTENT" or fit["admissible"] != [model] or not fit.get("holdout"):
+            return "NOT VERIFIED"
+    return "EMPIRICALLY SUPPORTED"
+
+
+def claim_details(claim, evidence, directory):
+    status = claim_status(claim, evidence, directory)
+    rows = [r for r in (evidence or {}).get("rows", [])
+            if r.get("implementation") == claim.get("implementation") and r.get("phase") == "confirmation"]
+    return dict(claim_id=claim["claim_id"], status=status, declaration=claim,
+                scope="finite measured model; mathematical derivation and assumptions not proven",
+                ranges={dimension: [min(values), max(values)]
+                        for dimension in claim.get("dimensions", [])
+                        if (values := [r["dimensions"][dimension] for r in rows if dimension in r.get("dimensions", {})])})

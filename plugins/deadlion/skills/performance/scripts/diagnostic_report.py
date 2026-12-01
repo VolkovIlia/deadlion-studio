@@ -12,7 +12,9 @@ def aggregate(findings):
         # An identical rule family or message at an exact range can corroborate
         # another observation. A line number alone cannot identify an expression.
         location = (str(Path(finding["file"]).resolve()), tuple(sorted(region.items()))) if region else None
-        keys = [(location, kind, finding[kind]) for kind in ("rule", "explanation")] if location else []
+        growth = finding.get("growth", {})
+        risk = (growth.get("collection"), finding.get("symbol")) if growth else None
+        keys = [(location, risk, kind, finding[kind]) for kind in ("rule", "explanation")] if location else []
         item = next((by_problem[k] for k in keys if k in by_problem), None)
         if item is None:
             item = dict(finding, provenance=[], category=finding.get("category", "performance"),

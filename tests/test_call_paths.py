@@ -128,3 +128,67 @@ fn count(items: &[u32]) -> usize { items.iter().count() }
 """)
     report = analyse(tmp_path, ["engine.rs"])
     assert any(row["collection"] == "cells" for row in report["findings"])
+
+
+def test_document_growth_and_incremental_variant(tmp_path):
+    (tmp_path / "document.rs").write_text("""struct Document { text: String }
+impl Document {
+    fn apply(&mut self, value: &str) {
+        let old = self.text.clone();
+        self.insert(value);
+        let _ = old.len();
+    }
+    fn insert(&mut self, value: &str) { self.text.push_str(value); }
+    fn cheap(&mut self, value: &str) {
+        self.text.push_str(value);
+        let _ = self.text.len();
+    }
+}
+""")
+    # Full-state cloning in a caller with mutation in a delegated helper.
+    report = analyse(tmp_path, ["document.rs"])
+    finding, = report["findings"]
+    assert (finding["symbol"], finding["collection"], finding["via"]) == ("apply", "text", "insert")
+    assert [row["symbol"] for row in finding["witness"]] == ["apply", "insert"]
+    (tmp_path / "document.rs").write_text((tmp_path / "document.rs").read_text().replace(
+        "self.insert(value);", "self.text.push_str(value);"))
+    report = analyse(tmp_path, ["document.rs"])
+    assert [(row["symbol"], row["collection"]) for row in report["findings"]] == [("apply", "text")]
+
+
+def test_objective_is_recomputed_inside_variable_trial_loop(tmp_path):
+    (tmp_path / "optimizer.rs").write_text("""fn objective(values: &[u64], edges: &[u64]) -> u64 {
+    values.iter().sum::<u64>() + edges.iter().sum::<u64>()
+}
+fn trials(values: &[u64], edges: &[u64], n: usize) {
+    for _ in 0..n { let _ = objective(values, edges); }
+}
+fn bounded(values: &[u64], edges: &[u64]) {
+    for _ in 0..4 { let _ = objective(values, edges); }
+}
+""")
+    report = analyse(tmp_path, ["optimizer.rs"])
+    assert {(row["symbol"],row["collection"]) for row in report["findings"]} == {
+        ("trials","values"),("trials","edges")}
+
+
+def test_only_changed_helper_still_reports_callback_in_tracked_context(tmp_path):
+    (tmp_path / "event.rs").write_text("""struct Engine { cells: Vec<u32> }
+impl Engine {
+    fn on_event(&mut self, value: u32) {
+        self.cells.push(value);
+        self.recompute();
+    }
+}
+""")
+    (tmp_path / "helper.rs").write_text("""impl Engine {
+    fn recompute(&mut self) { let _ = self.cells.iter().sum::<u32>(); }
+}
+""")
+    subprocess.run(["git","init","-q",str(tmp_path)],check=True)
+    subprocess.run(["git","-C",str(tmp_path),"add","."],check=True)
+    result = subprocess.run([sys.executable,SCRIPT,"--context",str(tmp_path),"helper.rs"],
+                            cwd=tmp_path,text=True,capture_output=True,check=True)
+    finding, = json.loads(result.stdout)["findings"]
+    assert Path(finding["file"]).name == "event.rs"
+    assert {Path(p).name for p in finding["related_files"]} == {"event.rs","helper.rs"}

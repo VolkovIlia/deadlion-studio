@@ -169,7 +169,7 @@ def analyze(rows, names, axes, metric, tolerance, confidence=0.95):
         if possible:
             result["admissible"].append(record["model"])
     if len(result["admissible"]) == 1 and any(
-        r["within_tolerance"] for r in result["fits"]
+        r["model"] == result["admissible"][0] and r["within_tolerance"] for r in result["fits"]
     ):
         result["status"] = "EMPIRICALLY CONSISTENT"
     return result

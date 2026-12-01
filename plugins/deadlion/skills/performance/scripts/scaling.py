@@ -98,7 +98,7 @@ def collect(s, root, candidate, report):
     requested.update(
         r["metric"] for key in ("requirements", "growth_limits") for r in s.get(key, [])
     )
-    counters = requested & PMU
+    pmu_counters = requested & PMU
     minimum = s.get("min_repetitions", 7)
     for distribution in s["distributions"]:
         last_costs = []
@@ -147,7 +147,7 @@ def collect(s, root, candidate, report):
                         deadline,
                         limits["memory_mib"],
                     )
-                    if counters:
+                    if pmu_counters:
                         sample = checked_run(
                             directory,
                             spec["files"],
@@ -160,7 +160,7 @@ def collect(s, root, candidate, report):
                             limits["memory_mib"],
                             pmu=True,
                         )
-                        metrics.update({key: sample[key] for key in counters})
+                        metrics.update({key: sample[key] for key in pmu_counters})
                     report["rows"].append(
                         dict(
                             implementation=name,
@@ -226,6 +226,7 @@ def experiment(path, contract, candidate=None):
         schema=1,
         status="NOT VERIFIED",
         correctness="NOT VERIFIED",
+        complete=False,
         choice=contract["choice"],
         environment=dict(
             platform=platform.platform(), python=platform.python_version()
@@ -284,11 +285,14 @@ def experiment(path, contract, candidate=None):
             with path.open("rb") as stream:
                 return hashlib.file_digest(stream, "sha256").hexdigest()
 
-        report["trusted_inputs"] = {
-            f: file_hash(path.parent / f)
-            for command in [s["generator"], s.get("oracle", {}).get("command", [])]
-            for f in inputs(path.parent, command)
-        }
+        def trusted_inputs():
+            return {
+                f: file_hash(path.parent / f)
+                for command in [s["generator"], s.get("oracle", {}).get("command", [])]
+                for f in inputs(path.parent, command)
+            }
+
+        report["trusted_inputs"] = trusted_inputs()
         binaries = {}
         for spec in s["implementations"].values():
             binary = (
@@ -304,8 +308,13 @@ def experiment(path, contract, candidate=None):
         collect(s, path.parent, candidate or path.parent, report)
         if identities() != report["implementations"]:
             raise ValueError("implementation changed during measurement")
+        if trusted_inputs() != report["trusted_inputs"] or any(
+            file_hash(Path(binary)) != expected for binary, expected in binaries.items()
+        ) or file_hash(path) != report["contract_sha256"]:
+            raise ValueError("trusted measurement inputs changed during measurement")
         summarize(s, report)
         comparisons(s, report)
+        report["complete"] = True
     except (TimeoutError, subprocess.TimeoutExpired) as exc:
         report.update(status="INCONCLUSIVE", reason=str(exc), complete=False)
     except (
@@ -325,9 +334,9 @@ def decision(report, s):
         return 1
     return (
         0
-        if report["status"] == "MEASURED"
+        if (report["status"] == "MEASURED" and report.get("complete") is True)
         or (
-            report.get("complete", True)
+            report.get("complete") is True
             and report["status"] == "INCONCLUSIVE"
             and s.get("allow_inconclusive") is True
         )
@@ -359,6 +368,7 @@ def run(args):
         report = json.loads(opts.replay.read_bytes())
         if (
             report.get("correctness") != "VERIFIED"
+            or report.get("complete") is not True
             or not report.get("rows")
             or report["contract_sha256"]
             != hashlib.sha256(path.read_bytes()).hexdigest()

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { commands } from "./commands.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { approvalHash, changes, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
+import { approvalHash, changes, contractChallenge, digest, effectivePolicy, freezeInputs, incremental, inventory, openTask, persist, read,
   restoreTask, resumeTask, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
@@ -364,10 +364,13 @@ export class EngineeringSession {
     }
     const skills = task.mode === "Standard" ? "workflow, unix-design, build and verify" :
       "workflow, unix-design, decompose, write-plan, performance, build and verify";
+    const policy = await effectivePolicy(task);
     return { message: { customType: "deadlion.policy", display: false,
       content: `Deadlion ${task.mode} (${task.kind}). Correctness, safety and approved resource limits take priority over simplicity. ` +
       `Use applicable ${skills} skills. Check algorithm, data structures, repeated work, allocations and invariants. ` +
       "Use the autonomous OMP workflow. Update technical plans yourself. Run deadlion_verify, resolve failures and deliver the verified result for review. " +
+      `Effective policy: ${policy.source}, SHA256 ${policy.hash}; project policy ${policy.projectPolicy.status}. ` +
+      (policy.projectPolicy.status === "INACTIVE" ? "Do not execute the discovered project policy without operator approval. " : "") +
       (task.designIssue ?? "Supply executable evidence.") + " " + milestonePrompt(task.refactor?.step) } };
   }
 

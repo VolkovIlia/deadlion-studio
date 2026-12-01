@@ -111,3 +111,18 @@ The import recovery fixture deliberately tries a grouping that drops failures, f
 ### Reviewed dependency exclusions
 
 A complete `benchmark.dependency_paths` declaration is not by itself permission to ignore arbitrary new paths. For known unrelated artifacts, add their exact project-relative paths to `benchmark.reviewed_non_dependency_paths` in the **approved Git revision**. No directory prefix or filename heuristic is used for exclusions. Changed benchmark inputs, dependencies, contract files and unknown paths select the benchmark; baseline capture and cumulative verification select every contract. The gate receipt records the selection rationale even when no benchmark runs. Separate artifact checks remain required.
+
+
+### Additional verification artifacts
+
+A project's `.deadlion/policy.json` is never automatically executed. The status, agent context, and gate receipt identify the effective policy hash and whether the project file is inactive. In a standalone mission, the operator may add exact existing artifact paths with `/deadlion policy propose <JSON array>`, then `/deadlion policy approve <challenge>`. The original baseline and prior receipts are retained; previous PASS is not acceptance under the revised policy. Commands must already resolve and are pinned at proposal/approval.
+
+For a checksum manifest, approve the actual manifest check executable (for example `python3 scripts/manifest.py --check` when the repository provides it). For acceptance metadata, approve a separate executable that verifies claimed PASS rows against independent, pinned execution evidence and required artifacts. A JSON parse, file existence, or old unbound log is not proof; human and hardware checks remain NOT_RUN without actual acceptance. The integration fixture tests both paths, including a stale manifest and an invented hardware PASS. Campaign-wide policy revision requires separate review and is not authorized by this standalone command.
+
+### Scoped algorithmic evidence
+
+A bounded Rust call-path observation identifies the collection, entry symbol and related source files. Its scope is heuristic, not a proof of complexity: indirect dispatch, ambiguous names, omitted files and bounded search may hide relevant paths. An algorithmic check must cover all observed witness files and cite the exact approved contract. For each declared distribution it must measure an isolated dimension at three or more confirmation sizes, including both endpoints of a verified predeclared growth limit. A correlated sweep of two axes or a successful fixed-size correctness test cannot discharge the risk.
+
+### Research claims
+
+Use an explicit `claims[].required_max` map when the intended deployment requires evidence at particular sizes (e.g. `{"n":25000}`). Claims are separate from correctness and resource verdicts. The declaration, observed finite ranges, and status are recorded in `claim_evidence`; even an empirically supported model does not prove a mathematical bound or unobserved assumptions.

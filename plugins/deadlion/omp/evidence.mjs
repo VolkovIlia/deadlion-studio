@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,25 @@ export function verificationContext(task) {
     plan:task.refactor?.planHash, refactorFinal:task.refactorFinal, baselineCapture:task.baselineCapture,
     mission: task.refactor?.campaign ?? task.missionId ?? task.id, milestone: task.refactor?.id }));
 }
+// A discovered project policy is data, never implicit executable authority.
+export async function effectivePolicy(task) {
+  const path = join(task.root ?? task.cwd ?? ".", ".deadlion", "policy.json");
+  let present = false;
+  try { await lstat(path); present = true; }
+  catch (error) { if (error.code !== "ENOENT") return policyIdentity(task, path, "UNAVAILABLE"); }
+  return policyIdentity(task, path, present ?
+    (task.policyFile && resolve(task.policyFile) === resolve(path) ? "OPERATOR_APPROVED" : "INACTIVE") : "ABSENT");
+}
+
+function policyIdentity(task, path, status) {
+  return { source: task.policySource ?? (task.policyFile ? "operator file" :
+      task.policy?.setupApproval ? "approved setup" : "none"),
+    hash: digest(JSON.stringify(task.policy ?? {})), operatorFile: task.policyFile ?? null,
+    operatorFileHash: task.policyHash ?? null, projectPolicy: {path, status},
+    checks: (task.policy?.checks ?? []).map(check => ({name:check.name,type:check.type,scope:check.scope})),
+    revisions: task.policyRevisions?.length ?? 0 };
+}
+
 export const stateHome = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "deadlion");
 
 export async function save(path, data) {
