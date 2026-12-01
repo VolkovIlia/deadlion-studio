@@ -6,8 +6,9 @@ import { changes, digest, inventory, read, save, snapshot } from "./evidence.mjs
 import { executionSnapshot, migrateExecution } from "./execution.mjs";
 import { blockerInputs } from "./blocker-inputs.mjs";
 import { assertRestoreProgress, captureEntries, checkRestoreTemps, loadCheckpointBytes, materialize,
-  readBundle, saveBundle, saveDurable } from "./candidate-bundle.mjs";
+  readBundle, replayMaterialization, saveBundle, saveDurable } from "./candidate-bundle.mjs";
 import { contains } from "./coverage.mjs";
+import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 
 export const state = directory => join(directory, "plan-state.json");
 export const reservation = directory => join(directory, "active.json");
@@ -87,6 +88,7 @@ export async function activateMilestone(ctx, task) {
       const tree = await snapshot(task.root);
       await recordRecovery(directory, active, changes(prior, tree), "automatic-resume", current.checkpoint, tree);
     }
+    await synchronizeCampaignPolicy(task,current);
     await save(reservation(directory), { ...active, owner, status: "ACTIVE" });
   });
 }
@@ -261,22 +263,7 @@ async function resumeDeferral(task, current, active) {
     throw new Error("Restoration journal candidate identity changed");
   const entries = manifest.paths.map(path =>
     base.entries.find(entry => entry.path === path) ?? {path, kind:"deleted"});
-  // Ignore only journal-reserved temporary names when checking the snapshot,
-  // then remove those names and validate again before replacing any bytes.
-  const observed = await snapshot(task.root);
-  const temporary = new Set(entries.filter(entry => entry.kind !== "deleted").map(entry => {
-    const name = ".deadlion-restore-" + journal.token + "-" + digest(entry.path).slice(0,16);
-    return dirname(entry.path) === "." ? name : join(dirname(entry.path), name);
-  }));
-  if ([...temporary].some(path=>observed.files[path]?.[0] != null))
-    throw new Error("Restoration temporary has staged/index changes");
-  const withoutTemps = {...observed, files:Object.fromEntries(Object.entries(observed.files).filter(([path]) => !temporary.has(path)))};
-  assertRestoreProgress(manifest.candidate, base.tree, withoutTemps, manifest.paths);
-  await checkRestoreTemps(task.root, entries, journal.token, true);
-  assertRestoreProgress(manifest.candidate, base.tree, await snapshot(task.root), manifest.paths);
-  await materialize(task.root, entries, base.blobs, journal.token);
-  if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
-    throw new Error("Could not restore the verified checkpoint; candidate and journal retained");
+  await replayMaterialization(task.root,manifest.candidate,base.tree,entries,base.blobs,journal.token);
   return commitDeferral(task, current, journal);
 }
 

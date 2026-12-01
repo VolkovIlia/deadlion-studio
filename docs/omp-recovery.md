@@ -117,7 +117,7 @@ A complete `benchmark.dependency_paths` declaration is not by itself permission 
 
 A project's `.deadlion/policy.json` is never automatically executed. The status, agent context, and gate receipt identify the effective policy hash and whether the project file is inactive. In a standalone mission, the operator may add exact existing artifact paths with `/deadlion policy propose <JSON array>`, then `/deadlion policy approve <challenge>`. The original baseline and prior receipts are retained; previous PASS is not acceptance under the revised policy. Commands must already resolve and are pinned at proposal/approval.
 
-For a checksum manifest, approve the actual manifest check executable (for example `python3 scripts/manifest.py --check` when the repository provides it). For acceptance metadata, approve a separate executable that verifies claimed PASS rows against independent, pinned execution evidence and required artifacts. A JSON parse, file existence, or old unbound log is not proof; human and hardware checks remain NOT_RUN without actual acceptance. The integration fixture tests both paths, including a stale manifest and an invented hardware PASS. Campaign-wide policy revision requires separate review and is not authorized by this standalone command.
+For a checksum manifest, approve the actual manifest check executable (for example `python3 scripts/manifest.py --check` when the repository provides it). For acceptance metadata, approve a separate executable that verifies claimed PASS rows against independent, pinned execution evidence and required artifacts. A JSON parse, file existence, or old unbound log is not proof; human and hardware checks remain NOT_RUN without actual acceptance. The integration fixture tests both paths, including a stale manifest and an invented hardware PASS. Campaign-wide policy revision additionally binds the owning campaign and checkpoint, as described below.
 
 ### Scoped algorithmic evidence
 
@@ -126,3 +126,17 @@ A bounded Rust call-path observation identifies the collection, entry symbol and
 ### Research claims
 
 Use an explicit `claims[].required_max` map when the intended deployment requires evidence at particular sizes (e.g. `{"n":25000}`). Claims are separate from correctness and resource verdicts. The declaration, observed finite ranges, and status are recorded in `claim_evidence`; even an empirically supported model does not prove a mathematical bound or unobserved assumptions.
+
+### Resume an interrupted verifier operation
+
+A fully sealed operation may be collected after restarting the same OMP session. Its stored operation record and task pointer must agree, the original owner must be gone (or have parked the result), and the receipt must pass the normal source, policy, tool and contract identity checks again. Interrupted or cancelled workers never provide a completed sample. Resume the owning session and collect the recorded operation ID, or run a fresh operation on the original task. Do not edit task.json. A clean process shutdown stops pending workers; it can retain only completed evidence. Explicit cancellation and exhausted mission budgets remain fail-closed.
+
+For legacy verifier/configuration migration, restart the original OMP session after installation and approved LSP profile repairs. Configuration drift and the loaded verifier identity are separately recorded, including home and custom profile configuration. Preserve the existing task ID and baseline; use the operator requalification challenge if the core or trusted inputs changed. A protected oracle change is not a routine repair.
+
+### Explicit Rust compiler-equivalent evidence
+
+A clean Rust LSP summary remains INCONCLUSIVE unless the host provides a document-version and workspace-bound completion observation. If an operator accepts a scoped compiler substitute, add an approved check with type `rust-compiler`, server `rust-analyzer`, exact Rust source paths in scope, and argv `["cargo","check","--workspace","--all-targets","--offline","--message-format=json"]`. The gate requires completed Cargo JSON and target records, never just exit zero. The receipt preserves the original unverified LSP status and identifies the substitute; this is not proof of editor-buffer freshness or untested configurations. Fresh error observations cannot be overridden. Normal functional and invariant checks remain mandatory.
+
+Campaigns also accept additive artifact checks while their owning milestone is stopped, or while the final cumulative task is incomplete. The operator challenge binds the campaign ID, original baseline, current checkpoint, plan, exact proposal and input identities. The campaign journal is authoritative; later milestones and the final cumulative gate inherit the approved checks. Past milestone receipts are kept as historical evidence, not rewritten. Existing scope and budget restrictions remain in force.
+
+The stop hook routes approved multi-sample, relative-resource and load/scaling contracts directly to the long-operation path; a short fixed-size check may still discover a longer operation dynamically. Pending polling and collection do not consume correction attempts. This avoids launching a known expensive experiment only to kill it at the hook boundary.

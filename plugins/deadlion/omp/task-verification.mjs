@@ -20,6 +20,37 @@ import { outcome } from "./task-input.mjs";
 
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
 
+// The short stop hook must not deliberately start a many-sample experiment.
+// Inspect only approved declarations, not the mutable candidate contract.
+export function longContractDeclaration(contract) {
+  return Boolean(contract?.scaling || Object.keys(contract?.relative_budget??{}).length ||
+    Object.keys(contract?.budget??{}).some(key=>key.startsWith("latency_")||key==="min_requests_per_second"));
+}
+
+export async function requiresLongOperation(task, signal) {
+  if (task.route?.readOnly && !task.baselineCapture && !task.refactorFinal) return false;
+  const local=AbortSignal.timeout(2500);
+  const scope=signal?AbortSignal.any([signal,local]):local;
+  try {
+    if (task.approved && longContractDeclaration(await read(task.approved))) return true;
+    if (!task.base) return false;
+    const baseline=await read(join(task.directory,"baseline.json"));
+    const paths=Object.keys(baseline.files).filter(path=>/^\.performance\/.+\/contract\.json$/.test(path));
+    if(paths.length>16)return true;
+    for (const path of paths) {
+      const result=await execute(["git","show",task.base+":"+path],
+        {cwd:task.root,signal:scope,timeout:1500});
+      if(result.code)return true;
+      if(longContractDeclaration(JSON.parse(result.stdout)))return true;
+    }
+  } catch {
+    // When the declaration cannot be inspected safely, leave its evaluator
+    // to the long path instead of risking another short-hook interruption.
+    return Boolean(task.approved||task.base);
+  }
+  return false;
+}
+
 async function baselineMeasurementPath(task) {
   const first = join(task.directory, "initial-measurement.json");
   try { await access(first); }

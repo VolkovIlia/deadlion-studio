@@ -123,6 +123,8 @@ def register(directory, lease):
 def run(directory, token, argv):
     if not argv:
         raise ValueError("missing evaluator command")
+    if not re.fullmatch(r"job-(?:[A-Za-z0-9]{6}|[a-f0-9-]{36})", directory.name):
+        raise ValueError("unpublished scratch directory")
     original_umask = os.umask(0o077)
     fd = lock_file(directory)
     try:
@@ -152,7 +154,21 @@ def reap(root, caller_pid, caller_start, own):
     identity(root)
     caller = {"pid": int(caller_pid), "start": caller_start}
     for directory in root.iterdir():
-        if not re.fullmatch(r"job-[A-Za-z0-9]{6}", directory.name) or (own and directory.name != own):
+        if own and directory.name != own:
+            continue
+        staging = re.fullmatch(r"init-(\d+)-(\d+)-([a-f0-9-]{36})-([a-f0-9-]{36})", directory.name)
+        if staging and not own:
+            pid, start, boot, _ = staging.groups()
+            try:
+                identity(directory)
+                if boot != BOOT or not parent_alive({"pid": int(pid), "start": start}):
+                    # Only the pre-publication namespace is eligible. The
+                    # supervisor never accepts an init-* directory.
+                    shutil.rmtree(directory)
+            except (OSError, ValueError):
+                pass
+            continue
+        if not re.fullmatch(r"job-(?:[A-Za-z0-9]{6}|[a-f0-9-]{36})", directory.name):
             continue
         try:
             legacy = read_private(directory / "lease.json")

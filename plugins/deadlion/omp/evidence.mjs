@@ -257,6 +257,7 @@ function validateCoveragePolicy(policy) {
   validateTestScope(policy);
   validateCheckScopes(policy);
   validateArtifactScopes(policy);
+  validateRustCompilerChecks(policy);
   validateAlgorithmicChecks(policy);
   validateInvariantChecks(policy);
   validateSplitGroups(policy);
@@ -281,6 +282,19 @@ function validateArtifactScopes(policy) {
       (!scopeList(check.scope) || check.scope.includes(".") || typeof check.requirement !== "string" ||
        !check.requirement.trim() || /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))))
     throw new Error("artifact checks require exact project-relative paths, a verifiable requirement and an executable command");
+}
+
+// An operator can explicitly approve a compiler-equivalent check for the
+// named Rust files. It does not certify language-server freshness or all cfgs.
+export const rustCompilerArgv = ["cargo","check","--workspace","--all-targets","--offline","--message-format=json"];
+function validateRustCompilerChecks(policy) {
+  for (const check of policy.checks ?? []) {
+    if (check.type !== "rust-compiler") continue;
+    if (!scopeList(check.scope) || check.scope.some(path=>!path.endsWith(".rs")) ||
+        check.server !== "rust-analyzer" || (check.cwd ?? ".") !== "." ||
+        JSON.stringify(check.argv) !== JSON.stringify(rustCompilerArgv))
+      throw new Error("Rust compiler equivalence requires exact Rust files, rust-analyzer and the approved workspace cargo check command");
+  }
 }
 
 function validateAlgorithmicChecks(policy) {

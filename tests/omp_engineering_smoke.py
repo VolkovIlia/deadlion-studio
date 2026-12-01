@@ -36,13 +36,13 @@ class Transport(fixture.Transport):
             pass
 
 
-def trial(source, env, server, steps, expected, calls, prompt="Implement the requested edit."):
+def trial(source, env, server, steps, expected, calls, prompt="Implement the requested edit.", seconds=30):
     server.calls = 0
     server.contracts = False
     server.steps = steps
     server.context = []
-    r = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--seconds", "30", prompt],
-                       cwd=source, env=env, capture_output=True, text=True, timeout=40)
+    r = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--seconds", str(seconds), prompt],
+                       cwd=source, env=env, capture_output=True, text=True, timeout=seconds+10)
     verdict = json.loads(r.stdout)
     assert verdict["state"] == expected, (verdict, r.stderr[-1200:], server.calls)
     assert r.returncode == (0 if expected == "VERIFIED" else 2)
@@ -273,6 +273,89 @@ def operation_scenario(source, env, server, policy):
     assert task["lastOperation"]["collected"], task["lastOperation"]
     assert polls and set(polls) == {task["lastOperation"]["id"]}, polls
     assert task["corrections"] == 0, task["corrections"]
+
+
+def long_contract_recovery(source, env, server, policy):
+    """Actual >60s performance contract through a real OMP stop hook.
+    The stop hook recognizes an approved multi-sample experiment and routes it
+    to the operation tool without wasting a short attempt. A metadata-only
+    repair reuses the measured contract without a second benchmark run.
+    """
+    protected = source / ".performance/long"
+    protected.mkdir(parents=True)
+    record = json.loads((PLUGIN / "evals/indexed-membership/contract.json").read_bytes())
+    record["benchmark"] = dict(candidate_root=".", candidate=["sh","-c","sleep 4; cat candidate"],
+        candidate_files=["candidate"], baseline=["sh","-c","sleep 4; cat"], baseline_files=[],
+        expected="expected", dependency_scope_complete=True, dependency_paths=["candidate"],
+        reviewed_non_dependency_paths=["MANIFEST.sha256"])
+    record["budget"] = {"peak_rss_kib": 100000}
+    record["relative_budget"] = {"peak_rss_kib": 100}
+    (protected / "contract.json").write_text(json.dumps(record))
+    for name in ("input","expected"):
+        (protected / name).write_text("good\n")
+    (source / "candidate").write_text("previous\n")
+    fixture.git(source,"add",".performance","candidate")
+    fixture.git(source,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","approve long contract")
+    policy.write_text(json.dumps({"operationSeconds":240, "maxCorrections":0, "checks":[
+        {"name":"manifest","type":"artifact","scope":["MANIFEST.sha256"],"requirement":"Exact manifest",
+         "argv":["python3","-c","from pathlib import Path; assert Path('MANIFEST.sha256').read_text()=='ready\\n'"]}
+    ]}))
+    phase = "write"
+    operation = None
+    first_receipt = None
+    polls = 0
+
+    def steps(step, request):
+        nonlocal phase,operation,first_receipt,polls
+        if step == 0:
+            return "write", {"path":"candidate","content":"good\n"}
+        if step == 1:
+            return "write", {"path":"MANIFEST.sha256","content":"stale\n"}
+        if phase == "write":
+            phase = "wait"
+            return None
+        if phase == "wait":
+            match = re.search(r"full gate operation ([a-f0-9-]{36}) started",json.dumps(request["messages"]))
+            assert match, json.dumps(request["messages"])[-3000:]
+            operation=match[1]
+            phase="collect"
+        if phase == "collect":
+            for message in reversed(request["messages"]):
+                if message["role"]!="tool":
+                    continue
+                try:
+                    value=message["content"]
+                    if isinstance(value,list):
+                        value="".join(row.get("text","") for row in value if isinstance(row,dict))
+                    data=json.loads(value)
+                except (TypeError,ValueError):
+                    continue
+                if isinstance(data,dict) and data.get("receipt"):
+                    evidence=json.loads(Path(data["receipt"]).read_bytes())
+                    if any(c["name"]=="approved contracts" and c["status"]=="PASS" for c in evidence["checks"]):
+                        first_receipt=data["receipt"]
+                        assert data["status"]!="PASS" and evidence["elapsedMs"]>60000
+                        assert any(c["name"]=="plan: manifest" and c["status"]=="FAIL" for c in evidence["checks"])
+                        phase="repair"
+                        return "write", {"path":"MANIFEST.sha256","content":"ready\n"}
+                break
+            polls += 1
+            assert polls < 28, "long operation never completed"
+            return "deadlion_verify", {"action":"operation","op":"collect","id":operation}
+        if phase=="repair":
+            phase="done"
+            return "deadlion_verify", {}
+        return None
+
+    report=trial(source,env,server,steps,"VERIFIED",None,seconds=260)
+    assert first_receipt and polls>=2, (first_receipt,polls)
+    sample=next(c for c in report["checks"] if c["name"]=="approved contracts")
+    assert sample["status"]=="PASS" and sample["reusedEvidence"]["receipt"]==first_receipt, sample
+    task=json.loads((Path(env["XDG_STATE_HOME"])/"deadlion"/report["task"]/"task.json").read_bytes())
+    assert task["corrections"]==0 and task["lastOperation"]["id"]==operation, task
+    print("PASSED real >60 second contract across stop-hook and tool-call slices",flush=True)
+    fixture.git(source,"rm","-rq",".performance")
+    fixture.git(source,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","finish long contract fixture")
 
 
 def child_steps(step, request):
@@ -550,6 +633,8 @@ def main():
         analyzer_failures(source, env, server, policy)
         design_scenario(source, env, server, policy)
         operation_scenario(source, env, server, policy)
+        if subprocess.check_output(["omp","--version"],text=True).strip()=="omp/19.4.0":
+            long_contract_recovery(source,env,server,policy)
         required_and_simple(source, env, server, policy)
         research_scenario(source, env, server, policy)
         approved_checks(source, env, server, policy)

@@ -20,8 +20,8 @@ import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateEx
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
-import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
-import { activeOperation, startOperation, stopOperations } from "./operations.mjs";
+import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, requiresLongOperation, reusableReceipt } from "./task-verification.mjs";
+import { activeOperation, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -91,7 +91,7 @@ export class EngineeringSession {
       throw Object.assign(new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained."),
         { checkoutConflict: true, taskId: task.id });
     }
-    if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
+    if (needsNewTask(task, { milestone, selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
       if (task) { await stopOperations(task); this.release(ctx, task); }
@@ -166,7 +166,7 @@ export class EngineeringSession {
     }
     if (command.startsWith("artifacts ") || command.startsWith("policy ")) {
       if (this.active.has(key)) throw new Error("Stop the active turn before approving additional checks");
-      const result = await reviseArtifactPolicy(task, command.slice(command.indexOf(" ") + 1).trim());
+      const result = await reviseArtifactPolicy(task, command.slice(command.indexOf(" ") + 1).trim(),ctx);
       if (task) this.verified.delete(task.id);
       return result;
     }
@@ -393,6 +393,7 @@ export class EngineeringSession {
       timer.unref();
       this.timers.set(key, timer);
     }
+    await restoreCompletedOperation(task,generation.signal);
     task.designIssue = await design(task);
     task.state = task.designIssue ? "DESIGN" : "IMPLEMENTATION";
     await persist(task);
@@ -524,13 +525,17 @@ export class EngineeringSession {
     const key = this.session(ctx);
     const task = await this.tasks.get(key);
     const unavailable = this.unavailable.has(key);
+    // Park only a complete, un-aborted operation before releasing the mission
+    // signal. An interrupted worker must be cancelled instead.
+    if (!unavailable && !terminal.has(task?.state))
+      await parkOperation(task).catch(() => stopOperations(task).catch(() => {}));
+    else await stopOperations(task).catch(() => {});
     this.release(ctx, task);
     this.tasks.delete(key);
     this.unavailable.delete(key);
     this.selections.delete(key);
     this.nativeGoals.delete(key);
     this.blockingContinuations.delete(key);
-    await stopOperations(task).catch(() => {});
     await parkMilestone(task);
     if (task && !unavailable && !terminal.has(task.state)) await persist(task);
   }
@@ -632,7 +637,11 @@ export class EngineeringSession {
     this.verified.delete(task.id);
     delete task.fullGate;
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
-    if (!signal?.aborted && !exhausted(task) && (task.longGate || task.lastOperation?.state === "INTERRUPTED")) return;
+    if (!signal?.aborted && !exhausted(task) && (task.longGate || task.lastOperation?.state === "INTERRUPTED" ||
+        await requiresLongOperation(task,signal))) {
+      task.longGate=true;
+      return;
+    }
     return verify(task, signal, 20000, this.semanticProbe(task));
   }
 

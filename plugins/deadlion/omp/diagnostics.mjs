@@ -104,7 +104,7 @@ export function lspObservation(event, runtime) {
     semanticVerdict(server, event.input.file, output, event.details, runtime) : "INCONCLUSIVE";
   return { source: "omp:lsp", file: event.input.file, server, output,
     status, reason: status === "INCONCLUSIVE" ? (event.input.file.endsWith(".rs") ?
-      "Rust diagnostic completion is not bound to a document version and workspace by the host; review an explicitly approved Cargo check or a host with fresh diagnostics support." :
+      "Rust diagnostic completion is not bound to a document version and workspace by the host; use an operator-approved rust-compiler check or a host with fresh diagnostics support." :
       "Complete fresh diagnostics are unconfirmed") : undefined };
 }
 

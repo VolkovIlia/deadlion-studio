@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, open } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, open } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -42,17 +42,29 @@ export async function reapScratch(root, own = "") {
 export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "deadlion", "scratch")) {
   const rootIdentity = await privateDir(root);
   await reapScratch(root);
-  const directory = await mkdtemp(join(root, "job-"));
   const token = randomUUID();
-  const lease = {schema:2, name:basename(directory), uid, boot:await boot(),
-    parent:{pid:process.pid,start:await startIdentity()}, root:rootIdentity,
-    directory:await privateDir(directory), token};
+  const bootId = await boot(), start = await startIdentity();
+  const directory = join(root,"job-"+token);
+  // Allocate a named staging directory whose creator is identifiable even if
+  // SIGKILL strikes before the lease exists. No evaluator can use this path.
+  const staging = join(root, "init-"+process.pid+"-"+start+"-"+bootId+"-"+token);
+  await mkdir(staging,{mode:0o700});
+  let published = false;
   try {
-    await durableCreate(join(directory,"worker.lock"), "");
-    await durableCreate(join(directory,"lease.json"), JSON.stringify(lease));
+    const lease = {schema:2, name:basename(directory), uid, boot:bootId,
+      parent:{pid:process.pid,start}, root:rootIdentity,
+      directory:await privateDir(staging), token};
+    await durableCreate(join(staging,"worker.lock"), "");
+    await durableCreate(join(staging,"lease.json"), JSON.stringify(lease));
+    const fd = await open(staging,"r");
+    try { await fd.sync(); } finally { await fd.close(); }
+    await rename(staging,directory);
+    published = true;
+    const parent = await open(root,"r");
+    try { await parent.sync(); } finally { await parent.close(); }
   } catch (error) {
     // No worker has been launched yet.
-    await rm(directory,{recursive:true,force:true});
+    await rm(published ? directory : staging,{recursive:true,force:true});
     throw error;
   }
   const scratch = {directory, wrap(argv) {

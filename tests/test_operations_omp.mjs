@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { collectOperation, operationStatus, startOperation } from "../plugins/deadlion/omp/operations.mjs";
+import { collectOperation, operationStatus, parkOperation, restoreCompletedOperation, startOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { cancelOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { registerVerifier } from "../plugins/deadlion/omp/task-verification.mjs";
 
@@ -170,4 +171,113 @@ test("completed but uncollected operation cannot pass after the mission aborts",
   await settle(task, started.id);
   mission.abort();
   await assert.rejects(collectOperation(task, started.id, async () => true), /cancelled during collection/);
+});
+
+
+test("sealed completed operation survives a clean session shutdown and reload", async t => {
+  const { task }=await workspace(t);
+  const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
+  await settle(task,started.id);
+  await parkOperation(task);
+  const saved=JSON.parse(await readFile(join(task.directory,"task.json"),"utf8"));
+  assert.equal(saved.lastOperation.owner,null);
+  assert.equal((await restoreCompletedOperation(saved)).id,started.id);
+  assert.equal((await collectOperation(saved,started.id,async()=>true)).status,"PASS");
+  const collected=JSON.parse(await readFile(join(task.directory,"task.json"),"utf8"));
+  assert.ok(collected.lastOperation.collected);
+  assert.equal(await restoreCompletedOperation(collected),undefined);
+});
+
+test("restored operation cannot reuse evidence when checkout changed", async t=>{
+  const {task,root}=await workspace(t);
+  const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
+  await settle(task,started.id);
+  await parkOperation(task);
+  // Parked operation record and on-disk task pointer still agree.
+  task.fullGate={status:"PASS"};
+  await writeFile(join(root,"candidate"),"different");
+  assert.equal(await restoreCompletedOperation(task),undefined);
+  assert.equal(task.lastOperation.status,"INTERRUPTED");
+  assert.equal(task.fullGate,undefined);
+});
+
+test("pending operations are cancelled rather than parked",async t=>{
+  const {task}=await workspace(t);
+  const started=await startOperation(task,signal=>new Promise(resolve=>{
+    if(signal.aborted)return resolve({status:"CANCELLED"});
+    signal.addEventListener("abort",()=>resolve({status:"CANCELLED"}),{once:true});
+  }));
+  await parkOperation(task);
+  assert.equal((await operationStatus(task,started.id)).status,"CANCELLED");
+  assert.equal(await restoreCompletedOperation(task),undefined);
+});
+
+
+test("process crash after sealing preserves actual gate receipt; restart revalidates it",async t=>{
+  const {root,directory}=await workspace(t);
+  const stateRoot=await mkdtemp(join(tmpdir(),"dl-restart-state-"));
+  t.after(()=>rm(stateRoot,{recursive:true,force:true}));
+  const policy=join(directory,"policy.json"), ready=join(directory,"ready");
+  await writeFile(policy,JSON.stringify({checks:[{name:"candidate",type:"artifact",scope:["candidate"],
+    requirement:"expected candidate bytes",argv:["python3","-c","from pathlib import Path; assert Path('candidate').read_text()=='verified\\n'"]}]}));
+  const evidenceURL=new URL("../plugins/deadlion/omp/evidence.mjs",import.meta.url).href;
+  const gateURL=new URL("../plugins/deadlion/omp/gate.mjs",import.meta.url).href;
+  const operationURL=new URL("../plugins/deadlion/omp/operations.mjs",import.meta.url).href;
+  const code=[
+    "import {writeFile,readFile} from 'node:fs/promises';",
+    "const {openTask}=await import("+JSON.stringify(evidenceURL)+");",
+    "const {verify}=await import("+JSON.stringify(gateURL)+");",
+    "const {startOperation}=await import("+JSON.stringify(operationURL)+");",
+    "const task=await openTask({cwd:"+JSON.stringify(root)+"},'Implement candidate.');",
+    "await writeFile("+JSON.stringify(join(root,"candidate"))+",'verified\\n');",
+    "const operation=await startOperation(task,signal=>verify(task,signal,Infinity));",
+    "while(true){const saved=JSON.parse(await readFile(task.directory+'/task.json'));",
+    "if(saved.lastOperation?.status==='COMPLETE'){await writeFile("+JSON.stringify(ready)+",task.directory);break;}",
+    "await new Promise(r=>setTimeout(r,25));}",
+    "setInterval(()=>{},1000);"
+  ].join("\n");
+  const env={...process.env,XDG_STATE_HOME:stateRoot,DL_ENGINEERING_POLICY:policy};
+  const child=spawn(process.execPath,["--input-type=module","-e",code],{env,stdio:"ignore"});
+  const closed=once(child,"close");
+  t.after(async()=>{child.kill("SIGKILL");await closed;});
+  let taskDir;
+  for(let n=0;n<200;n++){
+    taskDir=await readFile(ready,"utf8").catch(()=>undefined);
+    if(taskDir)break;
+    await new Promise(r=>setTimeout(r,25));
+  }
+  assert.ok(taskDir,"actual verifier did not seal a result");
+  child.kill("SIGKILL");
+  await closed;
+  const task=JSON.parse(await readFile(join(taskDir,"task.json"),"utf8"));
+  const baseline=task.baselineHash;
+  const {collectVerificationOperation}=await import("../plugins/deadlion/omp/task-verification.mjs");
+  const restored=await restoreCompletedOperation(task);
+  assert.equal(restored.id,task.lastOperation.id);
+  const report=await collectVerificationOperation({verified:new Map()},task,restored.id);
+  assert.equal(report.status,"PASS");
+  assert.equal(task.baselineHash,baseline);
+  assert.equal(JSON.parse(await readFile(report.receipt,"utf8")).task,task.id);
+  assert.ok(task.lastOperation.collected);
+});
+
+
+test("approved many-sample declarations bypass the short stop hook",async()=>{
+  const {longContractDeclaration}=await import("../plugins/deadlion/omp/task-verification.mjs");
+  assert.equal(longContractDeclaration({budget:{peak_rss_kib:100000}}),false);
+  assert.equal(longContractDeclaration({relative_budget:{peak_rss_kib:2}}),true);
+  assert.equal(longContractDeclaration({scaling:{dimensions:{n:[1,2,4]}}}),true);
+  assert.equal(longContractDeclaration({budget:{latency_p95_ns:1000}}),true);
+});
+
+test("rejected collected result is retired and same session can start again",async t=>{
+  const {task}=await workspace(t);
+  const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
+  await settle(task,started.id);
+  await assert.rejects(collectOperation(task,started.id,async()=>false),/stale or unverified/);
+  assert.equal((await operationStatus(task,started.id)).status,"INTERRUPTED");
+  assert.equal(task.lastOperation.owner,null);
+  assert.equal(await restoreCompletedOperation(task),undefined);
+  const next=await startOperation(task,async()=>({status:"PASS",receipt:"new.json"}));
+  assert.equal((await collectOperation(task,next.id,async()=>true)).receipt,"new.json");
 });

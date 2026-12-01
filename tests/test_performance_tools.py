@@ -352,3 +352,32 @@ def test_claims_use_actual_heldout_observations_per_distribution(tmp_path, monke
     assert claim_status(claim, {**evidence, "complete": False}, tmp_path) == "NOT VERIFIED"
     workload.write_text("changed")
     assert claim_status(claim, evidence, tmp_path) == "NOT VERIFIED"
+
+
+@pytest.mark.parametrize("number", [__import__("errno").EDQUOT, __import__("errno").ENOSPC])
+@pytest.mark.parametrize("stage", ["scratch_create", "archive_create", "archive_pack", "archive_extract"])
+def test_storage_failure_preserves_errno_and_stage(tmp_path, monkeypatch, number, stage):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    import changed_contracts as module
+    import errno
+    def fail(*args, **kwargs):
+        raise OSError(number, __import__("os").strerror(number))
+    original = module.subprocess.run
+    if stage == "scratch_create":
+        monkeypatch.setattr(module.tempfile, "TemporaryDirectory", fail)
+    elif stage == "archive_create":
+        monkeypatch.setattr(module.tempfile, "TemporaryFile", fail)
+    else:
+        def run(argv, *args, **kwargs):
+            if (stage == "archive_pack" and argv[0] == "git") or (stage == "archive_extract" and argv[0] == "tar"):
+                return fail()
+            if argv[0] == "git":
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return original(argv, *args, **kwargs)
+        monkeypatch.setattr(module.subprocess, "run", run)
+    report = module.evaluate(tmp_path, "HEAD", [])
+    assert report["status"] == "NOT VERIFIED"
+    assert report["failureKind"] == "INFRASTRUCTURE"
+    assert report["stage"] == stage
+    assert report["errno"] == errno.errorcode[number]
+    assert __import__("os").strerror(number) in report["reason"]

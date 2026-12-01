@@ -12,9 +12,11 @@ import { archiveCampaign, checkpoint, finalReceiptStatus, optional, ownerAlive, 
 import { chargeAnalysis, exhausted, executionSnapshot, migrateExecution, operationTimeout, timeLeft } from "./execution.mjs";
 import { revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { reconsiderDeferred } from "./deferred-inputs.mjs";
-import { classifyCandidatePaths, materialize, readBundle, saveCheckpointBytes } from "./candidate-bundle.mjs";
+import { applicationTarget, checkRestoreTemps, classifyCandidatePaths, loadCheckpointBytes,
+  readBundle, replayMaterialization, saveCheckpointBytes, saveDurable } from "./candidate-bundle.mjs";
 
 import { planSource, revisePlan } from "./refactor-plan.mjs";
+import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
 
 const metricsHelper = fileURLToPath(new URL("structural.py", import.meta.url));
@@ -112,10 +114,8 @@ export async function bindMilestone(ctx, id, task, signal) {
     throw new Error("Working tree changed since the last checkpoint");
   const global = await read(join(directory, "global.json"));
   const origin = await read(join(global.baselineTask, "task.json"));
-  if (origin.policyHash !== task.policyHash || JSON.stringify(origin.policy) !== JSON.stringify(task.policy))
+  if (origin.policyHash !== task.policyHash || JSON.stringify(current.artifactPolicy?.initial??origin.policy) !== JSON.stringify(task.policy))
     throw new Error("Campaign engineering policy changed");
-  const missing = unresolvedConstraints(step, task);
-  if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));
   return withCampaignLock(directory, async () => {
     const latest = await read(state(directory));
     const pending = latest.reapplied?.[id];
@@ -126,6 +126,9 @@ export async function bindMilestone(ctx, id, task, signal) {
       throw new Error("Milestone or prerequisite state changed");
     if (await optional(reservation(directory))) throw new Error("A milestone is reserved. Resume or recover it.");
     Object.assign(task, latest.execution);
+    await synchronizeCampaignPolicy(task,latest);
+    const missing = unresolvedConstraints(step, task);
+    if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));
     const structure = applied ? await read(join(pending.directory, "structural-baseline.json")) :
       await captureMilestoneStructure(task, latest, directory, signal);
     const tree = await snapshot(root);
@@ -216,8 +219,12 @@ export async function finalRefactorTask(ctx) {
   if (task.baselineHash !== current.baseline || baseline.source !== current.baseline)
     throw new Error("Original refactoring baseline changed");
   migrateExecution(task);
-  return { ...task, ...current.execution, refactorFinal: directory, missionId: current.id, finalPlanHash: current.planHash,
-    finalCheckpoint: current.checkpoint };
+  // A final comparison uses the latest approved policy, not the policy of an
+  // earlier milestone. Original receipts and checkpoint hashes stay intact.
+  const final={...task,...current.execution,refactorFinal:directory,missionId:current.id,
+    finalPlanHash:current.planHash,finalCheckpoint:current.checkpoint};
+  await synchronizeCampaignPolicy(final,current);
+  return final;
 }
 
 export async function completeMilestone(task, report) {
@@ -281,9 +288,10 @@ async function candidateBundle(ctx, value) {
   if (!current) throw new Error("No active refactoring");
   const entries = Object.entries(current.candidates ?? {}).flatMap(([id, bundles]) => bundles.map(path => [id, path]));
   if (!value) return { root, directory, current, entries };
-  const match = entries.find(([id, path]) => path === value || basename(path).startsWith(value) || id === value);
-  if (!match) throw new Error("Unknown preserved candidate");
-  const [id, path] = match;
+  const matches = entries.filter(([id, path]) => path === value || basename(path).startsWith(value) || id === value);
+  if (!matches.length) throw new Error("Unknown preserved candidate");
+  if (matches.length !== 1) throw new Error("Ambiguous candidate; specify its exact bundle ID");
+  const [id, path] = matches[0];
   const { manifest, blobs } = await readBundle(path);
   if (!manifest.base || digest(JSON.stringify(manifest.base)) !== manifest.checkpoint)
     throw new Error("Preserved candidate does not record its verified base");
@@ -308,13 +316,18 @@ async function reintegrateCandidates(ctx, value) {
 async function applyCandidate(ctx, value) {
   const workspace = await activeRefactor(ctx.cwd);
   return withCampaignLock(workspace.directory, async () => {
-  const { root, directory, current, id, manifest, blobs, plan } = await candidateBundle(ctx, value);
+  const resolved = await candidateBundle(ctx, value);
+  const { root, directory, current, id, path, manifest, plan } = resolved;
   if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
+  const pending = current.reapplied?.[id];
+  if (pending?.status === "PENDING" && pending.bundle === path)
+    return resumeApplication(resolved);
+  if (Object.keys(current.reapplied ?? {}).length) throw new Error("Resolve the pending candidate before applying another");
+  if (current.milestones?.[id] !== "DEFERRED") throw new Error("Only a deferred milestone candidate can be applied");
   if (digest(JSON.stringify(await snapshot(root))) !== current.checkpoint)
     throw new Error("Checkout changed since the checkpoint; reconcile first");
   const conflicts = plan.filter(row => row.status === "CONFLICT").map(row => row.path);
   if (conflicts.length) throw new Error("Candidate conflicts with the checkpoint: " + conflicts.join(", "));
-  if (Object.keys(current.reapplied ?? {}).length) throw new Error("Resolve the pending candidate before applying another");
   const before = await checkpoint(directory, current);
   const origin = await read(join((await read(join(directory, "global.json"))).baselineTask, "task.json"));
   const meter = { ...origin, ...current.execution };
@@ -324,19 +337,44 @@ async function applyCandidate(ctx, value) {
   if (digest(JSON.stringify(await snapshot(root))) !== current.checkpoint)
     throw new Error("Checkout changed while measuring candidate baseline");
   await saveCheckpointBytes(backup, root, before, current.steps[id].scope);
-  await save(join(backup, "structural-baseline.json"), structure);
-  current.reapplied = { [id]: { directory: backup, checkpoint: current.checkpoint, paths: manifest.paths, status: "PENDING" } };
-  await save(state(directory), current);
-  const applicable = new Set(plan.filter(row => row.status === "APPLICABLE").map(row => row.path));
-  await materialize(root, manifest.entries.filter(entry => applicable.has(entry.path)), blobs);
-  const after = await snapshot(root);
-  if (changes(before, after).some(path => !applicable.has(path)) ||
-      !classifyCandidatePaths(manifest.base, manifest.candidate, after, manifest.paths).every(row => ["ALREADY_PRESENT", "UNCHANGED"].includes(row.status)))
-    throw new Error("Candidate application incomplete; preserved checkpoint and candidate require recovery");
-  Object.assign(current.reapplied[id], { source: digest(JSON.stringify(after)), status: "APPLIED" });
-  await save(state(directory), current);
-  return `Candidate applied but not verified. Run /deadlion refactor retry ${id} then verify.`;
+  await saveDurable(join(backup, "structural-baseline.json"), structure);
+  const applicable = plan.filter(row => row.status === "APPLICABLE").map(row => row.path);
+  const target = applicationTarget(before,manifest.candidate,applicable);
+  const entries = manifest.entries.filter(entry=>applicable.includes(entry.path));
+  const token = randomUUID();
+  await checkRestoreTemps(root,entries,token);
+  current.reapplied = { [id]: { directory:backup, checkpoint:current.checkpoint,
+    bundle:path, manifestHash:digest(JSON.stringify(manifest)), paths:manifest.paths,
+    applicable, target:digest(JSON.stringify(target)), token, status:"PENDING" } };
+  await saveDurable(state(directory),current);
+  return resumeApplication(resolved);
   });
+}
+
+async function resumeApplication({root,directory,current,id,path,manifest,blobs}) {
+  const journal = current.reapplied[id];
+  if (journal.status !== "PENDING" || journal.bundle !== path ||
+      journal.checkpoint !== current.checkpoint || journal.manifestHash !== digest(JSON.stringify(manifest)) ||
+      !/^[a-f0-9-]{36}$/.test(journal.token ?? "") ||
+      current.milestones?.[id] !== "DEFERRED" ||
+      !Array.isArray(journal.applicable))
+    throw new Error("Candidate application journal changed; manual recovery required");
+  const backup = await loadCheckpointBytes(journal.directory,current.checkpoint);
+  const before = await checkpoint(directory,current);
+  if (digest(JSON.stringify(backup.tree)) !== digest(JSON.stringify(before)))
+    throw new Error("Candidate checkpoint backup changed");
+  const plan = classifyCandidatePaths(manifest.base,manifest.candidate,before,manifest.paths);
+  if (plan.some(row=>row.status==="CONFLICT") ||
+      JSON.stringify(plan.filter(row=>row.status==="APPLICABLE").map(row=>row.path)) !== JSON.stringify(journal.applicable))
+    throw new Error("Candidate application scope changed");
+  const target = applicationTarget(before,manifest.candidate,journal.applicable);
+  if (digest(JSON.stringify(target)) !== journal.target)
+    throw new Error("Candidate application target changed");
+  const entries = manifest.entries.filter(entry=>journal.applicable.includes(entry.path));
+  const after = await replayMaterialization(root,before,target,entries,blobs,journal.token);
+  Object.assign(journal,{source:digest(JSON.stringify(after)),status:"APPLIED"});
+  await saveDurable(state(directory),current);
+  return `Candidate applied but not verified. Run /deadlion refactor retry ${id} then verify.`;
 }
 
 async function retryCandidate(ctx, value) {
@@ -354,7 +392,7 @@ async function retryCandidate(ctx, value) {
     const source = digest(JSON.stringify(tree));
     const pending = latest.reapplied?.[id];
     if (pending && (pending.status !== "APPLIED" || pending.checkpoint !== latest.checkpoint || pending.source !== source))
-      throw new Error("Pending candidate is incomplete or changed; retain the verified checkpoint and recover manually");
+      throw new Error("Pending candidate is incomplete or changed; repeat /deadlion refactor apply with the same bundle ID to recover, or review conflicting edits.");
     if (!pending && source !== latest.checkpoint)
       throw new Error("Checkout differs from verified checkpoint; apply a preserved candidate first");
     delete latest.blockers?.[id];

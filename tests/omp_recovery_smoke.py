@@ -297,7 +297,23 @@ def bundle_campaign(root, server):
     assert [row["status"] for row in inspected["plan"]].count("APPLICABLE") == len(payload), inspected
     assert not (source / "artifacts/text.txt").exists()
     verified_checkpoint = (json.loads((directory / "plan-state.json").read_bytes()))["checkpoint"]
-    refactor_call(root, source, env, "apply T1")
+    # Crash a disposable verifier process after its first atomic replacement,
+    # after publishing the application journal. Resume through real OMP.
+    crash_plugin = installed_copy(root)
+    bundle_module = crash_plugin / "omp/candidate-bundle.mjs"
+    original = bundle_module.read_text()
+    marker = "      await rename(temporary, full);"
+    assert marker in original
+    bundle_module.write_text(original.replace(marker, marker + '\n      process.kill(process.pid,"SIGKILL");', 1))
+    helper = root / "crash-reintegration.mjs"
+    helper.write_text("import {refactorCommand} from " + json.dumps(str(crash_plugin / "omp/refactor.mjs")) +
+                      ";\nawait refactorCommand('refactor apply T1',{cwd:process.argv[2]});\n")
+    interrupted = subprocess.run(["node", str(helper), str(source)], env=env, capture_output=True, timeout=60)
+    assert interrupted.returncode == -9, interrupted.stderr[-2000:]
+    journal = json.loads((directory / "plan-state.json").read_bytes())
+    assert journal["reapplied"]["T1"]["status"] == "PENDING" and journal["checkpoint"] == verified_checkpoint
+    campaign_command(source, env, session, "/deadlion refactor apply T1")
+    assert json.loads((directory / "plan-state.json").read_bytes())["reapplied"]["T1"]["status"] == "APPLIED"
     for path, data in payload.items():
         assert (source / path).read_bytes() == data, path
     assert (source / "artifacts/tool.py").stat().st_mode & 0o777 == 0o755
@@ -568,6 +584,67 @@ def artifact_policy_revision(root, server):
     assert (directory / "baseline.json").read_bytes() == baseline
     assert receipt.read_bytes() == previous
 
+
+def campaign_artifact_policy(root, server):
+    source, env, session = prepare(root, server)
+    policy = Path(env["DL_ENGINEERING_POLICY"])
+    manifest = "MANIFEST.sha256"
+    (source / manifest).write_text("baseline\n")
+    guard = checks_for(manifest, 1)
+    second = checks_for("candidate", 1)
+    policy.write_text(json.dumps({"maxCorrections":0,"checks":[guard,second]}))
+    (source / "plan.md").write_text(
+        "# Artifact policy\nGoal: Verify both stages without resetting the baseline\nStatus: approved\n\n"+
+        stage("T1",manifest,"Validate manifest","—",guard["name"])+"\n"+
+        stage("T2","candidate","Preserve candidate","T1",second["name"]))
+    campaign_command(source,env,session,"/deadlion refactor start plan.md")
+    directory, = (p for p in (root/"state/deadlion/refactoring").iterdir() if p.is_dir())
+    global_before=(directory/"global.json").read_bytes()
+    initial=json.loads((directory/"plan-state.json").read_bytes())
+    campaign_command(source,env,session,"/deadlion refactor begin T1")
+    verdict=root/"campaign-policy-verdict.json"
+    options={**env,"DL_VERDICT_FILE":str(verdict)}
+    command=["omp","--offline","--no-judge","--no-spotlight","--resume",session,"-p"]
+
+    def run(actions,state):
+        server.steps,server.context,server.calls=actions,[],0
+        result=subprocess.run([*command,"Continue the approved campaign."],cwd=source,env=options,
+                              capture_output=True,text=True,timeout=40)
+        report=json.loads(verdict.read_bytes())
+        assert result.returncode==0 and report["state"]==state,(report,result.stderr[-1500:])
+        return report
+
+    failed=run({0:write(manifest,"stale\n")},"INCOMPLETE")
+    task_dir=root/"state/deadlion"/failed["task"]
+    baseline=(task_dir/"baseline.json").read_bytes()
+    old_receipt=Path(failed["report"]["receipt"])
+    old_bytes=old_receipt.read_bytes()
+    additions=[{"name":"manifest exact","type":"artifact","scope":[manifest],"requirement":"Exact content",
+                "argv":["python3","-c","from pathlib import Path; assert Path('MANIFEST.sha256').read_text()=='ready\\n'"]}]
+    campaign_command(source,env,session,"/deadlion policy propose "+json.dumps(additions))
+    proposed=json.loads((task_dir/"task.json").read_bytes())
+    assert proposed["policyProposal"]["campaign"]["id"]==initial["id"],proposed
+    challenge=subprocess.check_output(["node","--input-type=module","-e",
+        "import {readFileSync} from 'node:fs'; const {policyChallenge}=await import(process.argv[1]); "
+        "const task=JSON.parse(readFileSync(process.argv[2])); console.log(policyChallenge(task,task.policyProposal));",
+        str(PLUGIN/"omp/policy-revision.mjs"),str(task_dir/"task.json")],text=True).strip()
+    campaign_command(source,env,session,"/deadlion policy approve "+challenge)
+    result=run({0:write(manifest,"ready\n")},"VERIFIED")
+    assert result["task"]==failed["task"] and (task_dir/"baseline.json").read_bytes()==baseline
+    assert old_receipt.read_bytes()==old_bytes
+    campaign_command(source,env,session,"/deadlion refactor begin T2")
+    later=run({0:write("candidate","new independent stage\n")},"VERIFIED")
+    later_task=json.loads((root/"state/deadlion"/later["task"]/"task.json").read_bytes())
+    assert later_task["policy"]["checks"][-1]==additions[0]
+    campaign_command(source,env,session,"/deadlion refactor verify")
+    final=json.loads((directory/"final-receipt.json").read_bytes())
+    evidence=json.loads(Path(final["receipt"]).read_bytes())
+    assert final["status"]=="PASS",evidence
+    assert any(c["name"]=="plan: manifest exact" and c["status"]=="PASS" for c in evidence["checks"])
+    assert evidence["baselineHash"]==initial["baseline"]
+    assert evidence["receiptScope"]["mission"]==initial["id"]
+    assert (directory/"global.json").read_bytes()==global_before
+
 def budget_resume(root, server):
     source, env, session = prepare(root, server)
     policy = Path(env["DL_ENGINEERING_POLICY"])
@@ -698,6 +775,13 @@ def verifier_upgrade(root, server):
     installed = installed_copy(root)
     source, env, session = prepare(root, server, installed)
     approval = Path(env["DL_ENGINEERING_POLICY"])
+    # Actual OMP home and custom profile configuration, not synthetic task.json
+    # edits. The new verifier is loaded only after the native process restarts.
+    configs = {root / ".omp/agent/lsp.json",
+               Path(env["PI_CODING_AGENT_DIR"]) / "lsp.json"}
+    for config in configs:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('{"servers":{}}')
     oracle = root / "oracle.txt"
     oracle.write_text("correct")
     check = checks_for("candidate", 1)
@@ -715,6 +799,8 @@ def verifier_upgrade(root, server):
             return "deadlion_verify", {}
         if index == 2:
             update_installation(installed)
+            for config in configs:
+                config.write_text('{"servers":{"ruff":{"disabled":true}}}')
 
     def run(actions, state, calls):
         server.steps, server.context, server.calls = actions, [], 0
@@ -736,6 +822,13 @@ def verifier_upgrade(root, server):
     assert evidence["integration"]["baseline"] == original["tools"]["integration"] != evidence["integration"]["verified"]
     assert any(check["name"] == "plan: candidate 1" and check["status"] == "PASS" for check in evidence["checks"])
     assert stale["report"]["receipt"] != valid["report"]["receipt"]
+    updated = json.loads((path / "task.json").read_bytes())
+    assert updated["deadline"] == original["deadline"]
+    assert updated["maxCorrections"] == original["maxCorrections"]
+    assert updated["goal"] == original["goal"]
+    assert set(updated["inputRevisions"][-1]["changedInputs"]) == {str(p) for p in configs}, updated
+    assert updated["inputRevisions"][-1]["baselineHash"] == original["baselineHash"]
+    assert updated["inputRevisions"][-1]["after"]["integration"] == evidence["integration"]["verified"]
 
     oracle.write_text("changed")
     result = subprocess.run([*command, "/deadlion verify"], cwd=source, env=options,
@@ -833,6 +926,7 @@ if __name__ == "__main__":
                           ("foreign-edit", lambda root, server: campaign(root, server, foreign=True)),
                           ("candidate-bundle", bundle_campaign), ("late-contract", late_contract),
                           ("artifact-policy-revision", artifact_policy_revision),
+                          ("campaign-artifact-policy", campaign_artifact_policy),
                           ("budget", budget_resume), ("native-goal", native_goal), ("import-recovery", import_recovery),
                           ("native-goal-scope-gap", lambda root, server: native_goal(root, server, True)),
                           ("native-goal-verifier-upgrade", lambda root, server: native_goal(root, server, verifier_changed=True)),

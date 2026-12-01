@@ -42,6 +42,7 @@ export function interrupted(task, event) {
 
 export function needsNewTask(task, { milestone, selection, newRequest, nativeGoal }) {
   if (!task || milestone || selection === 'new') return true;
+  if (["continue","resume"].includes(selection)) return false;
   return newRequest && task.state === 'VERIFIED' && (!nativeGoal || task.nativeGoal !== nativeGoal.id);
 }
 
@@ -74,7 +75,7 @@ async function commitIdentity(git, revision) {
     return {revision, parent:fields[1], tree:tree.stdout.trim()};
 }
 
-async function verifiedProof(task, report) {
+async function verifiedProof(task, report, historical = false) {
   if (report?.status !== "PASS" || !report.receipt || !report.receiptHash || !report.verifiedBytes) return;
   try {
     const evidence = await read(report.receipt);
@@ -82,7 +83,8 @@ async function verifiedProof(task, report) {
         evidence.task !== task.id || evidence.baselineHash !== task.baselineHash ||
         evidence.status !== "PASS" || evidence.source !== report.source ||
         evidence.verifiedBytes !== report.verifiedBytes ||
-        JSON.stringify(evidence.policy) !== JSON.stringify(task.policy)) return;
+        ![task.policy,...(historical?(task.policyRevisions??[]).map(row=>row.before):[])]
+          .some(policy=>JSON.stringify(evidence.policy)===JSON.stringify(policy))) return;
     return {receipt:report.receipt, receiptHash:report.receiptHash,
       source:report.source, verifiedBytes:report.verifiedBytes};
   } catch { return; }
@@ -100,7 +102,7 @@ async function provenHead(task, git) {
     const observed = await commitIdentity(git, proof.revision);
     if (!observed || observed.parent !== parent || observed.tree !== proof.tree ||
         proof.parent !== parent || proof.baselineHash !== task.baselineHash ||
-        !await verifiedProof(task, {...proof,status:"PASS"})) return parent;
+        !await verifiedProof(task, {...proof,status:"PASS"},true)) return undefined;
     parent = proof.revision;
   }
   return parent;
