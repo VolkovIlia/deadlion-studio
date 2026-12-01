@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.12] - 2026-12-01
+
 - Keep an existing task valid across OMP upgrades: the runtime version and binary are no longer pinned verification inputs, lifecycle enforcement is decided by the detected APIs instead of a version allowlist, and receipts, donor reuse and campaign comparison bind analyzers, oracles and the Deadlion Core only. Tasks persisted with the old pin continue without requalification, and `tests/omp_runtime_upgrade_smoke.py` reproduces an upgrade through real OMP.
 - Start a fresh task with its own baseline when a new prompt finds the checkout moved since the recorded base (pull, rebase or branch switch) and the delta contains paths the task did not commit; the superseded task, its baseline and every receipt stay byte-identical, and `/deadlion new` is no longer required. `tests/omp_moved_checkout_smoke.py` reproduces the move through real OMP.
 
@@ -147,7 +149,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.11...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.12...HEAD
+[4.6.12]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.12
 [4.6.11]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.11
 [4.6.9]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.9
 [4.6.8]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.8
