@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import test from "node:test";
+import { nativeRustDiagnostics, boundRustReport } from "../plugins/deadlion/omp/rust-diagnostics.mjs";
+
+async function setup(t) {
+  const root=await mkdtemp(join(tmpdir(),"dl-rust-pull-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const file=join(root,"lib.rs"),uri=pathToFileURL(file).href,text="fn main() {}\n";
+  await writeFile(file,text);
+  const client={cwd:root,status:"ready",openFiles:new Map(),activeProgressTokens:new Set(),requestId:1};
+  const state={text,kind:"full",items:[],root,version:0};
+  const config={command:"rust-analyzer"};
+  const api={config:{getConfig:()=>({}),getServersForFile:()=>[["rust-analyzer",config]]},client:{
+    getOrCreateClient:async()=>client,isRustAnalyzerClient:()=>true,foreignCheckout:async()=>undefined,
+    reconcileOpenFilesFromDisk:async()=>{},syncContent:async(_c,_f,content)=>{
+      state.text=content;client.openFiles.set(uri,{version:++state.version});
+    },waitForProjectLoaded:async()=>{},supportsDocumentDiagnostics:()=>true,
+    sendRequest:async(_c,method)=>{
+      client.requestId++;
+      if(method==="rust-analyzer/analyzerStatus")
+        return "Workspaces:\nLoaded 1 packages across 1 workspace.\nWorkspace root folders: "+JSON.stringify([state.root+"/Cargo.toml"])+"\nAnalysis:\nCrates for file 1:\nCrate: fixture\n";
+      if(method==="rust-analyzer/viewFileText")return state.text;
+      if(state.beforeResponse)await state.beforeResponse();
+      return {kind:state.kind,items:state.items};
+    }
+  }};
+  return {root,file,client,state,api,run:()=>nativeRustDiagnostics(root,file,undefined,"omp/19.4.0",api)};
+}
+
+test("native full pull binds exact document version and workspace; summary is insufficient",async t=>{
+  const x=await setup(t);
+  const clean=await x.run();
+  assert.equal(clean.status,"PASS",clean.reason);
+  assert.ok(boundRustReport(clean,x.root,x.file));
+  assert.equal(boundRustReport({...clean,freshness:undefined},x.root,x.file),false);
+  assert.equal(boundRustReport(clean,x.root+"/other",x.file),false);
+  x.state.items=[{severity:1,code:"E0308",message:"mismatched types",range:{start:{line:0,character:0},end:{line:0,character:1}}}];
+  const error=await x.run();
+  assert.equal(error.status,"FAIL");
+  assert.match(error.output,/E0308/);
+  assert.ok(error.freshness.documentVersion>clean.freshness.documentVersion);
+});
+
+test("ready pending, stale text, foreign workspace and non-full pulls fail closed",async t=>{
+  const x=await setup(t);
+  x.client.activeProgressTokens.add("indexing");
+  assert.equal((await x.run()).status,"INCONCLUSIVE");
+  x.client.activeProgressTokens.clear();
+  x.state.root="/foreign";
+  assert.equal((await x.run()).status,"INCONCLUSIVE");
+  x.state.root=x.root;
+  x.state.kind="unchanged";
+  assert.equal((await x.run()).status,"INCONCLUSIVE");
+  x.state.kind="full";
+  x.state.beforeResponse=()=>{x.state.text="stale";};
+  assert.equal((await x.run()).status,"INCONCLUSIVE");
+  x.state.beforeResponse=()=>writeFile(x.file,"fn changed() {}\n");
+  assert.equal((await x.run()).status,"INCONCLUSIVE");
+  x.api.config.getServersForFile=()=>[["other",{command:"other"}]];
+  assert.equal((await x.run()).status,"INCONCLUSIVE");
+});
