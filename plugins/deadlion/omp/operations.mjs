@@ -13,7 +13,7 @@ const identity = task => digest(JSON.stringify({
   id: task.id, baseline: task.baselineHash, policy: task.policy,
   contract: task.approvalHash, tools: task.tools,
 }));
-const source = async task => digest(JSON.stringify(await snapshot(task.cwd)));
+const source = async (task, signal) => digest(JSON.stringify(await snapshot(task.cwd, { signal })));
 export function currentOperation(task) {
   return jobs.get(task?.id)?.record;
 }
@@ -39,7 +39,7 @@ export async function startOperation(task, run, signal) {
   }
   job.promise = (async () => {
     try {
-      job.source = await source(task);
+      job.source = await source(task, controller.signal);
       if (controller.signal.aborted) throw new Error("CANCELLED");
       job.report = await run(controller.signal);
       if (controller.signal.aborted) throw new Error("CANCELLED");
@@ -72,13 +72,13 @@ export async function operationStatus(task, id) {
   if (job.record.status === "PENDING" && job.promise) {
     let timer;
     try {
-      await Promise.race([job.promise, new Promise(resolve => { timer = setTimeout(resolve, 750); })]);
+      await Promise.race([job.promise, new Promise(resolve => { timer = setTimeout(resolve, 5000); })]);
     } finally { clearTimeout(timer); }
   }
   return { ...job.record, alive: job.record.status === "PENDING" };
 }
 
-export async function collectOperation(task, id) {
+export async function collectOperation(task, id, validate) {
   const job = get(task, id);
   if (job.record.status === "PENDING") throw new Error("The operation has not finished");
   await job.promise;
@@ -87,7 +87,8 @@ export async function collectOperation(task, id) {
     throw new Error(job.record.reason || "Operation interrupted or cancelled");
   if (job.identity !== identity(task) || job.source !== await source(task))
     throw new Error("Checkout or verification inputs changed; rerun the same task's gate");
-  if (!job.report?.receipt) throw new Error("The operation did not produce a gate receipt");
+  if (!job.report?.receipt) throw new Error(job.report?.reason || "The operation did not produce a gate receipt");
+  if (validate) await validate(task, job.report);
   task.lastOperation = { ...job.record, receipt: job.report.receipt, collected: Date.now() };
   await persist(task);
   return job.report;
