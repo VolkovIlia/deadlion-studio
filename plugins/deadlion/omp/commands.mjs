@@ -1,9 +1,8 @@
 import { join, resolve } from "node:path";
-import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { analyze, regular, supported } from "./diagnostics.mjs";
-import { approvalHash, changes, inventory, persist, read, save, snapshot, stateHome } from "./evidence.mjs";
+import { approvalHash, changes, effectivePolicy, inventory, persist, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { servers } from "./lsp.mjs";
 import { compatibility } from "./omp-compat.mjs";
 import { setup } from "./setup.mjs";
@@ -105,15 +104,16 @@ async function analyzeChanges(task) {
 }
 
 async function currentStatus(task) {
-  const discovered = await access(join(task.root, ".deadlion", "policy.json")).then(() => true, () => false);
+  const policy = await effectivePolicy(task);
   const latest = task.recovery?.recent.at(-1);
   return [
     `Mission ${task.refactor?.campaign ?? task.missionId ?? task.id} · ${task.state} · ${task.mode}`,
     task.goal && `Goal ${task.goal.slice(0, 240)}`,
     task.refactor && `Milestone ${task.refactor.id} · ${task.refactor.step.title}`,
     `Verification ${task.last?.status ?? "pending"} · ${budgetStatus(task)}`,
-    `Policy: ${task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none")} · ${task.policyFile ?? "no active policy file"}`,
-    discovered && !task.policyFile && !task.policy.setupApproval && "Project .deadlion/policy.json exists but is not automatically approved.",
+    `Policy: ${policy.source} · SHA256 ${policy.hash} · ${policy.operatorFile ?? "no active policy file"}`,
+    `Project policy ${policy.projectPolicy.status}: ${policy.projectPolicy.path}`,
+    policy.projectPolicy.status === "INACTIVE" && "Project policy is not automatically approved. Review /deadlion policy propose for exact additional artifact checks.",
     task.policyRevisions?.length && `Approved additive policy revisions: ${task.policyRevisions.length}`,
     task.lastOperation && `Operation: ${task.lastOperation.status ?? task.lastOperation.state} ${task.lastOperation.id ?? ""}`,
     task.last?.receiptScope && `Verification scope ${task.last.receiptScope.kind} · ` +

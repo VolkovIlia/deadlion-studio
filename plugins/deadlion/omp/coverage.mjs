@@ -50,7 +50,7 @@ function cargoLibraryOnly(claim) {
 }
 
 export function verificationMetadata(path) {
-  return /(?:^|\/)\.deadlion(?:\/|$)/i.test(path) ||
+  return /(?:^|\/)MANIFEST\.sha256$/i.test(path) || /(?:^|\/)\.deadlion(?:\/|$)/i.test(path) ||
     /(?:^|\/)(?:[^/]*[-_.])?(?:receipt|policy|acceptance|verification)(?:[-_.][^/]*)?\.(?:json|jsonl|ya?ml)$/i.test(path) ||
     /(?:^|\/)deadlion-(?:pass|complete|blocker|refactor)(?:[-_.][^/]*)?\.(?:json|jsonl)$/i.test(path);
 }

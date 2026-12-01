@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
+import { approvalHash, changes, digest, effectivePolicy, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
 import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
@@ -729,7 +729,8 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     baselineHash: task.baselineHash, changedPaths: paths };
   const claims = checks.flatMap(check => check.data?.claims ?? []);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
-    verificationContext: verificationContext(task), policySource: task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none"),
+    verificationContext: verificationContext(task), effectivePolicy: await effectivePolicy(task),
+    policySource: task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none"),
     policyRevisions: task.policyRevisions ?? [], route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, verifiedBytes, paths, checks, status,
     inputRevisions: task.inputRevisions ?? [], claims, receiptScope, stableInputs,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
