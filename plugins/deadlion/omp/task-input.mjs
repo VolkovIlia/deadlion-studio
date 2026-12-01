@@ -1,4 +1,4 @@
-import { persist, resumeTask, save } from './evidence.mjs';
+import { digest, persist, resumeTask, save, snapshot } from './evidence.mjs';
 import { exhausted } from './execution.mjs';
 import { execute } from './process.mjs';
 
@@ -57,6 +57,10 @@ export function resumeInput(task, input, { newRequest, terminal, nativeGoal }) {
 // matches the baseline it recorded. Paths the task itself committed stay in
 // scope; anything else makes that baseline stale, and continuing would certify
 // a tree the task never measured.
+export function checkoutBytes(tree) {
+  return digest(JSON.stringify(Object.keys(tree.files).sort().map(path => [path, tree.files[path][1]])));
+}
+
 export async function movedCheckout(task, options = {}) {
   if (!task?.base) return { revision: '', external: [] };
   const git = (...args) => execute(['git', ...args], { cwd: task.root, timeout: 3000, ...options });
@@ -65,22 +69,25 @@ export async function movedCheckout(task, options = {}) {
   if (!revision || revision === task.base) return { revision, external: [] };
   const diff = await git('diff', '--name-only', task.base, revision);
   if (diff.code !== 0) return { revision, external: [] };
-  const own = new Set(task.last?.paths ?? []);
-  return { revision, external: diff.stdout.split('\n').filter(path => path && !own.has(path)) };
+  // A commit of the same previously verified worktree bytes changes HEAD/index,
+  // but does not require a replacement engineering baseline.
+  if (task.lastVerifiedBytes && task.lastVerifiedBytes === checkoutBytes(await snapshot(task.cwd, options)))
+    return { revision, external: [] };
+  return { revision, external: diff.stdout.split('\n').filter(Boolean) };
 }
 
 export async function rejectPrompt(error, ctx, prompt) {
   const reason = error.message;
   showTaskStatus(ctx, 'Deadlion · NOT VERIFIED', reason);
   try {
-    if (process.env.DL_VERDICT_FILE) await save(process.env.DL_VERDICT_FILE, { state: 'INCOMPLETE', reason });
+    if (process.env.DL_VERDICT_FILE) await save(process.env.DL_VERDICT_FILE, { state: 'INCOMPLETE', reason, task: error.task });
   } catch (failure) {
     ctx.ui?.notify("Could not record Deadlion verdict: " + failure.message, "warning");
   }
-  if (error.budget) {
+  if (error.budget || error.checkoutMoved) {
     if (prompt && !ctx.ui?.getEditorText?.()) ctx.ui?.setEditorText?.(prompt);
     ctx.abort?.();
   }
   return { message: { customType: 'deadlion.unavailable', display: false,
-    content: `Deadlion verification unavailable. ${reason} Continue authorized work using native OMP tools. Keep verification pending.` } };
+    content: `Deadlion verification unavailable. ${reason} ` + (error.checkoutMoved ? "Retain the mission and await the operator decision." : "Continue authorized work using native OMP tools. Keep verification pending.") } };
 }
