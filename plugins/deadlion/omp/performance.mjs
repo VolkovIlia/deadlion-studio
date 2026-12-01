@@ -18,7 +18,7 @@ import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateEx
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
-import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
+import { hashTree, measureBaseline, registerVerifier, reusableReceipt, validateOperationReceipt } from "./task-verification.mjs";
 import { collectOperation, currentOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 import { reviseArtifactPolicy } from "./policy-revision.mjs";
@@ -147,6 +147,8 @@ export class EngineeringSession {
   async transition(command, ctx) {
     const key = this.session(ctx);
     if (command === "refactor" || command.startsWith("refactor ")) {
+      const activeTask = await this.taskFor(ctx, "", false, true);
+      if (currentOperation(activeTask)) throw new Error("Collect or cancel the existing verification operation first");
       const check = async task => {
         task.enforcement = lifecycleContext(this.pi, ctx);
         return verify(task, this.signal(ctx), Infinity, this.semanticProbe(task));
@@ -584,10 +586,17 @@ export class EngineeringSession {
   async finalEvidence(task, signal, ctx) {
     const job = currentOperation(task);
     if (job?.status === "PENDING") return;
-    if (job) return collectOperation(task, job.id);
+    if (job) {
+      const report = await collectOperation(task, job.id, (owner, evidence) => validateOperationReceipt(owner, evidence, signal));
+      if (report.status !== "PASS") delete task.fullGate;
+      return report;
+    }
     const previous = this.verified.get(task.id) ?? task.fullGate;
     this.verified.delete(task.id);
-    if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
+    if (!exhausted(task) && await reusableReceipt(task, previous, signal)) {
+      if (previous.status !== "PASS") delete task.fullGate;
+      return previous;
+    }
     const baseline = await read(join(task.directory, "baseline.json"));
     const longGate = task.approved || Object.keys(baseline.files).some(p => /^\.performance\/.*\/contract\.json$/.test(p));
     if (ctx && !signal?.aborted && !exhausted(task) && (longGate ||
