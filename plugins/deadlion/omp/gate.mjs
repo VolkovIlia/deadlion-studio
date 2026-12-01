@@ -44,6 +44,8 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
     const budget = AbortSignal.timeout(Math.max(1, Math.min(5000, timeout)));
     const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget, task.tools?.omp);
     if (!report) return item;
+    if (source !== digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) }))))
+      return { status: "NOT VERIFIED", reason: "Checkout changed during semantic diagnostics" };
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
     if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;
     return observed;
@@ -589,7 +591,8 @@ export async function verifyToolInputs(task, options) {
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
     const configs = new Set(tools.configs ?? []);
-    const benign = changedInputs.every(path => configs.has(path));
+    const benign = changedInputs.every(path => configs.has(path)) &&
+      JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
     if (tools.core !== task.tools.core || !benign) {
       const challenge = requalificationDigest(task, tools, changedInputs);
       const error = new Error("Verification inputs changed (" + differences.join("; ") +
