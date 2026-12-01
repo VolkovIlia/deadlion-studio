@@ -294,14 +294,19 @@ async function reintegrateCandidates(ctx, value) {
 
 async function applyCandidate(ctx, value) {
   const { root, directory, current, id, manifest, blobs, plan } = await candidateBundle(ctx, value);
-  if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
-  if (digest(JSON.stringify(await snapshot(root))) !== current.checkpoint)
-    throw new Error("Checkout changed since the checkpoint; reconcile first");
-  const conflicts = plan.filter(row => row.status === "CONFLICT").map(row => row.path);
-  if (conflicts.length) throw new Error("Candidate conflicts with the checkpoint: " + conflicts.join(", "));
-  const applicable = new Set(plan.filter(row => row.status === "APPLICABLE").map(row => row.path));
-  await materialize(root, manifest.entries.filter(entry => applicable.has(entry.path)), blobs);
-  return `Candidate applied. Run /deadlion refactor retry ${id} then verify.`;
+  return withCampaignLock(directory, async () => {
+    const latest = await read(state(directory));
+    if (latest.id !== current.id || latest.checkpoint !== current.checkpoint || latest.planHash !== current.planHash)
+      throw new Error("Campaign changed before candidate application");
+    if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
+    if (digest(JSON.stringify(await snapshot(root))) !== latest.checkpoint)
+      throw new Error("Checkout changed since the checkpoint; reconcile first");
+    const conflicts = plan.filter(row => row.status === "CONFLICT").map(row => row.path);
+    if (conflicts.length) throw new Error("Candidate conflicts with the checkpoint: " + conflicts.join(", "));
+    const applicable = new Set(plan.filter(row => row.status === "APPLICABLE").map(row => row.path));
+    await materialize(root, manifest.entries.filter(entry => applicable.has(entry.path)), blobs);
+    return `Candidate applied. Run /deadlion refactor retry ${id} then verify.`;
+  });
 }
 
 async function retryCandidate(ctx, value) {
