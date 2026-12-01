@@ -794,7 +794,8 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     confirmed: checks.filter(c => c.status === "PASS").map(c => c.name), deficits: checkDeficits(failures),
     receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,
-      reason:String(c.reason ?? c.output ?? c.data?.reason ?? "").slice(0, 360) })) };
+      reason:String(c.reason ?? c.output ?? c.data?.reason ?? "").slice(0, 360),
+      ...(c.data?.failureKind && {failureKind:c.data.failureKind, stage:c.data.stage, errno:c.data.errno}) })) };
 }
 
 function checkDeficits(failures) {

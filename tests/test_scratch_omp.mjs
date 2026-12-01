@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withScratch, reapScratch } from "../plugins/deadlion/omp/scratch.mjs";
@@ -43,4 +43,32 @@ test("owner SIGKILL terminates scratch supervisor and next owner reaps the direc
     await new Promise(resolve=>setTimeout(resolve,30));
   }
   assert.deepEqual(await readdir(root),["ready"]);
+});
+
+
+test("pre-publication crash leaves only identifiable staging, never unknown files",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"dl-scratch-init-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const boot=(await readFile("/proc/sys/kernel/random/boot_id","utf8")).trim();
+  const stat=await readFile("/proc/self/stat","utf8");
+  const start=stat.slice(stat.lastIndexOf(")")+2).split(" ")[19];
+  const live="init-"+process.pid+"-"+start+"-"+boot+"-12345678-1234-1234-1234-123456789abc";
+  const dead="init-"+process.pid+"-0-"+boot+"-12345678-1234-1234-1234-123456789abd";
+  for(const name of [live,dead,"unrelated","job-abcdef"])await mkdir(join(root,name),{mode:0o700});
+  await writeFile(join(root,dead,"partial"),"unpublished scratch");
+  await reapScratch(root);
+  assert.deepEqual((await readdir(root)).sort(),[live,"unrelated","job-abcdef"].sort());
+});
+
+test("repeated timed out scratch checks do not accumulate checkout copies",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"dl-scratch-repeat-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await writeFile(join(root,"unrelated"),"keep");
+  for(let i=0;i<3;i++){
+    await assert.rejects(withScratch(scratch=>execute(["python3","-c",
+      "import pathlib,time; pathlib.Path('copy').write_bytes(b'x'*1048576); time.sleep(20)"],
+      {scratch,cwd:scratch.directory,timeout:250}),root),/timeout/);
+    await reapScratch(root);
+    assert.deepEqual(await readdir(root),["unrelated"]);
+  }
 });

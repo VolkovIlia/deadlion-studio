@@ -1,5 +1,6 @@
 """Select tracked, approved performance contracts for the working-tree changes."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -165,42 +166,70 @@ def child_evidence(process):
     return report
 
 
-def evaluate(root, revision, selected):
-    reports = []
-    with tempfile.TemporaryDirectory() as tmp:
+def storage_failure(stage, error):
+    return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+            "stage": stage, "errno": errno.errorcode.get(error.errno, str(error.errno)),
+            "reason": f"{stage}: {error}"}
+
+
+def archive_revision(root, revision, tmp):
+    stage = "archive_create"
+    try:
         with tempfile.TemporaryFile() as archive:
+            stage = "archive_pack"
             packed = subprocess.run(["git", "archive", revision], cwd=root, stdout=archive, stderr=subprocess.PIPE)
             if packed.returncode:
                 return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
-                        "stage": "archive_pack", "exitCode": packed.returncode,
+                        "stage": stage, "exitCode": packed.returncode,
                         "reason": packed.stderr.decode(errors="replace")[-4000:] or "archive creation failed"}
+            stage = "archive_extract"
             archive.seek(0)
             unpack = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, capture_output=True, text=True)
             if unpack.returncode:
                 return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
-                        "stage": "archive_extract", "exitCode": unpack.returncode,
+                        "stage": stage, "exitCode": unpack.returncode,
                         "reason": unpack.stderr[-4000:] or "archive extraction failed"}
-        gate = Path(__file__).with_name("dl-perf-gate")
-        for path, impl in selected:
-            r = subprocess.run(
-                [gate, Path(tmp) / path, "--candidate-dir", impl, "--isolated"],
-                capture_output=True,
-                text=True,
+    except OSError as error:
+        return storage_failure(stage, error)
+
+
+def evaluate(root, revision, selected):
+    stage = "scratch_create"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = "archive"
+            failure = archive_revision(root, revision, tmp)
+            if failure:
+                return failure
+            stage = "evaluate"
+            return evaluate_contracts(root, revision, selected, tmp)
+    except OSError as error:
+        return storage_failure(stage, error)
+
+
+def evaluate_contracts(root, revision, selected, tmp):
+    reports = []
+    gate = Path(__file__).with_name("dl-perf-gate")
+    for path, impl in selected:
+        r = subprocess.run(
+            [gate, Path(tmp) / path, "--candidate-dir", impl, "--isolated"],
+            capture_output=True,
+            text=True,
+        )
+        result = child_evidence(r)
+        contract = json.loads((Path(tmp) / path).read_bytes())
+        result["scope"] = {
+            "contract": path,
+            "candidate_root": str(impl.relative_to(root)),
+            "candidate_files": contract["benchmark"].get("candidate_files"),
+            "workload": contract["workload"],
+        }
+        reports.append(result)
+        if r.returncode or result["status"] != "VERIFIED":
+            return dict(
+                status=result["status"],
+                reason=result.get("reason"),
+                approved_revision=revision,
+                contracts=reports,
             )
-            result = child_evidence(r)
-            contract = json.loads((Path(tmp) / path).read_bytes())
-            result["scope"] = {
-                "contract": path,
-                "candidate_root": str(impl.relative_to(root)),
-                "candidate_files": contract["benchmark"].get("candidate_files"),
-                "workload": contract["workload"],
-            }
-            reports.append(result)
-            if r.returncode or result["status"] != "VERIFIED":
-                return dict(
-                    status=result["status"],
-                    reason=result.get("reason"),
-                    approved_revision=revision,
-                    contracts=reports,
-                )
     return dict(status="VERIFIED", approved_revision=revision, contracts=reports)
