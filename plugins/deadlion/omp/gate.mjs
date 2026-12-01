@@ -588,13 +588,24 @@ async function record(checks, options, name, argv, json, env = process.env, cwd)
   return check.status;
 }
 
-function commandEvidence(name, result, json) {
+export function commandEvidence(name, result, json) {
   let status = result.code === 0 ? "PASS" : result.code === 1 ? "FAIL" : "NOT VERIFIED";
-  const data = json ? JSON.parse(result.stdout) : result;
+  let data = result;
+  if (json) {
+    try {
+      data = JSON.parse(result.stdout);
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("expected JSON object");
+    } catch (error) {
+      return { name, status: "NOT VERIFIED", data: result,
+        reason: ("Invalid verifier JSON (exit " + result.code + "): " + error.message +
+          "\n" + (result.stderr || result.stdout || "")).slice(-4000) };
+    }
+  }
   if (json) status = ({ VERIFIED: "PASS", MEASURED: "PASS", ERROR: "FAIL", "PERFORMANCE REGRESSION": "FAIL" })[data.status] ?? data.status;
   if (!["PASS","FAIL","WARNING","INCONCLUSIVE","NOT APPLICABLE","NOT VERIFIED","BLOCKED","CANCELLED"].includes(status) ||
       result.code && ["PASS","WARNING","NOT APPLICABLE"].includes(status)) status = "NOT VERIFIED";
-  return { name, status, data, reason: result.code ? String(data.reason || result.stderr || data.status || result.stdout).slice(-400) : undefined };
+  return { name, status, data, reason: result.code || !["PASS", "WARNING", "NOT APPLICABLE"].includes(status) ?
+    String(data.reason || result.stderr || data.status || result.stdout || "No verdict").slice(-4000) : undefined };
 }
 
 export function requalificationDigest(task, observed, changedInputs) {

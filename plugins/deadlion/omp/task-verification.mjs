@@ -4,7 +4,7 @@ import { withScratch } from "./scratch.mjs";
 import { join, relative, resolve } from "node:path";
 import { execute } from "./process.mjs";
 import { digest, persist, read, save, scripts, snapshot, toolIdentity, verificationContext } from "./evidence.mjs";
-import { verifyToolInputs } from "./gate.mjs";
+import { commandEvidence, verifyToolInputs } from "./gate.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
@@ -85,7 +85,10 @@ async function measureArchivedBaseline(task, original, scratch, signal, tools, s
       chargeAnalysis(task, started);
       await persist(task);
     }
-    const data = JSON.parse(result.stdout);
+    const evidence = commandEvidence("baseline", result, true);
+    if (evidence.status !== "PASS" && evidence.data?.status !== "PERFORMANCE REGRESSION")
+      throw new Error(evidence.reason || "baseline: " + evidence.status);
+    const data = evidence.data;
     if (signal?.aborted || await hashTree(task, {signal}) !== source ||
         toolIdentity(await verifyToolInputs(task, {signal})) !== toolIdentity(tools))
       throw new Error("Verification inputs changed during original baseline measurement");
@@ -123,7 +126,10 @@ export async function measureBaseline(task, signal) {
     chargeAnalysis(task, started);
     await persist(task);
   }
-  const data = JSON.parse(result.stdout);
+  const evidence = commandEvidence("baseline", result, true);
+  if (evidence.status !== "PASS" && evidence.data?.status !== "PERFORMANCE REGRESSION")
+    throw new Error(evidence.reason || "baseline: " + evidence.status);
+  const data = evidence.data;
   if (digest(JSON.stringify(current)) !== await hashTree(task)) throw new Error("workspace changed during baseline measurement");
   if (signal?.aborted || toolIdentity(await verifyToolInputs(task, { signal })) !== toolIdentity(initialTools))
     throw new Error("Verification inputs changed during baseline measurement");

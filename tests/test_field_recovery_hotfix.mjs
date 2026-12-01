@@ -7,3 +7,18 @@ test("quota failure is infrastructure rather than algorithm regression", () => {
     assert.equal(recoveryDecision({}, report).cause, "ENVIRONMENT");
   }
 });
+
+test("malformed or absent verifier JSON retains infrastructure failure and never passes", async () => {
+  const { commandEvidence } = await import("../plugins/deadlion/omp/gate.mjs");
+  for (const stdout of ["", "not JSON", "null", "[]"]) {
+    const report = commandEvidence("approved contracts", {
+      code: 2, stdout, stderr: "tar: Cannot write: Disk quota exceeded"
+    }, true);
+    assert.equal(report.status, "NOT VERIFIED");
+    assert.match(report.reason, /Disk quota exceeded/);
+    assert.equal(recoveryDecision({}, { failures: [report] }).cause, "ENVIRONMENT");
+  }
+  assert.equal(commandEvidence("contract", {code:0, stdout:"{}", stderr:""}, true).status, "NOT VERIFIED");
+  assert.equal(commandEvidence("contract", {code:2, stdout:'{"status":"VERIFIED"}', stderr:""}, true).status, "NOT VERIFIED");
+  assert.equal(commandEvidence("contract", {code:0, stdout:'{"status":"VERIFIED"}', stderr:""}, true).status, "PASS");
+});
