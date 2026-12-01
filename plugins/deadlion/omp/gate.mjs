@@ -264,6 +264,7 @@ export function escalateAlgorithmic(task, checks, area) {
       id: file + ":" + finding.rule + ":" + operation,
       file, rule: finding.rule, growth: finding.growth,
       confirmed: finding.evidenceLevel && !["HEURISTIC", "INCONCLUSIVE"].includes(finding.evidenceLevel),
+      requiresInvestigation: finding.rule === "dl-rust-cross-function-rebuild" && Boolean(finding.growth?.collection),
     };
   });
   task.route.algorithmicOnly ||= wasStandard;
@@ -411,7 +412,7 @@ export function algorithmicDisposition(task, performance, checks = []) {
       check.coverage.resolution === "VERIFIED");
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
-      status: risk.confirmed ? "NOT VERIFIED" : "WARNING",
+      status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
       reason: "Unresolved growth risk: " + risk.file + " / " + (risk.growth?.operation ?? "work"), risk }];
   });
   if (!task.route?.algorithmicOnly && performance === "NOT APPLICABLE")
