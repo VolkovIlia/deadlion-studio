@@ -49,6 +49,7 @@ export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME
   // SIGKILL strikes before the lease exists. No evaluator can use this path.
   const staging = join(root, "init-"+process.pid+"-"+start+"-"+bootId+"-"+token);
   await mkdir(staging,{mode:0o700});
+  let published = false;
   try {
     const lease = {schema:2, name:basename(directory), uid, boot:bootId,
       parent:{pid:process.pid,start}, root:rootIdentity,
@@ -58,11 +59,12 @@ export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME
     const fd = await open(staging,"r");
     try { await fd.sync(); } finally { await fd.close(); }
     await rename(staging,directory);
+    published = true;
     const parent = await open(root,"r");
     try { await parent.sync(); } finally { await parent.close(); }
   } catch (error) {
     // No worker has been launched yet.
-    await rm(staging,{recursive:true,force:true});
+    await rm(published ? directory : staging,{recursive:true,force:true});
     throw error;
   }
   const scratch = {directory, wrap(argv) {

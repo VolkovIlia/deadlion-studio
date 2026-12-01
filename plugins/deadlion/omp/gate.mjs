@@ -415,6 +415,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
   const code = paths.filter(p => !documentation(p));
   if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
+  applyRustCompilerEvidence(checks);
   const performance = await checkContracts(task, paths, checks, run, current, tools, options);
   bindAlgorithmicChecks(task, checks, area);
   if (task.designIssue) checks.push({ name: "design", status: "BLOCKED", reason: task.designIssue });
@@ -480,6 +481,7 @@ async function approvedCommands(task, checks, run, area) {
     await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
+    else if (step.type === "rust-compiler") bindRustCompilerEvidence(result,step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
@@ -488,6 +490,48 @@ async function approvedCommands(task, checks, run, area) {
   const composed = composeTestEvidence(task.policy, checks);
   checks.push(...composed);
   bindComposedPolicyTests(task.policy, checks, composed);
+}
+
+// Native Cargo JSON distinguishes a completed compiler invocation from
+// an empty success exit. Scope is an explicit operator attestation, not proof
+// that every possible cfg or editor buffer was compiled.
+export function bindRustCompilerEvidence(result, step) {
+  let records;
+  try {
+    records = (result.data?.stdout ?? "").split("\n").filter(line=>line.trim()).map(line=>JSON.parse(line));
+  } catch { records = []; }
+  const finished = records.filter(row=>row.reason==="build-finished");
+  const targets = records.filter(row=>row.reason==="compiler-artifact" && row.target?.src_path);
+  const complete = result.status==="PASS" && result.data?.code===0 &&
+    finished.length===1 && finished[0].success===true && targets.length>0 &&
+    !records.some(row=>row.reason==="compiler-message" && row.message?.level==="error");
+  result.coverage = {type:"semantic-equivalent",exact:true,paths:step.scope,
+    server:step.server,argv:step.argv,scopeBasis:"operator-approved Cargo target scope",
+    completed:complete,targets:targets.map(row=>({package:row.package_id,source:row.target.src_path,fresh:row.fresh}))};
+  if (!complete && result.status==="PASS") {
+    result.status="NOT VERIFIED";
+    result.reason="No completed Cargo JSON build and target evidence";
+  }
+}
+
+export function applyRustCompilerEvidence(checks) {
+  for (const check of checks) {
+    if (!check.name.startsWith("lsp ") || !["INCONCLUSIVE","NOT VERIFIED"].includes(check.status)) continue;
+    const path = check.name.slice(4);
+    if (!path.endsWith(".rs")) continue;
+    const required = check.requiredServers ?? [];
+    if (required.some(server=>server!=="rust-analyzer") ||
+        check.server && check.server!=="rust-analyzer") continue;
+    const evidence = checks.find(row=>row.status==="PASS" && row.coverage?.type==="semantic-equivalent" &&
+      row.coverage.completed && row.coverage.server==="rust-analyzer" && row.coverage.paths.includes(path));
+    if (!evidence) continue;
+    // Keep the original LSP observation explicitly unverified. Only the
+    // operator-approved substitute is accepted for this gate obligation.
+    check.lspStatus=check.status;
+    check.status="PASS";
+    check.equivalentEvidence=evidence.name;
+    check.reason="Operator-approved Cargo compiler check passed; Rust LSP freshness remains unverified";
+  }
 }
 
 // An algorithmic finding is discharged only by a measurement the approved
