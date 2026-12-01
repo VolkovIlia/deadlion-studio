@@ -241,6 +241,7 @@ async function operation(controller, task, ctx, args, signal, missionSignal) {
 }
 
 export async function collectVerificationOperation(controller, task, id, signal, waitMs) {
+  const owned = activeOperation(task)?.id === id;
   try {
     return await collectOperation(task, id, async (value, inner) => {
       if (value.purpose && task.baselineReceipt === value.receipt)
@@ -249,10 +250,12 @@ export async function collectVerificationOperation(controller, task, id, signal,
       return reusableReceipt(task, value, inner, true);
     }, signal, waitMs);
   } catch (error) {
-    controller.verified.delete(task.id);
-    delete task.fullGate;
-    if (task.lastOperation?.kind === "baseline") delete task.baselineReceipt;
-    await persist(task);
+    if (owned && !activeOperation(task)) {
+      controller.verified.delete(task.id);
+      delete task.fullGate;
+      if (task.lastOperation?.kind === "baseline") delete task.baselineReceipt;
+      await persist(task);
+    }
     throw error;
   }
 }

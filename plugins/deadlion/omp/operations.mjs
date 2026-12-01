@@ -95,19 +95,42 @@ export async function collectOperation(task, id, validate, signal, waitMs = 1000
     }
   }
   const record = job.record;
-  if (record.status === "PENDING" || signal?.aborted)
-    return { status: "NOT VERIFIED", operation: { id, state: "PENDING" } };
+  const pending = () => ({ status: "NOT VERIFIED", operation: { id, state: "PENDING" } });
+  if (record.status === "PENDING" || signal?.aborted) return pending();
+  if (job.collecting) return pending();
+  job.collecting = true;
+  let retain = false;
+  const ensureOwned = () => {
+    if (jobs.get(key(task)) !== job || job.controller.signal.aborted)
+      throw new Error("Operation cancelled during collection");
+  };
   try {
     await job.done;
+    ensureOwned();
     if (record.status !== "COMPLETE") throw new Error(record.reason ?? record.status);
     if (record.identity !== identity(task) || record.source !== digest(JSON.stringify(await snapshot(task.cwd, { signal }))))
       throw new Error("Operation inputs or checkout changed");
-    if (typeof validate !== "function" || !await validate(record.report, signal))
-      throw new Error("Completed operation evidence is stale or unverified");
+    const valid = typeof validate === "function" && await validate(record.report, signal);
+    ensureOwned();
+    if (signal?.aborted) { retain = true; return pending(); }
+    if (!valid) throw new Error("Completed operation evidence is stale or unverified");
     task.lastOperation = { ...record, collected: Date.now() };
     await persist(task);
+    ensureOwned();
     return record.report;
-  } finally { jobs.delete(key(task)); }
+  } catch (error) {
+    // Polling/collection is itself an OMP tool call. Its local abort must not
+    // consume an otherwise completed operation or invalidate its evidence.
+    if (signal?.aborted && jobs.get(key(task)) === job &&
+        !job.controller.signal.aborted && record.status === "COMPLETE") {
+      retain = true;
+      return pending();
+    }
+    throw error;
+  } finally {
+    job.collecting = false;
+    if (!retain && jobs.get(key(task)) === job) jobs.delete(key(task));
+  }
 }
 
 export async function cancelOperation(task, id) {

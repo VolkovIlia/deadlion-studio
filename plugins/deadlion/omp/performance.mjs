@@ -550,6 +550,10 @@ export class EngineeringSession {
           " is pending. Use deadlion_verify action=operation op=collect id=" + job.id +
           " (or cancel explicitly). Do not change files while it is active." };
         const report = await collectVerificationOperation(this, task, job.id, this.signal(ctx, event.signal), 0);
+        if (report.operation?.state === "PENDING") {
+          if (interrupted(task, event)) { await stopOperations(task); return await outcome(task, ctx); }
+          return { decision: "block", reason: "Collection pending; retry deadlion_verify action=operation op=collect id=" + job.id };
+        }
         if (report.purpose) return { decision: "block", reason: "Baseline operation collected; run deadlion_verify for the current candidate." };
         task.last = report;
       } else {

@@ -121,3 +121,44 @@ test("mission cancellation terminates the owned operation without collecting a v
   assert.equal(status.status,"CANCELLED");
   await assert.rejects(collectOperation(task,job.id,async()=>true),/CANCELLED|Cancelled/);
 });
+
+test("local collection abort does not discard a completed operation", async t => {
+  const { task } = await workspace(t);
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }));
+  await settle(task, started.id);
+  const caller = new AbortController();
+  const first = await collectOperation(task, started.id, async () => {
+    caller.abort();
+    return false;
+  }, caller.signal);
+  assert.equal(first.operation.state, "PENDING");
+  assert.equal((await operationStatus(task, started.id)).status, "COMPLETE");
+  assert.equal((await collectOperation(task, started.id, async () => true)).status, "PASS");
+});
+
+test("cancel during collection cannot return PASS", async t => {
+  const { task } = await workspace(t);
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }));
+  await settle(task, started.id);
+  await assert.rejects(collectOperation(task, started.id, async () => {
+    await cancelOperation(task, started.id);
+    return true;
+  }), /cancelled during collection/);
+  assert.equal((await operationStatus(task, started.id)).status, "CANCELLED");
+});
+
+test("foreign collection request preserves the current baseline and live result", async t => {
+  const { task } = await workspace(t);
+  const { collectVerificationOperation } = await import("../plugins/deadlion/omp/task-verification.mjs");
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }),
+    undefined, "baseline");
+  await settle(task, started.id);
+  task.baselineReceipt = "baseline.json";
+  task.fullGate = { status: "PASS" };
+  const controller = { verified: new Map([[task.id, task.fullGate]]) };
+  await assert.rejects(collectVerificationOperation(controller, task, "not-an-operation"), /Unknown operation/);
+  assert.equal(task.baselineReceipt, "baseline.json");
+  assert.equal(task.fullGate.status, "PASS");
+  assert.equal(controller.verified.get(task.id).status, "PASS");
+  await cancelOperation(task, started.id);
+});
