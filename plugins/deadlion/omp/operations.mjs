@@ -146,6 +146,7 @@ export async function cancelOperation(task, id) {
   await save(pathFor(task, id), record);
   task.lastOperation = record;
   delete task.fullGate;
+  delete task.contractEvidence;
   if (record.kind === "baseline") delete task.baselineReceipt;
   await persist(task);
   return record;
