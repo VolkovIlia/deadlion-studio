@@ -7,7 +7,7 @@ export const contains = (scope, path) => scope === "." || scope === path || path
 
 // Stable invariant obligations. Detection maps a risk class to one or more of these;
 // an approved plan check maps each obligation to the exact executed test identity.
-export const OBLIGATIONS = ["terminal_state_absorption", "queue_occupancy", "loss_resync",
+export const OBLIGATIONS = ["retry_phase_index_consistency", "terminal_state_absorption", "queue_occupancy", "loss_resync",
   "persistence_revision_continuity"];
 export const scopeList = paths => Array.isArray(paths) && paths.length > 0 && paths.every(p =>
   typeof p === "string" && p.length > 0 && !p.includes("\\") && !p.includes("\0") &&
