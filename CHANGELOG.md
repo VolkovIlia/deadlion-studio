@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.16] - 2026-12-01
+
+### Verification and recovery
+
+- Recover durably sealed verification results across OMP restarts; revalidate receipts against the original mission, source, policy and verifier inputs. Interrupted or cancelled work is not a completed measurement.
+- Route approved many-sample contracts through the long-operation path; retain independently validated performance measurements across unrelated artifact repairs.
+- Journal checkpoint restoration and candidate reintegration; preserve exact bytes, file modes and index state, and refuse conflicting changes.
+- Reap owned scratch and abandoned allocation staging; preserve EDQUOT and ENOSPC diagnostics with archive failure stages.
+- Preserve verified commit ancestry and legacy mission baselines during configuration repairs and verifier upgrades.
+- Support operator-approved additive artifact checks in standalone tasks and campaigns, preserving earlier receipts and requiring cumulative verification under the revised policy.
+
+### Algorithmic and semantic evidence
+
+- Extend bounded Rust call-path analysis and require scoped executable growth evidence across relevant distributions.
+- Add native Rust regression fixtures for five stateful and loss-sensitive invariants.
+- Bind completed scaling evidence to immutable inputs and separate finite measured growth from mathematical claims.
+- Select approved performance contracts by reviewed dependency scope; verify acceptance metadata independently.
+- Keep summary-only Rust LSP diagnostics inconclusive; permit an explicit scoped Cargo compiler substitute without claiming LSP freshness.
+
+Includes [PR #48](https://github.com/VolkovIlia/deadlion-studio/pull/48), [PR #49](https://github.com/VolkovIlia/deadlion-studio/pull/49) and [PR #50](https://github.com/VolkovIlia/deadlion-studio/pull/50).
+
+Validation: PR #49 passed both full CI matrices (42 successful jobs each); several intermediate PR #50 revisions also passed. Publication is gated on CI for this release commit. Skipped isolation tests are not executed evidence. The original local PianoSteno mission and native clean Rust LSP freshness remain unverified; remaining issue acceptance criteria are not automatically closed.
+
 ## [4.6.15] - 2026-12-01
 
 - Consolidate verification recovery: retain unfinished missions on unexpected checkout movement, collect session-owned long checks through the public tool, and manage verifier-owned scratch separately from project files.
