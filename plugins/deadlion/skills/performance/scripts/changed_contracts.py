@@ -83,7 +83,7 @@ def changed_paths(root, revision):
 
 
 def selected_contracts(root, revision, approved, changed):
-    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE") == "1"
+    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "0")
     selected = []
     for path in approved:
         c = json.loads(git("show", revision + ":" + path, cwd=root))
@@ -104,9 +104,21 @@ def selected_contracts(root, revision, approved, changed):
             ]
         if s := c.get("scaling"):
             names = [*names, *s["implementations"][c["choice"]]["files"]]
-        if project_scope or any(Path(f).is_relative_to(directory) for f in changed) or changed & {
-            str(impl / f) for f in names
-        }:
+        dependencies = c["benchmark"].get("dependency_paths")
+        # Only an explicitly approved complete dependency declaration can narrow
+        # a non-documentation change; legacy contracts keep conservative behavior.
+        if dependencies is not None:
+            if (not isinstance(dependencies, list) or not dependencies or any(
+                not isinstance(p, str) or not p or Path(p).is_absolute()
+                or ".." in Path(p).parts or str(Path(p)) != p for p in dependencies
+            )):
+                raise ValueError(f"invalid dependency_paths: {path}")
+        relevant = any(Path(f).is_relative_to(directory) for f in changed) or any(
+            Path(f).is_relative_to(impl / name) for f in changed for name in names
+        )
+        relevant |= any(Path(f).is_relative_to(p) for f in changed for p in dependencies or [])
+        full = project_scope == "1" or (project_scope == "auto" and dependencies is None)
+        if full or relevant:
             if not (root / path).is_file():
                 raise ValueError(f"approved contract removed: {path}")
             selected.append((path, root / impl))
