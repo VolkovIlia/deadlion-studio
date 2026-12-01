@@ -21,7 +21,7 @@ import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
 import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
-import { activeOperation, startOperation, stopOperations } from "./operations.mjs";
+import { activeOperation, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -393,6 +393,7 @@ export class EngineeringSession {
       timer.unref();
       this.timers.set(key, timer);
     }
+    await restoreCompletedOperation(task,generation.signal);
     task.designIssue = await design(task);
     task.state = task.designIssue ? "DESIGN" : "IMPLEMENTATION";
     await persist(task);
@@ -524,13 +525,17 @@ export class EngineeringSession {
     const key = this.session(ctx);
     const task = await this.tasks.get(key);
     const unavailable = this.unavailable.has(key);
+    // Park only a complete, un-aborted operation before releasing the mission
+    // signal. An interrupted worker must be cancelled instead.
+    if (!unavailable && !terminal.has(task?.state))
+      await parkOperation(task).catch(() => stopOperations(task));
+    else await stopOperations(task).catch(() => {});
     this.release(ctx, task);
     this.tasks.delete(key);
     this.unavailable.delete(key);
     this.selections.delete(key);
     this.nativeGoals.delete(key);
     this.blockingContinuations.delete(key);
-    await stopOperations(task).catch(() => {});
     await parkMilestone(task);
     if (task && !unavailable && !terminal.has(task.state)) await persist(task);
   }

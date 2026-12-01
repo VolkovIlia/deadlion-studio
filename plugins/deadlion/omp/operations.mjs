@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { digest, persist, read, save, snapshot } from "./evidence.mjs";
 import { exhausted, timeLeft } from "./execution.mjs";
-import { ownerAlive } from "./refactor-state.mjs";
+import { ownerAlive, ownerIdentity, withCampaignLock } from "./refactor-state.mjs";
+import { saveDurable } from "./candidate-bundle.mjs";
 
-// A job belongs to this OMP process/session. Never detach an unowned evaluator.
-// After a restart a pending manifest is interrupted, not a completed sample.
+// Running evaluators always belong to one process. A completed receipt may
+// survive process loss, but a pending run is never treated as a sample.
 const jobs = new Map();
 const key = task => task?.directory;
 const pathFor = (task, id) => {
@@ -28,11 +29,11 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
   const job = { controller, record: { id, task: task.id, kind, status: "PENDING" } };
   jobs.set(key(task), job);
   try {
-    Object.assign(job.record, { identity: identity(task),
+    Object.assign(job.record, { schema: 2, owner: await ownerIdentity(), identity: identity(task),
       source: digest(JSON.stringify(await snapshot(task.cwd, { signal: missionSignal }))),
       started: Date.now() });
     task.operations = [...task.operations ?? [], id];
-    await save(pathFor(task, id), job.record);
+    await saveDurable(pathFor(task, id), job.record);
     task.lastOperation = job.record;
     await persist(task);
   } catch (error) {
@@ -57,13 +58,70 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
     } finally {
       clearTimeout(timer);
       task.lastOperation = job.record;
-      await save(pathFor(task, id), job.record);
+      await saveDurable(pathFor(task, id), job.record);
       await persist(task);
     }
   })();
   // Observe errors even if OMP stops before the next collect call.
   job.done.catch(() => {});
   return job.record;
+}
+
+// Restore only a sealed, uncollected result from this exact task. The durable
+// operation manifest and task pointer must agree. A live owner is never stolen.
+export async function restoreCompletedOperation(task, missionSignal) {
+  const pointer = task?.lastOperation;
+  if (!pointer?.id || pointer.collected || pointer.schema !== 2 || activeOperation(task)) return;
+  return withCampaignLock(join(task.directory,"operation-recovery"), async () => {
+    if (activeOperation(task)) return;
+    const record = await read(pathFor(task,pointer.id));
+    if (record.owner && await ownerAlive(record.owner))
+      throw new Error("Verification operation still belongs to another live process");
+    const complete = record.status === "COMPLETE" && record.task === task.id &&
+      !record.collected && record.report?.receipt && record.report.status !== "CANCELLED" &&
+      digest(JSON.stringify(record)) === digest(JSON.stringify(pointer)) &&
+      record.identity === identity(task) && !missionSignal?.aborted && !exhausted(task) &&
+      !["CANCELLED","VERIFIED"].includes(task.state);
+    const matches = complete && record.source === digest(JSON.stringify(await snapshot(task.cwd,{signal:missionSignal})));
+    if (!matches) {
+      // No uncollected or interrupted worker can leave a reusable fullGate.
+      delete task.fullGate;
+      delete task.contractEvidence;
+      if (record.kind === "baseline") delete task.baselineReceipt;
+      task.lastOperation = {...record,status:"INTERRUPTED",owner:null,
+        reason:"Prior operation incomplete, stale or not durably sealed"};
+      await saveDurable(pathFor(task,record.id),task.lastOperation);
+      task.longGate = true;
+      await persist(task);
+      return;
+    }
+    const controller = new AbortController();
+    const signal = missionSignal ? AbortSignal.any([controller.signal,missionSignal]) : controller.signal;
+    const claimed = {...record,owner:await ownerIdentity()};
+    // Persist the claim before exposing it; another process cannot claim it
+    // while this owner is alive. Collection still revalidates the receipt.
+    await saveDurable(pathFor(task,record.id),claimed);
+    task.lastOperation = claimed;
+    await persist(task);
+    jobs.set(key(task),{controller,signal,record:claimed,done:Promise.resolve()});
+    return claimed;
+  });
+}
+
+// On a clean session shutdown retain a completed result, not a live evaluator.
+export async function parkOperation(task) {
+  const job = task && jobs.get(key(task));
+  if (!job) return;
+  if (job.record.status !== "COMPLETE" || job.signal?.aborted || job.collecting)
+    return cancelOperation(task,job.record.id);
+  await job.done;
+  if (job.signal?.aborted || jobs.get(key(task)) !== job)
+    throw new Error("Verification ownership changed while parking");
+  const parked = {...job.record,owner:null};
+  await saveDurable(pathFor(task,parked.id),parked);
+  task.lastOperation = parked;
+  await persist(task);
+  jobs.delete(key(task));
 }
 
 export async function operationStatus(task, id) {
@@ -143,7 +201,7 @@ export async function cancelOperation(task, id) {
   await job.done.catch(() => {});
   jobs.delete(key(task));
   const record = { ...job.record, status: "CANCELLED" };
-  await save(pathFor(task, id), record);
+  await saveDurable(pathFor(task, id), record);
   task.lastOperation = record;
   delete task.fullGate;
   delete task.contractEvidence;
@@ -155,6 +213,18 @@ export async function cancelOperation(task, id) {
 export async function stopOperations(task) {
   const job = task && jobs.get(key(task));
   if (job) await cancelOperation(task, job.record.id);
+  else if (task?.lastOperation?.schema === 2 && !task.lastOperation.collected &&
+      ["PENDING","COMPLETE"].includes(task.lastOperation.status)) {
+    const record = await read(pathFor(task,task.lastOperation.id));
+    if (!record.owner || !await ownerAlive(record.owner)) {
+      task.lastOperation = {...record,status:"CANCELLED",owner:null};
+      delete task.fullGate;
+      delete task.contractEvidence;
+      if (record.kind === "baseline") delete task.baselineReceipt;
+      await saveDurable(pathFor(task,record.id),task.lastOperation);
+      await persist(task);
+    }
+  }
   for (const id of task?.operations ?? []) {
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;
     const legacy = await read(join(task.directory, "operations", id, "manifest.json")).catch(() => undefined);

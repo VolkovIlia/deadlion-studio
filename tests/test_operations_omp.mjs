@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { collectOperation, operationStatus, startOperation } from "../plugins/deadlion/omp/operations.mjs";
+import { collectOperation, operationStatus, parkOperation, restoreCompletedOperation, startOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { cancelOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { registerVerifier } from "../plugins/deadlion/omp/task-verification.mjs";
 
@@ -170,4 +170,42 @@ test("completed but uncollected operation cannot pass after the mission aborts",
   await settle(task, started.id);
   mission.abort();
   await assert.rejects(collectOperation(task, started.id, async () => true), /cancelled during collection/);
+});
+
+
+test("sealed completed operation survives a clean session shutdown and reload", async t => {
+  const { task }=await workspace(t);
+  const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
+  await settle(task,started.id);
+  await parkOperation(task);
+  const saved=JSON.parse(await readFile(join(task.directory,"task.json"),"utf8"));
+  assert.equal(saved.lastOperation.owner,null);
+  assert.equal((await restoreCompletedOperation(saved)).id,started.id);
+  assert.equal((await collectOperation(saved,started.id,async()=>true)).status,"PASS");
+  const collected=JSON.parse(await readFile(join(task.directory,"task.json"),"utf8"));
+  assert.ok(collected.lastOperation.collected);
+  assert.equal(await restoreCompletedOperation(collected),undefined);
+});
+
+test("restored operation cannot reuse evidence when checkout changed", async t=>{
+  const {task,root}=await workspace(t);
+  const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
+  await settle(task,started.id);
+  await parkOperation(task);
+  task.fullGate={status:"PASS"};
+  await writeFile(join(root,"candidate"),"different");
+  assert.equal(await restoreCompletedOperation(task),undefined);
+  assert.equal(task.lastOperation.status,"INTERRUPTED");
+  assert.equal(task.fullGate,undefined);
+});
+
+test("pending operations are cancelled rather than parked",async t=>{
+  const {task}=await workspace(t);
+  const started=await startOperation(task,signal=>new Promise(resolve=>{
+    if(signal.aborted)return resolve({status:"CANCELLED"});
+    signal.addEventListener("abort",()=>resolve({status:"CANCELLED"}),{once:true});
+  }));
+  await parkOperation(task);
+  assert.equal((await operationStatus(task,started.id)).status,"CANCELLED");
+  assert.equal(await restoreCompletedOperation(task),undefined);
 });
