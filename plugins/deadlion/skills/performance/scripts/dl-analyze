@@ -135,7 +135,7 @@ def arguments():
 
 def call_path_findings(root, files):
     helper = Path(__file__).resolve().with_name("call_paths.py")
-    result = subprocess.run([sys.executable, helper, str(root), *files], capture_output=True, text=True, timeout=60)
+    result = subprocess.run([sys.executable, helper, "--context", str(root), *files], capture_output=True, text=True, timeout=60)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "call path analysis failed")
     report = json.loads(result.stdout)
@@ -145,7 +145,8 @@ def call_path_findings(root, files):
     for item in report["findings"]:
         rows.append(dict(source="call-paths", file=item["file"], line=item["line"], rule=item["rule"],
                          severity="WARNING", confidence="heuristic", category="algorithmic",
-                         growth=item["growth"],
+                         growth=item["growth"], symbol=item.get("symbol"),
+                         related_files=item.get("related_files", []), witness=item.get("witness", []),
                          range=dict(startLine=item["line"], startColumn=0, endLine=item["line"],
                                     endColumn=0, unit="call path"),
                          explanation="Repeated " + item["growth"]["boundary"] + " may traverse " + item["collection"] +

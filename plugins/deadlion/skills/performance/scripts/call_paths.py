@@ -7,13 +7,14 @@ is never presented as proof that the path is cheap.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
 from collections import deque
 from pathlib import Path
 
-LIMITS = {"depth": 4, "nodes": 64, "seconds": 60}
+LIMITS = {"depth": 4, "nodes": 64, "seconds": 60, "context_files": 128, "context_bytes": 4 << 20}
 RULE = "dl-rust-cross-function-rebuild"
 
 RULES = """id: dl-method
@@ -24,19 +25,29 @@ rule:
 id: dl-call
 language: Rust
 rule:
-  pattern: $RECV.$METHOD($$$ARGS)
+  pattern: $RECV.$METHOD($$ARGS)
+---
+id: dl-trial-loop
+language: Rust
+rule:
+  kind: for_expression
 """
 
-PUSH = re.compile(r"self\.(\w+)\.push\(")
+PUSH = re.compile(r"self\.(\w+)\.(?:push|push_str|insert|insert_str|append|extend|extend_from_slice)\s*\(")
 READS = (
     re.compile(r"for\s+[\w\s,()&*]+?\s+in\s+&self\.(\w+)"),
     re.compile(r"self\.(\w+)\.clone\("),
-    re.compile(r"self\.(\w+)\.iter\("),
+    re.compile(r"self\.(\w+)\.(?:iter|chars|bytes|values|keys)\s*\([^)]*\)\s*\.(?:collect|count|sum|fold|for_each|try_fold|all|any)\s*\("),
+    re.compile(r"for\s+[\w\s,()&*]+?\s+in\s+self\.(\w+)\.(?:iter|chars|bytes|values|keys)\s*\("),
 )
 SELF_CALL = re.compile(r"self\.(\w+)\(")
 BORROW_CALL = re.compile(r"\b(\w+)\s*\(\s*&self\.(\w+)\b")
 FUNC = re.compile(r"\bfn\s+(\w+)\s*(?:<[^{}]*?>)?\s*\(([^)]*)\)")
-PARAM = re.compile(r"\b(\w+)\s*:")
+PARAM = re.compile(r"\b(\w+)\s*:(?!:)")
+RESET = re.compile(r"self\.(\w+)\.(?:clear|truncate)\s*\(")
+TRIAL = re.compile(r"\b(\w+)\s*\(\s*(\w+)(?:\s*,\s*(\w+))?\s*\)")
+CONSTANT_LOOP = re.compile(r"^for\b[^{}]*?\bin\s+\d+\s*\.\.=?(?:\s*)\d+\s*\{")
+
 
 
 def matches(files):
@@ -49,6 +60,35 @@ def matches(files):
     if result.returncode not in (0, 1):
         raise ValueError(result.stderr.strip() or "ast-grep failed")
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+
+
+def project_context(root, requested):
+    """Bounded tracked Rust context; never walk build outputs or symlinked trees."""
+    requested = [Path(p).resolve() for p in requested]
+    probe = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True, timeout=3)
+    if probe.returncode:
+        return [str(p) for p in requested], False
+    root = Path(probe.stdout.strip()).resolve()
+    listing = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--", "*.rs"], timeout=3)
+    paths = [root / os.fsdecode(p) for p in listing.split(b"\0") if p]
+    chosen = set(requested)
+    total = sum(p.stat().st_size for p in requested)
+    truncated = False
+    # Prefer files in the nearest directories, then other workspace crates.
+    def distance(path):
+        return min(len(path.parts) + len(p.parts) -
+                   2*len(Path(os.path.commonpath([path, p])).parts) for p in requested)
+    for path in sorted(set(paths)-chosen, key=lambda p: (distance(p), str(p))):
+        if not path.is_file() or path.resolve() != path:
+            continue
+        size = path.stat().st_size
+        if len(chosen) >= LIMITS["context_files"] or total + size > LIMITS["context_bytes"]:
+            truncated = True
+            continue
+        chosen.add(path)
+        total += size
+    return list(map(str, sorted(chosen))), truncated
 
 
 def summaries(files):
@@ -73,16 +113,23 @@ def summaries(files):
                 line=item["range"]["start"]["line"] + 1,
                 start=item["range"]["start"]["line"],
                 end=item["range"]["end"]["line"],
-                pushes=sorted(set(PUSH.findall(body))),
+                pushes=sorted(set(PUSH.findall(body)) - set(RESET.findall(body))),
                 full_reads=sorted({read for pattern in READS for read in pattern.findall(body)}),
                 calls=sorted(set(SELF_CALL.findall(body))),
                 arguments=arguments, argument_reads=reads,
                 borrows=BORROW_CALL.findall(body),
-                trial_calls=re.findall(r"\b(\w+)\s*\(\s*(\w+)(?:\s*,\s*(\w+))?\s*\)", body)
-                    if re.search(r"\bfor\b", body) else [],
+                trial_calls=[],
             )
         )
     for item in found:
+        if item["ruleId"] == "dl-trial-loop":
+            body = item.get("text", "")
+            if not CONSTANT_LOOP.search(body):
+                line = item["range"]["start"]["line"]
+                owners = [row for row in methods if row["file"] == item["file"] and row["start"] <= line <= row["end"]]
+                if owners:
+                    max(owners, key=lambda row: row["start"])["trial_calls"].extend(TRIAL.findall(body))
+            continue
         if item["ruleId"] != "dl-call":
             continue
         single = item.get("metaVariables", {}).get("single", {})
@@ -98,6 +145,15 @@ def summaries(files):
     return methods
 
 
+def finding(method, target, collection, operation, boundary, witness):
+    return dict(file=method["file"], line=method["line"], symbol=method["symbol"],
+                rule=RULE if operation == "rebuild" else "dl-rust-cross-function-objective",
+                collection=collection, via=target["symbol"],
+                related_files=sorted({row["file"] for row in witness}),
+                witness=[{"file": row["file"], "symbol": row["symbol"]} for row in witness],
+                growth=dict(operation=operation, collection=collection, boundary=boundary))
+
+
 def findings(methods):
     by_name = {}
     for method in methods:
@@ -105,47 +161,37 @@ def findings(methods):
     report, truncated = [], False
     for method in methods:
         for collection in method["pushes"]:
-            queue = deque((call, 0) for call in method["calls"])
-            visited, nodes, matched = set(), 0, False
-            while queue and not matched:
-                name, depth = queue.popleft()
-                if (name, depth) in visited:
+            queue = deque([(method, [method], 0)])
+            visited, nodes = set(), 0
+            while queue:
+                target, witness, depth = queue.popleft()
+                key = (target["file"], target["start"])
+                if key in visited:
                     continue
-                visited.add((name, depth))
+                visited.add(key)
                 nodes += 1
                 if nodes > LIMITS["nodes"]:
                     truncated = True
                     break
-                targets = by_name.get(name)
-                if not targets:
-                    continue
-                if len(targets) != 1:
-                    truncated = True
-                    continue
-                for target in targets:
-                    if target is method:
-                        continue
-                    borrowed = any(field == collection and len(by_name.get(callee, [])) == 1 and
-                        by_name[callee][0]["arguments"] and
-                        by_name[callee][0]["arguments"][0] in by_name[callee][0]["argument_reads"]
-                        for callee, field in target.get("borrows", []))
-                    if collection in target["full_reads"] or borrowed:
-                        matched = True
-                        report.append(
-                            dict(
-                                file=method["file"],
-                                line=method["line"],
-                                rule=RULE,
-                                collection=collection,
-                                via=target["symbol"],
-                                growth=dict(operation="rebuild", collection=collection, boundary="callback"),
-                            )
-                        )
-                        break
-                    if depth + 1 < LIMITS["depth"]:
-                        queue.extend((call, depth + 1) for call in target["calls"])
-                    elif target["calls"]:
+                borrowed = []
+                for callee, field in target.get("borrows", []):
+                    targets = by_name.get(callee, [])
+                    if field == collection and len(targets) == 1 and targets[0]["arguments"] and targets[0]["arguments"][0] in targets[0]["argument_reads"]:
+                        borrowed.append(targets[0])
+                if collection in target["full_reads"] or borrowed:
+                    report.append(finding(method, target, collection, "rebuild", "callback",
+                                          witness + borrowed))
+                    break
+                if depth >= LIMITS["depth"]:
+                    if target["calls"]:
                         truncated = True
+                    continue
+                for call in target["calls"]:
+                    targets = by_name.get(call, [])
+                    if len(targets) != 1:
+                        truncated = True
+                        continue
+                    queue.append((targets[0], witness + [targets[0]], depth + 1))
     for method in methods:
         for callee, first, second in method.get("trial_calls", []):
             targets = by_name.get(callee, [])
@@ -155,12 +201,10 @@ def findings(methods):
             args = [first, second]
             for ordinal, formal in enumerate(target.get("arguments", [])[:2]):
                 if args[ordinal] and formal in target["argument_reads"] and args[ordinal] in method["arguments"]:
-                    report.append(dict(file=method["file"], line=method["line"],
-                        rule="dl-rust-cross-function-objective", collection=args[ordinal], via=callee,
-                        growth=dict(operation="recompute", collection=args[ordinal], boundary="trial")))
+                    report.append(finding(method, target, args[ordinal], "recompute", "trial", [method, target]))
     unique, seen = [], set()
     for row in report:
-        key = (row["file"], row["line"], row["collection"])
+        key = (row["file"], row["line"], row["collection"], row["rule"])
         if key in seen:
             continue
         seen.add(key)
@@ -171,7 +215,8 @@ def findings(methods):
 def main(argv):
     arguments = argv[1:]
     summaries_only = "--summaries" in arguments
-    arguments = [item for item in arguments if item != "--summaries"]
+    context = "--context" in arguments
+    arguments = [item for item in arguments if item not in ("--summaries", "--context")]
     if len(arguments) < 2:
         raise ValueError("usage: call_paths.py [--summaries] <root> <file...>")
     root = Path(arguments[0])
@@ -182,9 +227,13 @@ def main(argv):
     for item in files:
         if not (root / item).exists() and not Path(item).is_file():
             raise ValueError(f"missing Rust source: {item}")
-    rows = summaries(files)
+    requested = {Path(p).resolve() for p in files}
+    expanded, context_truncated = project_context(root, files) if context else (files, False)
+    rows = summaries(expanded)
     report, truncated = findings(rows)
-    payload = dict(status="CHECKED", findings=report, truncated=truncated)
+    if context:
+        report = [row for row in report if any(Path(p).resolve() in requested for p in row["related_files"])]
+    payload = dict(status="CHECKED", findings=report, truncated=truncated or context_truncated)
     if summaries_only:
         payload["summaries"] = rows
     print(json.dumps(payload))

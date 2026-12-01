@@ -190,10 +190,48 @@ test("a measured sweep without the approved growth limit cannot discharge an alg
   const { algorithmicCoverage } = await import("../plugins/deadlion/omp/gate.mjs");
   const step = {scope:["src/a.rs"],findings:["finding"],dimension:"n"};
   const scaling = {status:"MEASURED",correctness:"VERIFIED",complete:true,choice:"candidate",
-    settings:{dimensions:{n:[1,2,4]}},rows:[1,2,4].map(n=>({phase:"confirmation",implementation:"candidate",dimensions:{n}})),checks:[]};
+    settings:{dimensions:{n:[1,2,4]},distributions:["uniform"],growth_limits:[
+      {implementation:"candidate",metric:"wall_ns",from:{n:1},to:{n:4},max_ratio:4}]},
+    rows:[1,2,4].map(n=>({phase:"confirmation",distribution:"uniform",implementation:"candidate",dimensions:{n},wall_ns:n})),checks:[]};
   const result = {status:"PASS",coverage:{paths:["src/a.rs"]},data:{status:"VERIFIED",scaling}};
   assert.equal(algorithmicCoverage(result,step).resolution,"NOT VERIFIED");
-  scaling.checks.push({status:"VERIFIED",implementation:"candidate",from:{n:1},to:{n:4}});
+  scaling.checks.push({status:"VERIFIED",implementation:"candidate",distribution:"uniform",metric:"wall_ns",from:{n:1},to:{n:4},max_ratio:4,interval:[3.8,4]});
   assert.equal(algorithmicCoverage(result,step).resolution,"VERIFIED");
   assert.equal(algorithmicCoverage(result,{...step,scope:["src/b.rs"]}).resolution,"NOT VERIFIED");
+});
+
+
+test("growth evidence must isolate its dimension in every approved distribution", async () => {
+  const {algorithmicCoverage}=await import("../plugins/deadlion/omp/gate.mjs");
+  const limit={implementation:"candidate",metric:"wall_ns",from:{n:1,q:1},to:{n:4,q:4},max_ratio:4};
+  const scaling={status:"MEASURED",correctness:"VERIFIED",complete:true,choice:"candidate",
+    settings:{dimensions:{n:[1,2,4],q:[1,2,4]},distributions:["uniform","skew"],growth_limits:[limit]},
+    rows:[1,2,4].map(n=>({phase:"confirmation",distribution:"uniform",implementation:"candidate",dimensions:{n,q:n},wall_ns:n})),
+    checks:[{...limit,status:"VERIFIED",distribution:"uniform",interval:[3,4]}]};
+  const result={status:"PASS",coverage:{paths:["src/a.rs"]},data:{status:"VERIFIED",scaling}};
+  const step={scope:["src/a.rs"],findings:["risk"],dimension:"n"};
+  assert.equal(algorithmicCoverage(result,step).resolution,"NOT VERIFIED");
+  limit.to.q=1;
+  scaling.rows.forEach(row=>row.dimensions.q=1);
+  assert.equal(algorithmicCoverage(result,step).resolution,"NOT VERIFIED");
+  scaling.rows.push(...scaling.rows.map(row=>({...row,distribution:"skew"})));
+  scaling.checks.push({...scaling.checks[0],distribution:"skew"});
+  assert.equal(algorithmicCoverage(result,step).resolution,"VERIFIED");
+});
+
+test("cross-file findings bind all witnesses and do not collapse collections", () => {
+  const task={root:"/project",mode:"Standard",route:{mode:"Standard"}};
+  const area=[{path:"src/helper.rs",component:"src"}];
+  const report={name:"dl-analyze",data:{diagnostics:["a","b"].map(collection=>({
+    file:"/project/src/event.rs",related_files:["/project/src/event.rs","/project/src/helper.rs"],
+    rule:"dl-rust-cross-function-rebuild",symbol:"on_event",source:"call-paths",category:"algorithmic",
+    evidenceLevel:"HEURISTIC",growth:{operation:"rebuild",collection,boundary:"callback"}}))}};
+  const risks=escalateAlgorithmic(task,[report],area);
+  assert.equal(risks.length,2);
+  assert.notEqual(risks[0].id,risks[1].id);
+  const partial={status:"PASS",coverage:{type:"algorithmic",paths:["src/event.rs"],
+    findings:[risks[0].id],dimension:"n",resolution:"VERIFIED"}};
+  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[partial]).length,2);
+  partial.coverage.paths.push("src/helper.rs");
+  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[partial]).length,1);
 });

@@ -272,9 +272,11 @@ function observeRoute(task, paths, area) {
 export function escalateAlgorithmic(task, checks, area) {
   const analyzer = checks.find(check => check.name === "dl-analyze");
   const changed = new Set(area.filter(row => !documentation(row.path)).map(row => row.path));
+  const pathsFor = finding => [...new Set([finding.file, ...finding.related_files ?? []]
+    .map(path => relative(task.root, resolve(task.root, path))))];
   const findings = (analyzer?.data?.diagnostics ?? []).filter(finding =>
     finding.category === "algorithmic" && finding.growth?.operation &&
-    changed.has(relative(task.root, finding.file)));
+    pathsFor(finding).some(path => changed.has(path)));
   task.route ??= {};
   if (!findings.length) {
     task.route.algorithmic = [];
@@ -282,11 +284,12 @@ export function escalateAlgorithmic(task, checks, area) {
   }
   const wasStandard = task.mode === "Standard";
   task.route.algorithmic = findings.map(finding => {
-    const file = relative(task.root, finding.file);
+    const file = relative(task.root, resolve(task.root, finding.file));
     const operation = finding.growth?.operation ?? "work";
+    const identity = finding.growth?.collection ? ":" + (finding.symbol ?? finding.line ?? "site") + ":" + finding.growth.collection : "";
     return {
-      id: file + ":" + finding.rule + ":" + operation,
-      file, rule: finding.rule, growth: finding.growth,
+      id: file + ":" + finding.rule + ":" + operation + identity,
+      file, paths: pathsFor(finding), rule: finding.rule, growth: finding.growth,
       confirmed: finding.evidenceLevel && !["HEURISTIC", "INCONCLUSIVE"].includes(finding.evidenceLevel),
       requiresInvestigation: finding.source === "call-paths",
     };
@@ -435,8 +438,8 @@ export function algorithmicDisposition(task, performance, checks = []) {
     const accepted = checks.some(check => check.status === "PASS" &&
       check.coverage?.type === "algorithmic" &&
       check.coverage.findings?.includes(risk.id) &&
-      check.coverage.paths?.includes(risk.file) &&
-      check.coverage.dimension === (risk.growth?.dimension ?? risk.growth?.operation) &&
+      (risk.paths ?? [risk.file]).every(path => check.coverage.paths?.includes(path)) &&
+      (!risk.growth?.dimension || check.coverage.dimension === risk.growth.dimension) &&
       check.coverage.resolution === "VERIFIED");
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
@@ -488,17 +491,42 @@ async function approvedCommands(task, checks, run, area) {
 
 // An algorithmic finding is discharged only by a measurement the approved
 // producer actually returned, never by the fact that a command exited zero.
+// Every distribution must contain an isolated sweep of the approved dimension
+// and a matching predeclared growth limit. A correlated multi-axis change cannot
+// certify the claimed axis, and exploration samples never discharge a finding.
+function growthSweep(scaling, dimension) {
+  const settings = scaling.settings ?? {};
+  const dimensions = Object.keys(settings.dimensions ?? {});
+  const distributions = settings.distributions ?? [];
+  if (!dimensions.includes(dimension) || !distributions.length) return false;
+  const same = (a,b) => dimensions.every(key => a?.[key] === b?.[key]);
+  const rows = (scaling.rows ?? []).filter(row => row.phase === "confirmation" &&
+    row.implementation === scaling.choice);
+  const limits = (settings.growth_limits ?? []).filter(limit =>
+    limit.implementation === scaling.choice && Number.isFinite(limit.from?.[dimension]) &&
+    Number.isFinite(limit.to?.[dimension]) && limit.from[dimension] < limit.to[dimension] &&
+    dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]));
+  return limits.some(limit => distributions.every(distribution => {
+    const cohort = rows.filter(row => row.distribution === distribution &&
+      dimensions.every(key => key === dimension || row.dimensions?.[key] === limit.from[key]) &&
+      Number.isFinite(row[limit.metric]) && row[limit.metric] >= 0);
+    const observed = new Set(cohort.map(row => row.dimensions?.[dimension]).filter(Number.isFinite));
+    return observed.size >= 3 && observed.has(limit.from[dimension]) && observed.has(limit.to[dimension]) &&
+      (scaling.checks ?? []).some(check => check.implementation === scaling.choice &&
+        check.distribution === distribution && check.metric === limit.metric &&
+        same(check.from,limit.from) && same(check.to,limit.to) &&
+        check.max_ratio === limit.max_ratio && check.status === "VERIFIED" &&
+        Array.isArray(check.interval) && check.interval.length === 2 &&
+        check.interval.every(Number.isFinite) && check.interval[1] <= limit.max_ratio);
+  }));
+}
+
 export function algorithmicCoverage(result, step) {
   const scaling = result?.data?.scaling;
   const measured = result?.status === "PASS" && result.data?.status === "VERIFIED" &&
     step.scope.every(path => result.coverage?.paths?.includes(path)) &&
     scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
-    Object.hasOwn(scaling.settings?.dimensions ?? {}, step.dimension) &&
-    new Set((scaling.rows ?? []).filter(row => row.phase === "confirmation" && row.implementation === scaling.choice)
-      .map(row => row.dimensions?.[step.dimension]).filter(Number.isFinite)).size >= 3 &&
-    (scaling.checks ?? []).some(row => row.implementation === scaling.choice && row.status === "VERIFIED" &&
-      Number.isFinite(row.from?.[step.dimension]) && Number.isFinite(row.to?.[step.dimension]) &&
-      row.from[step.dimension] !== row.to[step.dimension]);
+    growthSweep(scaling,step.dimension);
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
 }
