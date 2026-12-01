@@ -166,7 +166,7 @@ export class EngineeringSession {
     }
     if (command.startsWith("artifacts ") || command.startsWith("policy ")) {
       if (this.active.has(key)) throw new Error("Stop the active turn before approving additional checks");
-      const result = await reviseArtifactPolicy(task, command.slice(command.indexOf(" ") + 1).trim());
+      const result = await reviseArtifactPolicy(task, command.slice(command.indexOf(" ") + 1).trim(),ctx);
       if (task) this.verified.delete(task.id);
       return result;
     }

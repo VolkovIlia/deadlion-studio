@@ -1,6 +1,10 @@
-import { digest, inventory, persist, snapshot, validatePolicy } from "./evidence.mjs";
+import { digest, inventory, persist, read, snapshot, validatePolicy } from "./evidence.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
 import { verifyToolInputs } from "./gate.mjs";
+import { join } from "node:path";
+import { optional, ownerAlive, reservation, state, withCampaignLock } from "./refactor-state.mjs";
+import { saveDurable } from "./candidate-bundle.mjs";
+import { campaignPolicyHash, invalidatePolicyEvidence, synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 
 const modes = ["Standard", "Performance", "Research", "Evolution"];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -42,28 +46,50 @@ function ensureExistingInputs(before, after) {
     throw new Error("Verifier/toolchain changed; requalify before approving checks");
 }
 
-export async function reviseArtifactPolicy(task, value) {
-  if (!task || task.refactor || task.refactorFinal)
-    throw new Error("An existing standalone task is required; campaign policy changes need separate review");
+export async function reviseArtifactPolicy(task, value, ctx) {
+  if (!task) throw new Error("An existing task is required");
+  const directory=task.refactor?.directory??task.refactorFinal;
+  if (!directory) return revise(task,value);
+  return withCampaignLock(directory,async()=>{
+    const current=await read(state(directory));
+    const active=await optional(reservation(directory));
+    if (current.status!=="ACTIVE" || current.id!==(task.refactor?.campaign??task.missionId) ||
+        current.root!==task.root || current.pendingRestore || await ownerAlive(active?.owner))
+      throw new Error("Stop the active campaign before approving additional checks");
+    if (task.refactor ? active?.task!==task.id || active.session!==ctx?.sessionManager?.getSessionId() ||
+        task.refactor.planHash!==current.planHash || task.baselineHash!==current.checkpoint :
+        active || task.finalPlanHash!==current.planHash || task.baselineHash!==current.baseline ||
+        (await read(join(directory,"global.json"))).baselineTask!==task.directory)
+      throw new Error("Campaign task or checkpoint identity changed");
+    await synchronizeCampaignPolicy(task,current);
+    return revise(task,value,{directory,current});
+  });
+}
+
+async function revise(task, value, campaign) {
   const [action] = value.split(/\s+/, 1);
   const arg = value.slice(action.length).trim();
   const previous = await verifyToolInputs(task, {});
   const tree = await snapshot(task.cwd);
   const source = digest(JSON.stringify(tree));
+  const binding=campaign?{id:campaign.current.id,baseline:campaign.current.baseline,
+    checkpoint:campaign.current.checkpoint,planHash:campaign.current.planHash,
+    history:campaignPolicyHash(campaign.current)}:undefined;
   if (action === "propose") {
     const additions = JSON.parse(arg);
     const policy = additivePolicy(task, additions, tree.files);
     const observed = await inventory(task.root, policy);
     ensureExistingInputs(previous, observed);
     requirePinnedCommands(policy, observed, additions.length);
-    const proposal = { additions, source, tools: observed };
+    const proposal = { additions, source, tools: observed, ...(binding&&{campaign:binding}) };
     task.policyProposal = proposal;
     await persist(task);
     return JSON.stringify({ additions, source, tools: observed, challenge: policyChallenge(task, proposal) });
   }
   if (action !== "approve") throw new Error("Use policy propose <JSON array> or policy approve <challenge>");
   const proposal = task.policyProposal;
-  if (!proposal || arg !== policyChallenge(task, proposal) || proposal.source !== source)
+  if (!proposal || arg !== policyChallenge(task, proposal) || proposal.source !== source ||
+      !same(proposal.campaign,binding))
     throw new Error("Policy proposal is missing or stale");
   const policy = additivePolicy(task, proposal.additions, tree.files);
   const observed = await inventory(task.root, policy);
@@ -71,25 +97,26 @@ export async function reviseArtifactPolicy(task, value) {
   requirePinnedCommands(policy, observed, proposal.additions.length);
   if (!same(observed, proposal.tools)) throw new Error("Proposed verification inputs changed");
   if (digest(JSON.stringify(await snapshot(task.cwd))) !== source) throw new Error("Checkout changed during approval");
-  task.policyRevisions = [...task.policyRevisions ?? [], {
-    before: task.policy, after: policy, beforeTools: task.tools, afterTools: observed,
-    challenge: arg, at: Date.now(), baseline: task.baselineHash,
-    previousReceipt: task.last?.receipt, previousReceiptHash: task.last?.receiptHash
-  }];
-  task.policy = policy;
-  task.tools = observed;
-  task.policySource = "operator-approved additions";
-  delete task.policyProposal;
-  delete task.fullGate;
-  delete task.contractEvidence;
-  // A prior PASS is not a verdict under the newly approved policy.
-  task.state = "INCOMPLETE";
-  task.last = {status:"NOT VERIFIED", reason:"New artifact checks require verification in this same task"};
-  for (const item of Object.values(task.semantic ?? {})) {
-    if (item.status === "FAIL") item.required = true;
-    delete item.sourceHash;
+  const revision = {
+    before:task.policy,after:policy,beforeTools:previous,afterTools:observed,
+    challenge:arg,at:Date.now(),baseline:task.baselineHash,
+    previousReceipt:task.last?.receipt,previousReceiptHash:task.last?.receiptHash,
+    ...(binding&&{campaign:binding.id,campaignBaseline:binding.baseline,
+      checkpoint:binding.checkpoint,planHash:binding.planHash,source})
+  };
+  if (campaign) {
+    const current=campaign.current;
+    const history=current.artifactPolicy??{initial:task.policy,revisions:[]};
+    current.artifactPolicy={...history,revisions:[...history.revisions,revision]};
+    // The campaign record is authoritative. If the task write is interrupted,
+    // activation or final verification reapplies this additive revision.
+    await saveDurable(state(campaign.directory),current);
   }
-  delete task.semgrep;
+  task.policyRevisions=[...task.policyRevisions??[],revision];
+  task.policy=policy;
+  task.tools=observed;
+  task.policySource=campaign?"operator-approved campaign additions":"operator-approved additions";
+  invalidatePolicyEvidence(task);
   await persist(task);
   return "Artifact checks approved for existing task " + task.id;
 }

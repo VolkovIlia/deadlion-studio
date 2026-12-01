@@ -8,6 +8,7 @@ import { blockerInputs } from "./blocker-inputs.mjs";
 import { assertRestoreProgress, captureEntries, checkRestoreTemps, loadCheckpointBytes, materialize,
   readBundle, replayMaterialization, saveBundle, saveDurable } from "./candidate-bundle.mjs";
 import { contains } from "./coverage.mjs";
+import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 
 export const state = directory => join(directory, "plan-state.json");
 export const reservation = directory => join(directory, "active.json");
@@ -87,6 +88,7 @@ export async function activateMilestone(ctx, task) {
       const tree = await snapshot(task.root);
       await recordRecovery(directory, active, changes(prior, tree), "automatic-resume", current.checkpoint, tree);
     }
+    await synchronizeCampaignPolicy(task,current);
     await save(reservation(directory), { ...active, owner, status: "ACTIVE" });
   });
 }

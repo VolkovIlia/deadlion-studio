@@ -16,6 +16,7 @@ import { applicationTarget, checkRestoreTemps, classifyCandidatePaths, loadCheck
   readBundle, replayMaterialization, saveCheckpointBytes, saveDurable } from "./candidate-bundle.mjs";
 
 import { planSource, revisePlan } from "./refactor-plan.mjs";
+import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
 
 const metricsHelper = fileURLToPath(new URL("structural.py", import.meta.url));
@@ -113,10 +114,8 @@ export async function bindMilestone(ctx, id, task, signal) {
     throw new Error("Working tree changed since the last checkpoint");
   const global = await read(join(directory, "global.json"));
   const origin = await read(join(global.baselineTask, "task.json"));
-  if (origin.policyHash !== task.policyHash || JSON.stringify(origin.policy) !== JSON.stringify(task.policy))
+  if (origin.policyHash !== task.policyHash || JSON.stringify(current.artifactPolicy?.initial??origin.policy) !== JSON.stringify(task.policy))
     throw new Error("Campaign engineering policy changed");
-  const missing = unresolvedConstraints(step, task);
-  if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));
   return withCampaignLock(directory, async () => {
     const latest = await read(state(directory));
     const pending = latest.reapplied?.[id];
@@ -127,6 +126,9 @@ export async function bindMilestone(ctx, id, task, signal) {
       throw new Error("Milestone or prerequisite state changed");
     if (await optional(reservation(directory))) throw new Error("A milestone is reserved. Resume or recover it.");
     Object.assign(task, latest.execution);
+    await synchronizeCampaignPolicy(task,latest);
+    const missing = unresolvedConstraints(step, task);
+    if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));
     const structure = applied ? await read(join(pending.directory, "structural-baseline.json")) :
       await captureMilestoneStructure(task, latest, directory, signal);
     const tree = await snapshot(root);
@@ -217,8 +219,12 @@ export async function finalRefactorTask(ctx) {
   if (task.baselineHash !== current.baseline || baseline.source !== current.baseline)
     throw new Error("Original refactoring baseline changed");
   migrateExecution(task);
-  return { ...task, ...current.execution, refactorFinal: directory, missionId: current.id, finalPlanHash: current.planHash,
-    finalCheckpoint: current.checkpoint };
+  // A final comparison uses the latest approved policy, not the policy of an
+  // earlier milestone. Original receipts and checkpoint hashes stay intact.
+  const final={...task,...current.execution,refactorFinal:directory,missionId:current.id,
+    finalPlanHash:current.planHash,finalCheckpoint:current.checkpoint};
+  await synchronizeCampaignPolicy(final,current);
+  return final;
 }
 
 export async function completeMilestone(task, report) {

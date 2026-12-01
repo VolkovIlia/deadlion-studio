@@ -4,9 +4,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { effectivePolicy, openTask, read } from "../plugins/deadlion/omp/evidence.mjs";
+import { digest, effectivePolicy, openTask, read, save } from "../plugins/deadlion/omp/evidence.mjs";
 import { reviseArtifactPolicy } from "../plugins/deadlion/omp/policy-revision.mjs";
 import { verify } from "../plugins/deadlion/omp/gate.mjs";
+import { synchronizeCampaignPolicy } from "../plugins/deadlion/omp/campaign-policy.mjs";
+import { reservation, state } from "../plugins/deadlion/omp/refactor-state.mjs";
 
 test("operator adds executable metadata checks in the existing mission", async t => {
   const root = await mkdtemp(join(tmpdir(),"dl-artifact-policy-"));
@@ -82,4 +84,53 @@ test("operator adds executable metadata checks in the existing mission", async t
   assert.equal(evidence.effectivePolicy.revisions,1);
   assert.ok(evidence.receiptScope.changedPaths.includes(manifest));
   assert.ok(evidence.receiptScope.changedPaths.includes(acceptance));
+});
+
+
+test("campaign artifact revision is durable and inherited without changing old checkpoint",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"dl-campaign-artifact-policy-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const cwd=join(root,"repo"), directory=join(root,"campaign");
+  await mkdir(cwd);
+  const oldEnv=Object.fromEntries(["XDG_STATE_HOME","DL_ENGINEERING_POLICY"].map(k=>[k,process.env[k]]));
+  t.after(()=>{for(const [k,v] of Object.entries(oldEnv)){
+    if(v===undefined)delete process.env[k];else process.env[k]=v;
+  }});
+  process.env.XDG_STATE_HOME=join(root,"state");
+  delete process.env.DL_ENGINEERING_POLICY;
+  await writeFile(join(cwd,"MANIFEST.sha256"),"verified payload");
+  const task=await openTask({cwd},"Verify artifacts.");
+  const baseline=task.baselineHash, prior=JSON.stringify(task.policy);
+  const current={id:"campaign",root:cwd,status:"ACTIVE",planHash:"plan",baseline:"global-baseline",
+    checkpoint:baseline,results:{T0:{receipt:"historical.json"}}};
+  task.refactor={directory,campaign:current.id,id:"T1",planHash:current.planHash};
+  const ctx={sessionManager:{getSessionId:()=>"session"}};
+  await save(state(directory),current);
+  await save(reservation(directory),{task:task.id,session:"session",owner:null});
+  const additions=[{type:"artifact",name:"manifest",scope:["MANIFEST.sha256"],requirement:"Content matches",
+    argv:["python3","-c","from pathlib import Path; assert Path('MANIFEST.sha256').read_text()=='verified payload'"]}];
+  const proposal=JSON.parse(await reviseArtifactPolicy(task,"propose "+JSON.stringify(additions),ctx));
+  assert.equal(JSON.stringify(task.policy),prior);
+  await assert.rejects(reviseArtifactPolicy(task,"approve "+proposal.challenge,{sessionManager:{getSessionId:()=>"foreign"}}),/identity changed/);
+  await reviseArtifactPolicy(task,"approve "+proposal.challenge,ctx);
+  const after=await read(state(directory));
+  assert.equal(after.id,current.id);
+  assert.equal(after.checkpoint,baseline);
+  assert.deepEqual(after.results,current.results);
+  assert.equal(task.baselineHash,baseline);
+  assert.equal(after.artifactPolicy.revisions.length,1);
+  // Emulate the crash window after the campaign journal was committed but
+  // before the task policy was updated, plus creation of a later milestone.
+  const next=await openTask({cwd},"Continue independent work.");
+  const nextBaseline=next.baselineHash;
+  await synchronizeCampaignPolicy(next,after);
+  assert.deepEqual(next.policy.checks,additions);
+  assert.equal(next.baselineHash,nextBaseline);
+  assert.equal(next.policyRevisions.length,1);
+  await synchronizeCampaignPolicy(next,after);
+  assert.equal(next.policyRevisions.length,1);
+  const tampered=structuredClone(after);
+  tampered.artifactPolicy.revisions[0].after.maxCorrections=999;
+  const other=await openTask({cwd},"Another stage.");
+  await assert.rejects(synchronizeCampaignPolicy(other,tampered),/not additive/);
 });

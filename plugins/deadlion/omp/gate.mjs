@@ -41,6 +41,7 @@ async function checkSemantics(task, files, source, checks, options, probe) {
     if (item?.sourceHash === source) checks.push({ name: "lsp " + p, ...item,
       status: semanticStatus(item, required), coverage: { type: "semantic", paths: [p] } });
     else if (required) checks.push({ name: "lsp " + p, status: "NOT VERIFIED",
+      server:item?.server,requiredServers:item?.requiredServers??(item?.required&&item?.server?[item.server]:[]),
       reason: "Run native LSP diagnostics for this checkout snapshot with the required server and verify again." });
   }
 }
