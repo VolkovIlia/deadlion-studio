@@ -195,7 +195,8 @@ export async function verify(task, signal, budget = 20000, probe) {
   let paths = [];
   let area = [];
   let tools;
-  const run = (...args) => record(checks, options, ...args);
+  const run = (name, argv, json, env, cwd) => record(checks, options, name, argv, json, env, cwd,
+    join(task.directory, "scratch"));
   try {
     const initial = await verifiedInputs(task, options());
     const { baseline, current } = initial;
@@ -538,10 +539,11 @@ function bindComposedPolicyTests(policy, checks, composed) {
   }
 }
 
-async function record(checks, options, name, argv, json, env = process.env, cwd) {
+async function record(checks, options, name, argv, json, env = process.env, cwd, scratchRoot) {
   const execution = options();
   let result;
-  try { result = await execute(argv, { ...execution, env, cwd: cwd ?? execution.cwd }); }
+  try { result = await execute(argv, { ...execution, env, cwd: cwd ?? execution.cwd,
+    ...(basename(argv[0]) === "dl-perf-gate" && { scratchRoot }) }); }
   catch (error) {
     if (execution.signal?.aborted) throw error;
     checks.push({ name, status: "NOT VERIFIED", data: { stdout: "", stderr: "" }, reason: error.message });
@@ -668,6 +670,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     confirmed: checks.filter(c => c.status === "PASS").map(c => c.name), deficits: checkDeficits(failures),
     receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,
+      failureKind:c.data?.failureKind,
       reason:String(c.reason ?? c.output ?? c.data?.reason ?? "").slice(0, 360) })) };
 }
 
