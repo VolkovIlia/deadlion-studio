@@ -71,6 +71,20 @@ test("candidate bundle round-trips bytes, modes, symlinks and deletions", async 
   assert.equal((await stat(join(root, "run.sh"))).mode & 0o777, 0o700);
 });
 
+test("restoring a regular file replaces a symlink without writing through it", async t => {
+  const root = await repository(t);
+  const base = await snapshot(root);
+  const captured = await captureEntries(root, base, ["text.txt"]);
+  const outside = await mkdtemp(join(tmpdir(), "dl-outside-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(join(outside, "protected.txt"), "user bytes");
+  await unlink(join(root, "text.txt"));
+  await symlink(join(outside, "protected.txt"), join(root, "text.txt"));
+  await materialize(root, captured.entries, captured.blobs);
+  assert.equal(await readFile(join(outside, "protected.txt"), "utf8"), "user bytes");
+  assert.equal(await readFile(join(root, "text.txt"), "utf8"), "original\n");
+});
+
 test("a corrupt bundle is refused before it can restore anything", async t => {
   const root = await repository(t);
   const tree = await snapshot(root);
