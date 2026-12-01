@@ -91,7 +91,7 @@ def ignored_input(source, env, server):
         "testsScope": ["backend"], "verificationInputs": ["build/oracle.txt"], "maxCorrections": 0}))
     report = trial(source, {**env, "DL_ENGINEERING_POLICY": str(path)}, server,
                    {0: write("build/oracle.txt", "changed\n")}, "INCOMPLETE", None)
-    assert any("verification inputs" in c.get("reason", "") for c in report["checks"]), report["checks"]
+    assert any("Protected verification input changed" in c.get("reason", "") for c in report["checks"]), report["checks"]
 
 
 def unborn_incremental(source, env, server):
