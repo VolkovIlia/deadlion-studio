@@ -9,11 +9,22 @@ function summary(label, names) {
   return `${label}: ${names.slice(0, 8).join(", ")}${suffix}`;
 }
 
-export function inputDifferences(before, after) {
+// The OMP runtime is not a verification input: upgrading OMP must not invalidate
+// a task. Analyzer identities, oracles and the verifier core stay pinned.
+function analyzers(tools = {}) {
+  const copy = { ...tools };
+  delete copy.omp;
+  return copy;
+}
+
+export function pinnedInputs(spec = {}) {
+  return { core: spec.core, inputs: spec.inputs, tools: analyzers(spec.tools) };
+}
+
+export function inputDifferences(before = {}, after = {}) {
   return [
     before.core !== after.core && "Deadlion Core",
-    before.omp !== after.omp && "OMP version",
     summary("verification inputs", changedKeys(before.inputs, after.inputs)),
-    summary("analyzers or tools", changedKeys(before.tools, after.tools)),
+    summary("analyzers or tools", changedKeys(analyzers(before.tools), analyzers(after.tools))),
   ].filter(Boolean);
 }

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-NAMES = ("omp", "python3", "ruff", "ast-grep", "semgrep", "clangd", "clang-tidy", "infer",
+NAMES = ("python3", "ruff", "ast-grep", "semgrep", "clangd", "clang-tidy", "infer",
          "cargo", "rust-analyzer", "cargo-clippy", "staticcheck", "gopls", "jdtls", "pmd",
          "kotlin-language-server", "kotlin-lsp", "pylsp", "detekt", "eslint", "typescript-language-server", "pyright-langserver",
          "perf", "memray", "heaptrack", "scalene", "valgrind", "jfr", "bwrap")

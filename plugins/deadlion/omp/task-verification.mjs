@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execute } from "./process.mjs";
-import { digest, persist, read, save, scripts, snapshot } from "./evidence.mjs";
+import { digest, persist, read, save, scripts, snapshot, toolIdentity } from "./evidence.mjs";
 import { verifyToolInputs } from "./gate.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { scalingSummary } from "./diagnostics.mjs";
@@ -26,7 +26,7 @@ export async function reusableReceipt(task, report, signal) {
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);
-    return !signal?.aborted && evidence.toolIdentity === digest(JSON.stringify(tools));
+    return !signal?.aborted && evidence.toolIdentity === toolIdentity(tools);
   } catch {
     return false;
   }

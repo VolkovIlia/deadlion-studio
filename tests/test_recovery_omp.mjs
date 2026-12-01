@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { digest, openTask, read, save, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
+import { digest, openTask, read, save, snapshot, toolIdentity } from "../plugins/deadlion/omp/evidence.mjs";
 import { exhausted, executionLimits, migrateExecution, updateBudget } from "../plugins/deadlion/omp/execution.mjs";
 import { recoveryContext, recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
 import { mergeDiagnostic, observedDiagnostic } from "../plugins/deadlion/omp/lsp.mjs";
@@ -55,6 +55,44 @@ test("campaign accepts the documented plan alias and reports the missing milesto
   assert.equal(campaignPlanPath({ action: "campaign", path: "reports/path.md", plan: "reports/plan.md" }), "reports/path.md");
   assert.throws(() => parsePlan("Status: active\n\n### T1: Change\nFiles: module.py\nChange: Refactor\nTest: Preserve behavior\nDepends: —\n"),
     /Milestone T1: missing required field: Verify/);
+});
+
+test("an OMP upgrade neither requalifies a task nor rewrites its baseline", async t => {
+  const ctx = await structuralFixture(t);
+  const task = await openTask(ctx, "Refactor module.");
+  await verifyToolInputs(task, {});
+  const baseline = await read(join(task.directory, "baseline.json"));
+  // A task persisted by an older verifier pinned the runtime version and binary.
+  task.tools = { ...task.tools, omp: "omp/19.3.0",
+    tools: { ...task.tools.tools, omp: { status: "installed", path: "/opt/omp/19.3.0", identity: [1, 2, 3, 4] } } };
+  delete task.tools.configs;
+  delete task.tools.protected;
+  const before = JSON.stringify(task.tools);
+  await verifyToolInputs(task, {});
+  assert.notEqual(JSON.stringify(task.tools), before);
+  assert.notEqual(task.tools.omp, "omp/19.3.0");
+  assert.equal(task.tools.tools.omp, undefined);
+  assert.equal(task.inputRevisions, undefined);
+  assert.deepEqual(await read(join(task.directory, "baseline.json")), baseline);
+});
+
+test("a verifier core change still requires operator requalification", async t => {
+  const ctx = await structuralFixture(t);
+  const task = await openTask(ctx, "Refactor module.");
+  task.tools = { ...task.tools, core: "stale" };
+  await assert.rejects(verifyToolInputs(task, {}), error =>
+    error.message.includes("Deadlion Core") && /requalify [0-9a-f]{64}/.test(error.message));
+  assert.equal(task.inputRevisions, undefined);
+});
+
+test("receipt identity binds verification inputs but not the OMP runtime", () => {
+  const base = { core: "c", integration: "i", omp: "omp/19.3.0",
+    inputs: { "oracle.txt": [1, 2, 3, 4] },
+    tools: { ruff: { status: "installed", path: "/bin/ruff", identity: [1, 2, 3, 4] },
+      omp: { status: "installed", path: "/bin/omp", identity: [5, 6, 7, 8] } } };
+  assert.equal(toolIdentity({ ...base, omp: "omp/19.4.0" }), toolIdentity(base));
+  assert.notEqual(toolIdentity({ ...base, inputs: { "oracle.txt": [9, 9, 9, 9] } }), toolIdentity(base));
+  assert.notEqual(toolIdentity({ ...base, core: "other" }), toolIdentity(base));
 });
 
 test("changed LSP configuration requalifies the pinned input while retaining the mission baseline", async t => {

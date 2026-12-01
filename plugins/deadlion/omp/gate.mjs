@@ -5,17 +5,16 @@ import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome } from "./evidence.mjs";
+import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity } from "./evidence.mjs";
 import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
-import { compatibility } from "./omp-compat.mjs";
 import { verifyMilestone } from "./refactor.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
-import { inputDifferences } from "./input-diff.mjs";
+import { inputDifferences, pinnedInputs } from "./input-diff.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -563,8 +562,8 @@ function commandEvidence(name, result, json) {
 }
 
 export function requalificationDigest(task, observed, changedInputs) {
-  return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, previous: task.tools,
-    observed, changedInputs: [...changedInputs].sort() }));
+  return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, previous: pinnedInputs(task.tools),
+    observed: pinnedInputs(observed), changedInputs: [...changedInputs].sort() }));
 }
 
 export async function verifyToolInputs(task, options) {
@@ -574,7 +573,7 @@ export async function verifyToolInputs(task, options) {
     error.restartRequired = true;
     throw error;
   }
-  if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
+  if (JSON.stringify(pinnedInputs(task.tools)) !== JSON.stringify(pinnedInputs(tools))) {
     const differences = inputDifferences(task.tools, tools);
     const beforeInputs = task.tools.inputs ?? {};
     const afterInputs = tools.inputs ?? {};
@@ -589,7 +588,7 @@ export async function verifyToolInputs(task, options) {
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
     const configs = new Set(tools.configs ?? []);
     const benign = changedInputs.every(path => configs.has(path));
-    if (tools.core !== task.tools.core || tools.omp !== task.tools.omp || !benign) {
+    if (tools.core !== task.tools.core || !benign) {
       const challenge = requalificationDigest(task, tools, changedInputs);
       const error = new Error("Verification inputs changed (" + differences.join("; ") +
         "). Run /deadlion requalify " + challenge + " after reviewing.");
@@ -606,6 +605,12 @@ export async function verifyToolInputs(task, options) {
     }];
     task.tools = { ...tools, integration: task.tools.integration };
     await persist(task);
+  } else if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
+    // Only the runtime identity moved (an OMP upgrade, or metadata recorded by an
+    // older verifier). Refresh it without requalification: the runtime is not a
+    // verification input, and the baseline and earlier receipts stay intact.
+    task.tools = { ...tools, integration: task.tools.integration };
+    await persist(task);
   }
   if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
   if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
@@ -619,11 +624,10 @@ export async function verifyToolInputs(task, options) {
 }
 
 async function verifiedInputs(task, options) {
-  if (compatibility(task.tools.omp, task.enforcement).lifecycle !== "VERIFIED") {
-    const reason = task.enforcement === false ? "required lifecycle APIs are unavailable in the active runtime" :
-      "the version is outside the compatibility matrix and active lifecycle APIs were not detected";
-    throw new Error(`OMP lifecycle enforcement is unavailable: ${reason} (${task.tools.omp}); use a runtime with the required lifecycle hooks`);
-  }
+  // Lifecycle enforcement is decided by the APIs the active runtime exposes, not
+  // by its version string: an OMP upgrade must not invalidate a task.
+  if (task.enforcement === false)
+    throw new Error("OMP lifecycle enforcement is unavailable: required lifecycle APIs are unavailable in the active runtime; use a runtime with the required lifecycle hooks");
   const tools = await verifyToolInputs(task, options);
   const baseline = await read(join(task.directory, "baseline.json"));
   if (task.baselineHash !== digest(JSON.stringify(baseline))) throw new Error("baseline receipt changed");
@@ -651,7 +655,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     baselineHash: task.baselineHash, changedPaths: paths };
   const claims = checks.flatMap(check => check.data?.claims ?? []);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
-    route: task.route, policy: task.policy, toolIdentity: tools && digest(JSON.stringify(tools)), source, workspaceHash, paths, checks, status,
+    route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, paths, checks, status,
     inputRevisions: task.inputRevisions ?? [], claims, receiptScope,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),

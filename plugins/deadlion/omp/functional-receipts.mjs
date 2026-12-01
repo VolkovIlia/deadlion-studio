@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { coverageFor, scopeList } from "./coverage.mjs";
-import { digest, read, save, stateHome } from "./evidence.mjs";
+import { digest, read, save, stateHome, toolIdentity } from "./evidence.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
 
 const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
@@ -83,7 +83,7 @@ async function loadDonor(task, reference, scope, options, verifyInputs) {
   const tools = await verifyInputs(donor, options);
   const integration = receipt.integration?.verified;
   if (!integration || ![donor.tools.integration, tools.integration].includes(integration) ||
-      receipt.toolIdentity !== digest(JSON.stringify({ ...tools, integration })))
+      receipt.toolIdentity !== toolIdentity({ ...tools, integration }))
     throw new Error("The recorded verifier inputs no longer match.");
   return { receipt, receiptHash, path, checks: directChecks(donor.policy, receipt.checks) };
 }

@@ -276,6 +276,7 @@ export class EngineeringSession {
   }
   async fullCheck(task, signal, ctx) {
     this.verified.delete(task.id);
+    if (ctx) task.enforcement = lifecycleContext(this.pi, ctx);
     signal = this.signal(ctx, signal);
     const reason = exhausted(task);
     if (reason) throw new Error(reason);

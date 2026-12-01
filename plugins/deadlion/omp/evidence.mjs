@@ -8,12 +8,16 @@ import { discover, projectPolicy } from "./setup.mjs";
 import { scopeList, OBLIGATIONS } from "./coverage.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
+import { pinnedInputs } from "./input-diff.mjs";
 
 export const scripts = fileURLToPath(new URL("../skills/performance/scripts/", import.meta.url));
 export const limits = fileURLToPath(new URL("../skills/suckless-code/scripts/", import.meta.url));
 const workspace = fileURLToPath(new URL("workspace.py", import.meta.url));
 const capabilities = fileURLToPath(new URL("capabilities.py", import.meta.url));
 export const digest = data => createHash("sha256").update(data).digest("hex");
+// Receipts bind verification inputs, not the OMP runtime that produced them.
+export const toolIdentity = (tools = {}) =>
+  digest(JSON.stringify({ ...pinnedInputs(tools), integration: tools.integration }));
 export const stateHome = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "deadlion");
 
 export async function save(path, data) {

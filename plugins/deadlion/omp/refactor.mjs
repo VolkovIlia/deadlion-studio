@@ -3,7 +3,7 @@ import { mkdir, realpath, readdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { changedArea, contains, documentation, scopeList } from "./coverage.mjs";
-import { changes, digest, openTask, persist, read, save, snapshot, stateHome } from "./evidence.mjs";
+import { changes, digest, openTask, persist, read, save, snapshot, stateHome, toolIdentity } from "./evidence.mjs";
 import { execute } from "./process.mjs";
 import { discover } from "./setup.mjs";
 import { ratchet } from "./ratchet.mjs";
@@ -365,7 +365,7 @@ export async function refactorStatus(ctx, report = false, validate, signal) {
     const task = await finalRefactorTask(ctx);
     const options = { timeout: 5000 };
     const tools = await validate(task, options);
-    if (evidence.toolIdentity !== digest(JSON.stringify(tools)))
+    if (evidence.toolIdentity !== toolIdentity(tools))
       throw new Error("The final receipt predates the loaded verifier. Run /deadlion refactor verify.");
     await revalidateBorrowedChecks(task, evidence, options, validate);
   });
