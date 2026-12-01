@@ -19,7 +19,7 @@ import { outcome } from "./task-input.mjs";
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
 
 export async function reusableReceipt(task, report, signal, allowIncomplete = false) {
-  if (!report || task.policy.semgrepConfig || signal?.aborted) return false;
+  if (!report || (!allowIncomplete && task.policy.semgrepConfig) || signal?.aborted) return false;
   if (!allowIncomplete && report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) return false;
   try {
     const evidence = await read(report.receipt);
@@ -210,15 +210,26 @@ async function operation(controller, task, ctx, args, signal, missionSignal) {
   if (op === "status") return result(await operationStatus(task, args.id));
   if (op === "cancel") return result({ cancelled: await cancelOperation(task, args.id) });
   if (op !== "collect") throw new Error("Unknown operation action");
-  const report = await collectOperation(task, args.id, async (value, inner) => {
-    if (value.purpose && task.baselineReceipt === value.receipt)
-      return !inner?.aborted && value.receiptHash === digest(JSON.stringify(await read(value.receipt))) &&
-        value.toolIdentity === toolIdentity(await verifyToolInputs(task, { signal: inner }));
-    return reusableReceipt(task, value, inner, true);
-  }, signal);
+  const report = await collectVerificationOperation(controller, task, args.id, signal);
   const next = report.status === "PASS" && task.refactor && task.autonomous ?
     await advanceVerified(controller, task, ctx, report, signal) : undefined;
   return result({ ...report, next });
+}
+
+export async function collectVerificationOperation(controller, task, id, signal, waitMs) {
+  try {
+    return await collectOperation(task, id, async (value, inner) => {
+      if (value.purpose && task.baselineReceipt === value.receipt)
+        return !inner?.aborted && value.receiptHash === digest(JSON.stringify(await read(value.receipt))) &&
+          value.toolIdentity === toolIdentity(await verifyToolInputs(task, { signal: inner }));
+      return reusableReceipt(task, value, inner, true);
+    }, signal, waitMs);
+  } catch (error) {
+    controller.verified.delete(task.id);
+    if (task.lastOperation?.kind === "baseline") delete task.baselineReceipt;
+    await persist(task);
+    throw error;
+  }
 }
 
 export function campaignPlanPath(args) {

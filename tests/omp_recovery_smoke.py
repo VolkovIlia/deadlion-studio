@@ -296,6 +296,7 @@ def bundle_campaign(root, server):
     assert inspected["applied"] is False and inspected["candidate"], inspected
     assert [row["status"] for row in inspected["plan"]].count("APPLICABLE") == len(payload), inspected
     assert not (source / "artifacts/text.txt").exists()
+    verified_checkpoint = (json.loads((directory / "plan-state.json").read_bytes()))["checkpoint"]
     refactor_call(root, source, env, "apply T1")
     for path, data in payload.items():
         assert (source / path).read_bytes() == data, path
@@ -303,6 +304,7 @@ def bundle_campaign(root, server):
     refactor_call(root, source, env, "retry T1")
     current = json.loads((directory / "plan-state.json").read_bytes())
     assert current["milestones"]["T1"] == "READY" and "T1" not in current.get("blockers", {}), current
+    assert current["checkpoint"] == verified_checkpoint, "Unverified candidate must not replace checkpoint"
     campaign_command(source, env, session, "/deadlion refactor run")
 
     def resumed(_step, _request):

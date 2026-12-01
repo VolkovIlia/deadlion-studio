@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath, readdir, unlink } from "node:fs/promises";
+import { cp, mkdir, realpath, readdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { changedArea, contains, documentation, scopeList } from "./coverage.mjs";
@@ -106,7 +106,10 @@ export async function bindMilestone(ctx, id, task, signal) {
   const step = current.steps[id];
   if (current.results[id] || !step.depends.every(dep => current.results[dep]))
     throw new Error("Milestone is complete or still has unfinished prerequisites");
-  if (task.baselineHash !== current.checkpoint) throw new Error("Working tree changed since the last checkpoint");
+  const pending = current.reapplied?.[id];
+  if (task.baselineHash !== current.checkpoint && (!pending || pending.status !== "APPLIED" ||
+      pending.checkpoint !== current.checkpoint || pending.source !== task.baselineHash))
+    throw new Error("Working tree changed since the last checkpoint");
   const global = await read(join(directory, "global.json"));
   const origin = await read(join(global.baselineTask, "task.json"));
   if (origin.policyHash !== task.policyHash || JSON.stringify(origin.policy) !== JSON.stringify(task.policy))
@@ -115,17 +118,28 @@ export async function bindMilestone(ctx, id, task, signal) {
   if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));
   return withCampaignLock(directory, async () => {
     const latest = await read(state(directory));
-    if (latest.status !== "ACTIVE" || latest.checkpoint !== task.baselineHash || latest.planHash !== spec.planHash)
+    const pending = latest.reapplied?.[id];
+    const applied = pending?.status === "APPLIED" && pending.checkpoint === latest.checkpoint && pending.source === task.baselineHash;
+    if (latest.status !== "ACTIVE" || (!applied && latest.checkpoint !== task.baselineHash) || latest.planHash !== spec.planHash)
       throw new Error("Campaign changed, is paused, or needs migration");
     if (latest.results[id] || !step.depends.every(dep => latest.results[dep]))
       throw new Error("Milestone or prerequisite state changed");
     if (await optional(reservation(directory))) throw new Error("A milestone is reserved. Resume or recover it.");
     Object.assign(task, latest.execution);
-    const structure = await captureMilestoneStructure(task, latest, directory, signal);
+    const structure = applied ? await read(join(pending.directory, "structural-baseline.json")) :
+      await captureMilestoneStructure(task, latest, directory, signal);
     const tree = await snapshot(root);
-    if (digest(JSON.stringify(tree)) !== latest.checkpoint)
+    if (digest(JSON.stringify(tree)) !== (applied ? pending.source : latest.checkpoint))
       throw new Error("Working tree changed while binding the milestone");
-    await saveCheckpointBytes(task.directory, root, tree, step.scope);
+    if (applied) {
+      const original = await checkpoint(directory, latest);
+      if (changes(original, tree).some(path => !step.scope.some(scope => contains(scope, path))))
+        throw new Error("Reapplied candidate outside milestone scope");
+      await cp(join(pending.directory, "checkpoint-bytes"), join(task.directory, "checkpoint-bytes"), { recursive: true, errorOnExist: true, force: false });
+      await save(join(task.directory, "baseline.json"), original);
+      task.baselineHash = latest.checkpoint;
+      task.base = original.base;
+    } else await saveCheckpointBytes(task.directory, root, tree, step.scope);
     task.goal = latest.goal ?? task.goal;
     ensureStructuralBudget(task, signal);
     await save(join(task.directory, "structural-baseline.json"), structure);
@@ -164,8 +178,7 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
   if (active.task !== task.id || active.owner?.pid !== process.pid || current.id !== milestone.campaign ||
       current.status !== "ACTIVE" || spec.planHash !== milestone.planHash || current.checkpoint !== task.baselineHash)
     throw new Error("Refactoring baseline, plan or active milestone changed");
-  const reapplied = current.reapplied?.[milestone.id];
-  const changed = paths.length ? paths : reapplied?.checkpoint === current.checkpoint ? reapplied.paths : paths;
+  const changed = paths;
   const outside = changed.filter(path => !milestone.step.scope.some(scope => contains(scope, path)));
   if (outside.length) checks.push({ name: "milestone scope", status: "NOT VERIFIED", reason: outside.slice(0, 5).join(", ") });
   if (!changed.length) checks.push({ name: "milestone changes", status: "NOT VERIFIED", reason: "No changes from the milestone checkpoint" });
@@ -301,9 +314,28 @@ async function applyCandidate(ctx, value) {
     throw new Error("Checkout changed since the checkpoint; reconcile first");
   const conflicts = plan.filter(row => row.status === "CONFLICT").map(row => row.path);
   if (conflicts.length) throw new Error("Candidate conflicts with the checkpoint: " + conflicts.join(", "));
+  if (Object.keys(current.reapplied ?? {}).length) throw new Error("Resolve the pending candidate before applying another");
+  const before = await checkpoint(directory, current);
+  const origin = await read(join((await read(join(directory, "global.json"))).baselineTask, "task.json"));
+  const meter = { ...origin, ...current.execution };
+  const backup = join(directory, "reapplications", randomUUID());
+  const structure = await captureStructure(meter);
+  current.execution = executionSnapshot(meter);
+  if (digest(JSON.stringify(await snapshot(root))) !== current.checkpoint)
+    throw new Error("Checkout changed while measuring candidate baseline");
+  await saveCheckpointBytes(backup, root, before, current.steps[id].scope);
+  await save(join(backup, "structural-baseline.json"), structure);
+  current.reapplied = { [id]: { directory: backup, checkpoint: current.checkpoint, paths: manifest.paths, status: "PENDING" } };
+  await save(state(directory), current);
   const applicable = new Set(plan.filter(row => row.status === "APPLICABLE").map(row => row.path));
   await materialize(root, manifest.entries.filter(entry => applicable.has(entry.path)), blobs);
-  return `Candidate applied. Run /deadlion refactor retry ${id} then verify.`;
+  const after = await snapshot(root);
+  if (changes(before, after).some(path => !applicable.has(path)) ||
+      !classifyCandidatePaths(manifest.base, manifest.candidate, after, manifest.paths).every(row => ["ALREADY_PRESENT", "UNCHANGED"].includes(row.status)))
+    throw new Error("Candidate application incomplete; preserved checkpoint and candidate require recovery");
+  Object.assign(current.reapplied[id], { source: digest(JSON.stringify(after)), status: "APPLIED" });
+  await save(state(directory), current);
+  return `Candidate applied but not verified. Run /deadlion refactor retry ${id} then verify.`;
   });
 }
 
@@ -318,22 +350,13 @@ async function retryCandidate(ctx, value) {
     const latest = await read(state(directory));
     if (latest.milestones?.[id] !== "DEFERRED") throw new Error("Milestone " + id + " is not deferred");
     if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
-    const bundle = (latest.candidates?.[id] ?? []).at(-1);
     const tree = await snapshot(current.root);
-    const record = bundle && await readBundle(bundle).catch(() => undefined);
-    // A re-applied candidate becomes the campaign state the milestone must prove.
-    const applied = record && classifyCandidatePaths(record.manifest.base, record.manifest.candidate, tree,
-      record.manifest.paths).every(row => row.status === "ALREADY_PRESENT");
-    if (applied) {
-      const prior = await checkpoint(directory, latest);
-      if (changes(prior, tree).some(path => !record.manifest.paths.includes(path)))
-        throw new Error("Unrelated edits prevent candidate retry; verified checkpoint retained");
-      latest.checkpoint = digest(JSON.stringify(tree));
-      latest.checkpointPath = "checkpoint-candidate-" + id + ".json";
-      latest.reapplied ??= {};
-      latest.reapplied[id] = { paths: record.manifest.paths, checkpoint: latest.checkpoint };
-      await save(join(directory, latest.checkpointPath), tree);
-    }
+    const source = digest(JSON.stringify(tree));
+    const pending = latest.reapplied?.[id];
+    if (pending && (pending.status !== "APPLIED" || pending.checkpoint !== latest.checkpoint || pending.source !== source))
+      throw new Error("Pending candidate is incomplete or changed; retain the verified checkpoint and recover manually");
+    if (!pending && source !== latest.checkpoint)
+      throw new Error("Checkout differs from verified checkpoint; apply a preserved candidate first");
     delete latest.blockers?.[id];
     latest.milestones[id] = "READY";
     await save(state(directory), latest);

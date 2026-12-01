@@ -18,7 +18,7 @@ import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateEx
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
-import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
+import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
 import { activeOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
@@ -92,7 +92,7 @@ export class EngineeringSession {
     if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
-      if (task) this.release(ctx, task);
+      if (task) { await stopOperations(task); this.release(ctx, task); }
       const created = await this.createTask(ctx, prompt, milestone, transition === "campaign");
       if (task && moved.external.length) {
         // The operator asked to continue; the checkout moved underneath. The old
@@ -568,10 +568,14 @@ export class EngineeringSession {
         return await outcome(task, ctx);
       }
       const job = activeOperation(task);
-      if (job) return { decision: "block", reason: "Verification operation " + job.id +
-        " is " + job.status + ". Use deadlion_verify action=operation op=collect id=" + job.id +
-        " (or cancel explicitly). Do not change files while it is active." };
-      task.last = await this.finalEvidence(task, this.signal(ctx, event.signal));
+      if (job) {
+        if (job.status === "PENDING") return { decision: "block", reason: "Verification operation " + job.id +
+          " is pending. Use deadlion_verify action=operation op=collect id=" + job.id +
+          " (or cancel explicitly). Do not change files while it is active." };
+        const report = await collectVerificationOperation(this, task, job.id, this.signal(ctx, event.signal), 0);
+        if (report.purpose) return { decision: "block", reason: "Baseline operation collected; run deadlion_verify for the current candidate." };
+        task.last = report;
+      } else task.last = await this.finalEvidence(task, this.signal(ctx, event.signal));
       if (!task.receipts.includes(task.last.receipt)) task.receipts.push(task.last.receipt);
       if (!exhausted(task) && !event.signal?.aborted &&
           task.last.failures?.some(check => check.name === "verification interrupted" &&
@@ -589,6 +593,7 @@ export class EngineeringSession {
       await this.failStop(task, ctx, event, error);
     } finally {
       if (task && this.tasks.get(this.session(ctx)) === task && terminal.has(task.state)) {
+        await stopOperations(task).catch(() => {});
         this.release(ctx, task);
         await parkMilestone(task);
       }

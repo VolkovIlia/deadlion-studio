@@ -189,7 +189,8 @@ export async function archiveCampaign({ directory, current }) {
 
 export function readyMilestones(current) {
   if (current.status !== "ACTIVE") return [];
-  return Object.values(current.steps).filter(step => !current.results[step.id] &&
+  const pending = Object.keys(current.reapplied ?? {});
+  return Object.values(current.steps).filter(step => (!pending.length || pending.includes(step.id)) && !current.results[step.id] &&
     !["DEFERRED", "BLOCKED", "CANCELLED"].includes(current.milestones?.[step.id]) &&
     step.depends.every(id => current.results[id]));
 }
@@ -233,6 +234,7 @@ export async function deferMilestone(task, reason, ctx) {
       if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
         throw new Error("Could not restore the verified checkpoint; candidate preserved at " + bundle);
     }
+    if (current.reapplied) delete current.reapplied[id];
     current.milestones ??= {};
     current.milestones[id] = "DEFERRED";
     current.execution = executionSnapshot(task);

@@ -390,6 +390,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
   if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
   const performance = await checkContracts(task, paths, checks, run);
+  bindAlgorithmicChecks(task, checks, area);
   if (task.designIssue) checks.push({ name: "design", status: "BLOCKED", reason: task.designIssue });
   let gap = functionalGap(area, checks);
   if (gap) {
@@ -449,20 +450,13 @@ async function approvedCommands(task, checks, run, area) {
     if (!neededInMilestone(task, step, area)) continue;
     const cwd = resolve(task.root, step.cwd ?? ".");
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
-    const algorithmic = step.type === "algorithmic";
-    if (algorithmic && (!task.approved || JSON.stringify(step.argv) !== JSON.stringify([
-      join(scripts, "dl-perf-gate"), task.approved, "--isolated", "--candidate-dir", task.candidate]))) {
-      checks.push({name: "plan: " + step.name, status: "NOT VERIFIED",
-        reason: "Algorithmic check requires the frozen native performance evaluator and exact candidate"});
-      continue;
-    }
-    await run("plan: " + step.name, step.argv, algorithmic, process.env, cwd);
+    if (step.type === "algorithmic") continue;
+    await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
-    else if (step.type === "algorithmic") result.coverage = algorithmicCoverage(result, step);
     else result.coverage = { type: step.type ?? "policy", paths: step.scope ?? [], argv: step.argv };
   }
   const composed = composeTestEvidence(task.policy, checks);
@@ -473,14 +467,27 @@ async function approvedCommands(task, checks, run, area) {
 // An algorithmic finding is discharged only by a measurement the approved
 // producer actually returned, never by the fact that a command exited zero.
 function algorithmicCoverage(result, step) {
-  const scaling = result.data?.scaling;
-  const measured = result.status === "PASS" && result.data?.status === "VERIFIED" &&
+  const scaling = result?.data?.scaling;
+  const measured = result?.status === "PASS" && result.data?.status === "VERIFIED" &&
+    step.scope.every(path => result.coverage?.paths?.includes(path)) &&
     scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
-    scaling.settings?.dimensions?.includes(step.dimension) &&
+    Object.hasOwn(scaling.settings?.dimensions ?? {}, step.dimension) &&
     new Set((scaling.rows ?? []).filter(row => row.phase === "confirmation")
       .map(row => row.dimensions?.[step.dimension]).filter(Number.isFinite)).size >= 3;
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
+}
+
+function bindAlgorithmicChecks(task, checks, area) {
+  const measurement = checks.find(check => check.name === "performance contract");
+  for (const step of task.policy.checks ?? []) {
+    if (step.type !== "algorithmic" || !neededInMilestone(task, step, area)) continue;
+    const approved = task.approved && (JSON.stringify(step.argv) === JSON.stringify(["dl-perf-gate"]) ||
+      JSON.stringify(step.argv) === JSON.stringify([join(scripts, "dl-perf-gate"), task.approved, "--isolated", "--candidate-dir", task.candidate]));
+    const coverage = algorithmicCoverage(approved ? measurement : undefined, step);
+    checks.push({name: "plan: " + step.name, status: coverage.resolution === "VERIFIED" ? "PASS" : "NOT VERIFIED",
+      coverage, reason: coverage.resolution === "VERIFIED" ? undefined : "Require approved native contract, exact file scope and complete dimension sweep"});
+  }
 }
 
 function neededInMilestone(task, check, area) {
