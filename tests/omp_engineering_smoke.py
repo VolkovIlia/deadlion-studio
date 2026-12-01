@@ -277,8 +277,9 @@ def operation_scenario(source, env, server, policy):
 
 def long_contract_recovery(source, env, server, policy):
     """Actual >60s performance contract through a real OMP stop hook.
-    First short hook expires, then the operation tool collects the full result.
-    A metadata-only repair reuses the measured contract without a second run.
+    The stop hook recognizes an approved multi-sample experiment and routes it
+    to the operation tool without wasting a short attempt. A metadata-only
+    repair reuses the measured contract without a second benchmark run.
     """
     protected = source / ".performance/long"
     protected.mkdir(parents=True)

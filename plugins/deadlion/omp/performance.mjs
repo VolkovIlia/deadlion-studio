@@ -20,7 +20,7 @@ import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateEx
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
-import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
+import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, requiresLongOperation, reusableReceipt } from "./task-verification.mjs";
 import { activeOperation, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
@@ -637,7 +637,11 @@ export class EngineeringSession {
     this.verified.delete(task.id);
     delete task.fullGate;
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
-    if (!signal?.aborted && !exhausted(task) && (task.longGate || task.lastOperation?.state === "INTERRUPTED")) return;
+    if (!signal?.aborted && !exhausted(task) && (task.longGate || task.lastOperation?.state === "INTERRUPTED" ||
+        await requiresLongOperation(task,signal))) {
+      task.longGate=true;
+      return;
+    }
     return verify(task, signal, 20000, this.semanticProbe(task));
   }
 

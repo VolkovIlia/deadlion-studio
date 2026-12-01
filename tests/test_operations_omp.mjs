@@ -259,3 +259,12 @@ test("process crash after sealing preserves actual gate receipt; restart revalid
   assert.equal(JSON.parse(await readFile(report.receipt,"utf8")).task,task.id);
   assert.ok(task.lastOperation.collected);
 });
+
+
+test("approved many-sample declarations bypass the short stop hook",async()=>{
+  const {longContractDeclaration}=await import("../plugins/deadlion/omp/task-verification.mjs");
+  assert.equal(longContractDeclaration({budget:{peak_rss_kib:100000}}),false);
+  assert.equal(longContractDeclaration({relative_budget:{peak_rss_kib:2}}),true);
+  assert.equal(longContractDeclaration({scaling:{dimensions:{n:[1,2,4]}}}),true);
+  assert.equal(longContractDeclaration({budget:{latency_p95_ns:1000}}),true);
+});
