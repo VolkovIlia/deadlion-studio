@@ -137,6 +137,10 @@ export async function openTask(ctx, prompt) {
     policy.semgrepConfig = resolve(task.root, policy.semgrepConfig);
     task.semgrepConfigHash = digest(await readFile(policy.semgrepConfig));
   }
+  if (baseline.git) {
+    const branch = await execute(["git", "symbolic-ref", "-q", "HEAD"], {cwd:ctx.cwd});
+    task.checkoutBranch = branch.code === 0 ? branch.stdout.trim() : null;
+  }
   task.usage = { cached: 0, input: 0, output: 0 };
   task.baselineHash = digest(JSON.stringify(baseline));
   task.tools = await inventory(task.root, policy);

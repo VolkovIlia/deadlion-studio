@@ -107,18 +107,23 @@ def register(directory, lease):
     if not info or info["group"] != pid or info["session"] != pid:
         raise ValueError("scratch supervisor must own a detached process group")
     entry = directory / f"group-{pid}-{info['start']}.json"
-    with entry.open("x") as stream:
+    temporary = directory / (".register-" + str(pid) + "-" + info["start"])
+    with temporary.open("x") as stream:
         json.dump({"pid": pid, "start": info["start"], "boot": BOOT, "token": lease["token"]}, stream)
         stream.flush()
         os.fsync(stream.fileno())
-    # Default umask might be 022; manifest is deliberately private.
-    entry.chmod(0o600)
+    temporary.replace(entry)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def run(directory, token, argv):
     if not argv:
         raise ValueError("missing evaluator command")
-    os.umask(0o077)
+    original_umask = os.umask(0o077)
     fd = lock_file(directory)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH)
@@ -129,6 +134,7 @@ def run(directory, token, argv):
         register(directory, lease)
         # Keep the caller's environment, cwd and stdio. The direct evaluator
         # and its ordinary descendants share this supervisor's process group.
+        os.umask(original_umask)
         child = subprocess.Popen(argv)
         while True:
             if not parent_alive(lease["parent"]):
@@ -149,6 +155,18 @@ def reap(root, caller_pid, caller_start, own):
         if not re.fullmatch(r"job-[A-Za-z0-9]{6}", directory.name) or (own and directory.name != own):
             continue
         try:
+            legacy = read_private(directory / "lease.json")
+            if legacy.get("schema") == 1:
+                if own or legacy.get("uid") != UID or legacy.get("name") != directory.name:
+                    continue
+                identity(directory)
+                if legacy.get("boot") == BOOT:
+                    parent = process_info(legacy.get("parent"))
+                    if legacy.get("starting") or (parent and parent["state"] not in ("Z","X","x")) or any(
+                            group_live(pid) for pid in legacy.get("groups", [])):
+                        continue
+                shutil.rmtree(directory)
+                continue
             lease = lease_for(directory)
             if own:
                 if lease["boot"] != BOOT or lease["parent"] != caller:

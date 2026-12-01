@@ -1,4 +1,4 @@
-import { digest, persist, resumeTask, save, snapshot } from './evidence.mjs';
+import { digest, persist, read, resumeTask, save, snapshot } from './evidence.mjs';
 import { exhausted } from './execution.mjs';
 import { execute } from './process.mjs';
 
@@ -61,21 +61,101 @@ export function checkoutBytes(tree) {
   return digest(JSON.stringify(Object.keys(tree.files).sort().map(path => [path, tree.files[path][1]])));
 }
 
+const checkoutGit = (task, options) => (...args) =>
+  execute(['git', ...args], {cwd:task.root, timeout:3000, ...options});
+const isHash = value => /^[a-f0-9]{40,64}$/.test(value ?? "");
+
+async function commitIdentity(git, revision) {
+  if (!isHash(revision)) return;
+  const parents = await git("rev-list", "--parents", "-n", "1", revision);
+  const fields = parents.stdout.trim().split(/\s+/);
+  const tree = await git("rev-parse", revision + "^{tree}");
+  if (!parents.code && !tree.code && fields.length === 2 && fields[0] === revision)
+    return {revision, parent:fields[1], tree:tree.stdout.trim()};
+}
+
+async function verifiedProof(task, report) {
+  if (report?.status !== "PASS" || !report.receipt || !report.receiptHash || !report.verifiedBytes) return;
+  try {
+    const evidence = await read(report.receipt);
+    if (digest(JSON.stringify(evidence)) !== report.receiptHash ||
+        evidence.task !== task.id || evidence.baselineHash !== task.baselineHash ||
+        evidence.status !== "PASS" || evidence.source !== report.source ||
+        evidence.verifiedBytes !== report.verifiedBytes ||
+        JSON.stringify(evidence.policy) !== JSON.stringify(task.policy)) return;
+    return {receipt:report.receipt, receiptHash:report.receiptHash,
+      source:report.source, verifiedBytes:report.verifiedBytes};
+  } catch { return; }
+}
+
+async function branchMatches(task, git) {
+  if (!Object.hasOwn(task, "checkoutBranch")) return true;
+  const branch = await git("symbolic-ref", "-q", "HEAD");
+  return (branch.code === 0 ? branch.stdout.trim() : null) === task.checkoutBranch;
+}
+
+async function provenHead(task, git) {
+  let parent = task.base;
+  for (const proof of task.commitProvenance ?? []) {
+    const observed = await commitIdentity(git, proof.revision);
+    if (!observed || observed.parent !== parent || observed.tree !== proof.tree ||
+        proof.parent !== parent || proof.baselineHash !== task.baselineHash ||
+        !await verifiedProof(task, {...proof,status:"PASS"})) return parent;
+    parent = proof.revision;
+  }
+  return parent;
+}
+
+// Bind a newly committed tree to actual approved bytes, never just path names
+// or a shell command string. Multiple verified commits retain a durable chain.
+// Unverified commits still require operator review; this is content provenance,
+// not a claim about a human's or agent's authorship.
+export async function observeVerifiedCommit(task, options = {}) {
+  if (!task?.base || !task.lastVerifiedBytes) return false;
+  const git = checkoutGit(task,options);
+  const head = await git("rev-parse","--verify","HEAD");
+  if (head.code) return false;
+  const revision = head.stdout.trim();
+  if (revision === (task.commitProvenance?.at(-1)?.revision ?? task.base)) return false;
+  if (!await branchMatches(task,git)) return false;
+  const parent = await provenHead(task,git);
+  if (parent !== (task.commitProvenance?.at(-1)?.revision ?? task.base)) return false;
+  const identity = await commitIdentity(git,revision);
+  if (!identity || identity.parent !== parent) return false;
+  const proof = await verifiedProof(task,task.last);
+  if (!proof || proof.verifiedBytes !== task.lastVerifiedBytes ||
+      proof.verifiedBytes !== checkoutBytes(await snapshot(task.cwd ?? task.root,options)) ||
+      (await git("diff","--quiet","HEAD","--")).code !== 0 ||
+      (await git("rev-parse","--verify","HEAD")).stdout.trim() !== revision ||
+      !await branchMatches(task,git)) return false;
+  task.commitProvenance = [...task.commitProvenance ?? [],
+    {...identity,...proof,baselineHash:task.baselineHash,at:Date.now()}];
+  await persist(task);
+  return true;
+}
+
 export async function movedCheckout(task, options = {}) {
-  if (!task?.base) return { revision: '', external: [] };
-  const git = (...args) => execute(['git', ...args], { cwd: task.root, timeout: 3000, ...options });
-  const head = await git('rev-parse', '--verify', 'HEAD');
-  const revision = head.code === 0 ? head.stdout.trim() : '';
-  if (!revision || revision === task.base) return { revision, external: [] };
-  const diff = await git('diff', '--no-renames', '--name-only', '-z', task.base, revision, '--');
-  if (diff.code !== 0) return { revision, external: ['<unresolved Git delta>'] };
-  const ancestor = await git('merge-base', '--is-ancestor', task.base, revision);
-  if (!ancestor.code && task.lastVerifiedBytes &&
+  if (!task?.base) return {revision:"",external:[]};
+  const git = checkoutGit(task,options);
+  const head = await git("rev-parse","--verify","HEAD");
+  const revision = head.code === 0 ? head.stdout.trim() : "";
+  if (!revision) return {revision,external:["<unresolved Git revision>"]};
+  if (!await branchMatches(task,git)) return {revision,external:["<checkout branch changed>"]};
+  if (revision === task.base) return {revision,external:[]};
+  if (await provenHead(task,git) === revision) return {revision,external:[]};
+  if (await observeVerifiedCommit(task,options)) return {revision,external:[]};
+  // Legacy tasks may only have a verified byte digest, without a receipt
+  // ledger or branch identity. Never use that shortcut for a multi-commit move.
+  const legacy = !Object.hasOwn(task,"checkoutBranch") && !task.commitProvenance?.length;
+  const identity = await commitIdentity(git,revision);
+  if (legacy && identity?.parent === task.base && task.lastVerifiedBytes &&
       task.lastVerifiedBytes === checkoutBytes(await snapshot(task.cwd ?? task.root, options)) &&
-      (await git('diff', '--quiet', 'HEAD', '--')).code === 0)
-    return { revision, external: [] };
-  const external = diff.stdout.split('\0').filter(Boolean);
-  return { revision, external: external.length ? external : ['<unverified Git revision>'] };
+      (await git("diff","--quiet","HEAD","--")).code === 0)
+    return {revision,external:[]};
+  const diff = await git("diff","--no-renames","--name-only","-z",task.base,revision,"--");
+  if (diff.code !== 0) return {revision,external:["<unresolved Git delta>"]};
+  const external = diff.stdout.split("\0").filter(Boolean);
+  return {revision,external:external.length ? external : ["<unverified Git revision>"]};
 }
 
 export async function rejectPrompt(error, ctx, prompt) {

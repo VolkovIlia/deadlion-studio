@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import performance from '../plugins/deadlion/omp/performance.mjs';
-import { snapshot } from '../plugins/deadlion/omp/evidence.mjs';
-import { checkoutBytes, movedCheckout, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
+import { digest, save, snapshot } from '../plugins/deadlion/omp/evidence.mjs';
+import { checkoutBytes, movedCheckout, observeVerifiedCommit, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
 
 async function scenario(t, { moved = false, mode = 'tui', corrupt = false, refactor, pending } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dl-input-'));
@@ -116,4 +116,36 @@ test('committing previously verified bytes keeps the original mission', async t 
   git('add', 'module.py');
   git('commit', '-qm', 'foreign change to same path');
   assert.deepEqual((await movedCheckout(task)).external, ['module.py']);
+});
+
+test("verified commits retain the original mission across later dirty changes", async t => {
+  const {root,git,task} = await repository(t);
+  const directory = await mkdtemp(join(tmpdir(),"dl-provenance-"));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  Object.assign(task,{id:"mission",directory,cwd:root,baselineHash:"initial",policy:{},
+    checkoutBranch:git("symbolic-ref","HEAD")});
+  async function commitVerified(value) {
+    await writeFile(join(root,"module.py"),value);
+    const tree = await snapshot(root);
+    const report = {task:task.id,baselineHash:task.baselineHash,policy:task.policy,
+      status:"PASS",source:digest(JSON.stringify(tree)),verifiedBytes:checkoutBytes(tree)};
+    const receipt = join(directory,"gate-"+report.source+".json");
+    await save(receipt,report);
+    task.lastVerifiedBytes = report.verifiedBytes;
+    task.last = {...report,receipt,receiptHash:digest(JSON.stringify(report))};
+    git("add","module.py"); git("commit","-qm","verified stage");
+    assert.equal(await observeVerifiedCommit(task),true);
+  }
+  await commitVerified("answer = 43\n");
+  await commitVerified("answer = 44\n");
+  await writeFile(join(root,"module.py"),"answer = 45\n");
+  assert.deepEqual(await movedCheckout(task),{revision:git("rev-parse","HEAD"),external:[]});
+  assert.equal(task.commitProvenance.length,2);
+  assert.equal(task.baselineHash,"initial");
+  const saved = JSON.parse(await readFile(join(directory,"task.json"),"utf8"));
+  assert.equal(saved.commitProvenance.length,2);
+  git("add","module.py"); git("commit","-qm","external edit on same path");
+  assert.deepEqual((await movedCheckout(task)).external,["module.py"]);
+  git("checkout","-qb","new-branch");
+  assert.deepEqual((await movedCheckout(task)).external,["<checkout branch changed>"]);
 });

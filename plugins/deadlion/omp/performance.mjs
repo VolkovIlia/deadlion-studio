@@ -15,7 +15,7 @@ import { reviseArtifactPolicy } from "./policy-revision.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
-import { interrupted, movedCheckout, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
+import { interrupted, movedCheckout, needsNewTask, observeVerifiedCommit, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
@@ -97,8 +97,8 @@ export class EngineeringSession {
       if (task) { await stopOperations(task); this.release(ctx, task); }
       const created = await this.createTask(ctx, prompt, milestone, transition === "campaign");
       if (task && moved.external.length) {
-        // The operator asked to continue; the checkout moved underneath. The old
-        // task keeps its baseline and receipts, the new one measures today's tree.
+        // Only a completed task or an explicit new request may be replaced
+        // after a checkout move. Previous receipts stay with the old task.
         created.supersedes = { task: task.id, baselineHash: task.baselineHash, base: task.base,
           revision: moved.revision, reason: "checkout moved", paths: moved.external.slice(0, 40), at: Date.now() };
         await persist(created);
@@ -440,6 +440,10 @@ export class EngineeringSession {
       agent: ctx.agent, tool: event.toolName, paths: editPaths(event), error: event.isError });
 
     if (!sub) {
+      if (["bash","eval","python","patch","apply_patch"].includes(event.toolName)) {
+        // A failed observation is not permission to rebase or accept a commit.
+        await observeVerifiedCommit(task,{signal:this.signal(ctx)}).catch(()=>false);
+      }
       await captureImportCheck(task, event);
       await this.collectSemantic(task, event, ctx);
     }

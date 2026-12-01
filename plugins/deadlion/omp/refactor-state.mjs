@@ -248,6 +248,7 @@ async function resumeDeferral(task, current, active) {
       current.id !== campaign || active.task !== task.id || journal.checkpoint !== current.checkpoint ||
       task.baselineHash !== current.checkpoint || !current.candidates?.[id]?.includes(journal.bundle) ||
       task.policy.isolatedCheckout !== task.root || current.root !== task.root ||
+      !/^[a-f0-9-]{36}$/.test(journal.token) ||
       !/^deferrals\/[a-f0-9-]{36}\.json$/.test(journal.record))
     throw new Error("Restoration journal identity or isolated checkout approval changed");
   const base = await loadCheckpointBytes(task.directory, current.checkpoint);
@@ -267,6 +268,8 @@ async function resumeDeferral(task, current, active) {
     const name = ".deadlion-restore-" + journal.token + "-" + digest(entry.path).slice(0,16);
     return dirname(entry.path) === "." ? name : join(dirname(entry.path), name);
   }));
+  if ([...temporary].some(path=>observed.files[path]?.[0] != null))
+    throw new Error("Restoration temporary has staged/index changes");
   const withoutTemps = {...observed, files:Object.fromEntries(Object.entries(observed.files).filter(([path]) => !temporary.has(path)))};
   assertRestoreProgress(manifest.candidate, base.tree, withoutTemps, manifest.paths);
   await checkRestoreTemps(task.root, entries, journal.token, true);
