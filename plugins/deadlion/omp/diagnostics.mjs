@@ -109,7 +109,7 @@ export function lspObservation(event, runtime) {
 // A clean Rust result is accepted only for the host contract validated end to end.
 // Client readiness or caller-supplied flags are not proof that diagnostics completed.
 export function cleanRustReport(file, output, details, runtime) {
-  return runtime === "omp/19.3.0" && file.endsWith(".rs") &&
+  return ["omp/19.3.0", "omp/19.4.0"].includes(runtime) && file.endsWith(".rs") &&
     details?.serverName === "rust-analyzer" && details.success === true &&
     output.trim() === "OK";
 }

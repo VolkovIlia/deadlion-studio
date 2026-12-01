@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 
 LIMITS = {"depth": 4, "nodes": 64, "seconds": 60}
@@ -18,9 +19,7 @@ RULE = "dl-rust-cross-function-rebuild"
 RULES = """id: dl-method
 language: Rust
 rule:
-  any:
-    - pattern: fn $NAME(&mut self, $$$ARGS) { $$$BODY }
-    - pattern: fn $NAME(&mut self) { $$$BODY }
+  kind: function_item
 ---
 id: dl-call
 language: Rust
@@ -35,6 +34,9 @@ READS = (
     re.compile(r"self\.(\w+)\.iter\("),
 )
 SELF_CALL = re.compile(r"self\.(\w+)\(")
+BORROW_CALL = re.compile(r"\b(\w+)\s*\(\s*&self\.(\w+)\b")
+FUNC = re.compile(r"\bfn\s+(\w+)\s*(?:<[^{}]*?>)?\s*\(([^)]*)\)")
+PARAM = re.compile(r"\b(\w+)\s*:")
 
 
 def matches(files):
@@ -55,11 +57,15 @@ def summaries(files):
     for item in found:
         if item["ruleId"] != "dl-method":
             continue
-        meta = item.get("metaVariables", {})
-        name = (meta.get("single", {}).get("NAME") or {}).get("text")
-        if not name:
-            continue
         body = item.get("text", "")
+        signature = FUNC.search(body)
+        if not signature:
+            continue
+        name, params = signature.groups()
+        arguments = PARAM.findall(params)
+        reads = [arg for arg in arguments if re.search(
+            r"\b" + re.escape(arg) + r"\s*\.(?:iter|chars|bytes|clone|values|keys)\s*\(", body) or
+            re.search(r"\bin\s+&?(?:mut\s+)?" + re.escape(arg) + r"\b", body)]
         methods.append(
             dict(
                 file=item["file"],
@@ -70,6 +76,10 @@ def summaries(files):
                 pushes=sorted(set(PUSH.findall(body))),
                 full_reads=sorted({read for pattern in READS for read in pattern.findall(body)}),
                 calls=sorted(set(SELF_CALL.findall(body))),
+                arguments=arguments, argument_reads=reads,
+                borrows=BORROW_CALL.findall(body),
+                trial_calls=re.findall(r"\b(\w+)\s*\(\s*(\w+)(?:\s*,\s*(\w+))?\s*\)", body)
+                    if re.search(r"\bfor\b", body) else [],
             )
         )
     for item in found:
@@ -95,10 +105,10 @@ def findings(methods):
     report, truncated = [], False
     for method in methods:
         for collection in method["pushes"]:
-            queue = [(call, 0) for call in method["calls"]]
+            queue = deque((call, 0) for call in method["calls"])
             visited, nodes, matched = set(), 0, False
             while queue and not matched:
-                name, depth = queue.pop(0)
+                name, depth = queue.popleft()
                 if (name, depth) in visited:
                     continue
                 visited.add((name, depth))
@@ -109,10 +119,17 @@ def findings(methods):
                 targets = by_name.get(name)
                 if not targets:
                     continue
+                if len(targets) != 1:
+                    truncated = True
+                    continue
                 for target in targets:
                     if target is method:
                         continue
-                    if collection in target["full_reads"]:
+                    borrowed = any(field == collection and len(by_name.get(callee, [])) == 1 and
+                        by_name[callee][0]["arguments"] and
+                        by_name[callee][0]["arguments"][0] in by_name[callee][0]["argument_reads"]
+                        for callee, field in target.get("borrows", []))
+                    if collection in target["full_reads"] or borrowed:
                         matched = True
                         report.append(
                             dict(
@@ -129,6 +146,18 @@ def findings(methods):
                         queue.extend((call, depth + 1) for call in target["calls"])
                     elif target["calls"]:
                         truncated = True
+    for method in methods:
+        for callee, first, second in method.get("trial_calls", []):
+            targets = by_name.get(callee, [])
+            if len(targets) != 1 or targets[0] is method:
+                continue
+            target = targets[0]
+            args = [first, second]
+            for ordinal, formal in enumerate(target.get("arguments", [])[:2]):
+                if args[ordinal] and formal in target["argument_reads"] and args[ordinal] in method["arguments"]:
+                    report.append(dict(file=method["file"], line=method["line"],
+                        rule="dl-rust-cross-function-objective", collection=args[ordinal], via=callee,
+                        growth=dict(operation="recompute", collection=args[ordinal], boundary="trial")))
     unique, seen = [], set()
     for row in report:
         key = (row["file"], row["line"], row["collection"])

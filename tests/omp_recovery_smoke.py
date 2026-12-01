@@ -234,7 +234,8 @@ def bundle_campaign(root, server):
                          "from pathlib import Path; assert Path('settings.conf').read_text().strip() == 'ready'"]}
     later = checks_for("later.txt", 1)
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps(
-        {"checks": [gate, settings, later], "protectedPaths": ["storage-contract.json"]}))
+        {"checks": [gate, settings, later], "protectedPaths": ["storage-contract.json"],
+         "isolatedCheckout": str(source)}))
     plan = "# Bundle\nGoal: Preserve exact candidate bytes\nStatus: approved\n\n"
     plan += stage("T1", "artifacts", "Preserve the blocked component", "—", gate["name"]) + "\n"
     plan += stage("T2", "settings.conf", "Provide the capability", "—", settings["name"]) + "\n"
@@ -295,6 +296,7 @@ def bundle_campaign(root, server):
     assert inspected["applied"] is False and inspected["candidate"], inspected
     assert [row["status"] for row in inspected["plan"]].count("APPLICABLE") == len(payload), inspected
     assert not (source / "artifacts/text.txt").exists()
+    verified_checkpoint = (json.loads((directory / "plan-state.json").read_bytes()))["checkpoint"]
     refactor_call(root, source, env, "apply T1")
     for path, data in payload.items():
         assert (source / path).read_bytes() == data, path
@@ -302,6 +304,7 @@ def bundle_campaign(root, server):
     refactor_call(root, source, env, "retry T1")
     current = json.loads((directory / "plan-state.json").read_bytes())
     assert current["milestones"]["T1"] == "READY" and "T1" not in current.get("blockers", {}), current
+    assert current["checkpoint"] == verified_checkpoint, "Unverified candidate must not replace checkpoint"
     campaign_command(source, env, session, "/deadlion refactor run")
 
     def resumed(_step, _request):

@@ -30,41 +30,40 @@ async function settle(task, id) {
   throw new Error("operation did not finish");
 }
 
-test("a long operation becomes evidence only after the complete protocol", async t => {
-  const { directory, task } = await workspace(t);
-  task.approved = join(directory, "contract.json");
-  await writeFile(task.approved, JSON.stringify({ benchmark: { runs: 16 } }));
-  const script = "import json,sys; print(json.dumps({'status':'VERIFIED','parameters':{'runs':16}}))";
-  const started = await startOperation(task, ["python3", "-c", script]);
-  assert.equal(started.status, "PENDING");
+test("a full gate job is collected only in its owning live session", async t => {
+  const { task } = await workspace(t);
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }));
   await settle(task, started.id);
-  const collected = await collectOperation(task, started.id);
-  assert.equal(collected.status, "VERIFIED");
-  assert.equal(task.baselineReceipt, collected.receipt);
-  assert.equal(JSON.parse(await readFile(collected.receipt, "utf8")).parameters.runs, 16);
-
-  const short = await startOperation(task, ["python3", "-c",
-    "import json; print(json.dumps({'status':'VERIFIED','parameters':{'runs':1}}))"]);
-  await settle(task, short.id);
-  await assert.rejects(collectOperation(task, short.id), /planned timing protocol/);
+  const collected = await collectOperation(task, started.id, async () => true);
+  assert.equal(collected.status, "PASS");
+  assert.equal(task.baselineReceipt, undefined);
+  await assert.rejects(collectOperation(task, started.id, async () => true), /not owned/);
 });
 
-test("a cancelled operation is never a completed sample", async t => {
+test("cancel aborts the live verifier and cannot become a completed sample", async t => {
   const { task } = await workspace(t);
-  const started = await startOperation(task, ["python3", "-c", "import time; time.sleep(30)"]);
+  const started = await startOperation(task, signal => new Promise(resolve =>
+    signal.addEventListener("abort", () => resolve({status:"CANCELLED"}), {once:true})));
   assert.equal((await operationStatus(task, started.id)).alive, true);
   const cancelled = await cancelOperation(task, started.id);
   assert.equal(cancelled.status, "CANCELLED");
-  await assert.rejects(collectOperation(task, started.id), /cancelled/);
+  await assert.rejects(collectOperation(task, started.id, async () => true), /not owned/);
 });
 
-test("a changed checkout invalidates an unfinished operation", async t => {
+test("a changed checkout invalidates the completed operation", async t => {
   const { root, task } = await workspace(t);
-  const started = await startOperation(task, ["python3", "-c",
-    "import json; print(json.dumps({'status':'VERIFIED','parameters':{'runs':16}}))"]);
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }));
   await settle(task, started.id);
   await writeFile(join(root, "candidate"), "changed\n");
-  await assert.rejects(collectOperation(task, started.id), /checkout changed/);
+  await assert.rejects(collectOperation(task, started.id, async () => true), /checkout changed/);
+});
+
+test("an interrupted or foreign operation cannot supply evidence", async t => {
+  const { task } = await workspace(t);
+  const started = await startOperation(task, async () => { throw new Error("interrupted"); });
+  await settle(task, started.id);
+  await assert.rejects(collectOperation(task, started.id, async () => true), /interrupted/);
+  await assert.rejects(operationStatus(task, "../../task"), /Unknown operation/);
 });
 
 function harness(controller) {
@@ -108,4 +107,67 @@ test("a mission abort still surfaces the failure instead of a pending result", a
   const tool = harness(controller);
   await assert.rejects(tool.execute("call", {}, caller.signal, undefined, { agent: { kind: "main" } }),
     /mission aborted/);
+});
+
+test("mission cancellation terminates the owned operation without collecting a verdict", async t => {
+  const { task }=await workspace(t);
+  const mission=new AbortController();
+  const job=await startOperation(task,signal=>new Promise(resolve=>{
+    if(signal.aborted) return resolve({status:"CANCELLED"});
+    signal.addEventListener("abort",()=>resolve({status:"CANCELLED"}),{once:true});
+  }),mission.signal);
+  mission.abort();
+  const status=await settle(task,job.id);
+  assert.equal(status.status,"CANCELLED");
+  await assert.rejects(collectOperation(task,job.id,async()=>true),/CANCELLED|Cancelled/);
+});
+
+test("local collection abort does not discard a completed operation", async t => {
+  const { task } = await workspace(t);
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }));
+  await settle(task, started.id);
+  const caller = new AbortController();
+  const first = await collectOperation(task, started.id, async () => {
+    caller.abort();
+    return false;
+  }, caller.signal);
+  assert.equal(first.operation.state, "PENDING");
+  assert.equal((await operationStatus(task, started.id)).status, "COMPLETE");
+  assert.equal((await collectOperation(task, started.id, async () => true)).status, "PASS");
+});
+
+test("cancel during collection cannot return PASS", async t => {
+  const { task } = await workspace(t);
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }));
+  await settle(task, started.id);
+  await assert.rejects(collectOperation(task, started.id, async () => {
+    await cancelOperation(task, started.id);
+    return true;
+  }), /cancelled during collection/);
+  assert.equal((await operationStatus(task, started.id)).status, "CANCELLED");
+});
+
+test("foreign collection request preserves the current baseline and live result", async t => {
+  const { task } = await workspace(t);
+  const { collectVerificationOperation } = await import("../plugins/deadlion/omp/task-verification.mjs");
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }),
+    undefined, "baseline");
+  await settle(task, started.id);
+  task.baselineReceipt = "baseline.json";
+  task.fullGate = { status: "PASS" };
+  const controller = { verified: new Map([[task.id, task.fullGate]]) };
+  await assert.rejects(collectVerificationOperation(controller, task, "not-an-operation"), /Unknown operation/);
+  assert.equal(task.baselineReceipt, "baseline.json");
+  assert.equal(task.fullGate.status, "PASS");
+  assert.equal(controller.verified.get(task.id).status, "PASS");
+  await cancelOperation(task, started.id);
+});
+
+test("completed but uncollected operation cannot pass after the mission aborts", async t => {
+  const { task } = await workspace(t);
+  const mission = new AbortController();
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }), mission.signal);
+  await settle(task, started.id);
+  mission.abort();
+  await assert.rejects(collectOperation(task, started.id, async () => true), /cancelled during collection/);
 });

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import performance from '../plugins/deadlion/omp/performance.mjs';
-import { movedCheckout, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
+import { snapshot } from '../plugins/deadlion/omp/evidence.mjs';
+import { checkoutBytes, movedCheckout, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
 
 async function scenario(t, { moved = false, mode = 'tui', corrupt = false, refactor, pending } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dl-input-'));
@@ -104,10 +105,15 @@ test('an unrelated commit moves the checkout out of the task scope', async t => 
   assert.deepEqual(moved.external, ['pulled.md']);
 });
 
-test('paths committed by the task itself stay in scope', async t => {
+test('committing previously verified bytes keeps the original mission', async t => {
   const { root, git, task } = await repository(t);
   await writeFile(join(root, 'module.py'), 'answer = 43\n');
+  task.lastVerifiedBytes = checkoutBytes(await snapshot(root));
   git('add', 'module.py');
   git('commit', '-qm', 'task work');
   assert.deepEqual(await movedCheckout(task), { revision: git('rev-parse', 'HEAD'), external: [] });
+  await writeFile(join(root, 'module.py'), 'answer = 99\n');
+  git('add', 'module.py');
+  git('commit', '-qm', 'foreign change to same path');
+  assert.deepEqual((await movedCheckout(task)).external, ['module.py']);
 });

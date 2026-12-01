@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { analyze, regular, supported } from "./diagnostics.mjs";
@@ -54,7 +55,7 @@ async function evolve(task) {
 
 export function commands(pi, taskFor, fullCheck, transition) {
   pi.registerCommand?.("deadlion", {
-    description: "Engineering status, setup, doctor, analyze, verify, scale, evolve, requalify, contract or report",
+    description: "Engineering status, setup, doctor, analyze, verify, scale, evolve, requalify, contract, policy or report",
     handler: async (args, ctx) => {
       const command = args.trim() || "status";
       try {
@@ -69,7 +70,7 @@ async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition }) 
   if (command === "setup" || command.startsWith("setup approve "))
     return setup(ctx.cwd, stateHome(), command.slice(14), save);
   if (["new", "resume", "continue", "retry", "stop", "budget", "refactor"].includes(command) ||
-      /^(?:budget|refactor|requalify|contract) /.test(command))
+      /^(?:budget|refactor|requalify|contract|artifacts|policy) /.test(command))
     return transition(command, ctx);
   const task = await taskFor(ctx, "", false, true);
   if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools().includes("lsp"), task);
@@ -103,13 +104,18 @@ async function analyzeChanges(task) {
   return { status: result.status, diagnostics: result.diagnostics.length, report };
 }
 
-function currentStatus(task) {
+async function currentStatus(task) {
+  const discovered = await access(join(task.root, ".deadlion", "policy.json")).then(() => true, () => false);
   const latest = task.recovery?.recent.at(-1);
   return [
     `Mission ${task.refactor?.campaign ?? task.missionId ?? task.id} · ${task.state} · ${task.mode}`,
     task.goal && `Goal ${task.goal.slice(0, 240)}`,
     task.refactor && `Milestone ${task.refactor.id} · ${task.refactor.step.title}`,
     `Verification ${task.last?.status ?? "pending"} · ${budgetStatus(task)}`,
+    `Policy: ${task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none")} · ${task.policyFile ?? "no active policy file"}`,
+    discovered && !task.policyFile && !task.policy.setupApproval && "Project .deadlion/policy.json exists but is not automatically approved.",
+    task.policyRevisions?.length && `Approved additive policy revisions: ${task.policyRevisions.length}`,
+    task.lastOperation && `Operation: ${task.lastOperation.status ?? task.lastOperation.state} ${task.lastOperation.id ?? ""}`,
     task.last?.receiptScope && `Verification scope ${task.last.receiptScope.kind} · ` +
       `${task.last.receiptScope.changedPaths?.length ?? 0} changed`,
     latest && `Recovery ${latest.cause} · ${latest.strategy}`,

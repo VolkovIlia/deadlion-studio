@@ -18,12 +18,13 @@ const guidance = {
   REPLACE: "Use a different algorithm, representation or engineering approach supported by the evidence.",
   INVESTIGATE: "Find the root cause and check for an approved way to resolve it. Preserve the oracle.",
   REPLAN: "Review remaining dependencies and decompose or reorder technical work within approved requirements.",
-  VERIFY_WITH_TOOL: "Run deadlion_verify for the longer check. Preserve the existing budget and required evidence.",
+  VERIFY_WITH_TOOL: "Use deadlion_verify action=operation op=start, then collect its id for a longer check. Preserve the existing budget and required evidence.",
   DEFER: "Record the blocker and continue an independent milestone if the verified checkout permits it.",
 };
 
 function category(failure) {
   const { name = "", reason = "" } = failure;
+  if (/EDQUOT|ENOSPC|disk quota exceeded|no space left on device/i.test(reason)) return "ENVIRONMENT";
   if (/timeout|time slice|output limit/i.test(reason)) return "RESOURCE";
   if (/ENOENT|not found|not installed|unavailable|failed to spawn/i.test(reason)) return "TOOL";
   if (/permission denied|ECONNREFUSED|sandbox|dependency unavailable/i.test(reason)) return "ENVIRONMENT";

@@ -299,10 +299,28 @@ def test_held_out_sweep_supports_a_matching_claim(tmp_path, monkeypatch):
     evidence = {"status": "MEASURED", "correctness": "VERIFIED",
                 "settings": {"dimensions": {"n": [10, 100, 1000]}},
                 "trusted_inputs": {"input": __import__("hashlib").sha256(b"held-out\n").hexdigest()}}
-    assert claim_status(claim, evidence, tmp_path) == "EMPIRICALLY SUPPORTED"
+    # A settings declaration without measured rows is not evidence.
+    assert claim_status(claim, evidence, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, None, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, {**evidence, "status": "INCONCLUSIVE"}, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, {**evidence, "settings": {"dimensions": {"m": [1]}}}, tmp_path) == "NOT VERIFIED"
     assert claim_status(claim, {**evidence, "trusted_inputs": {"input": "0" * 64}}, tmp_path) == "NOT VERIFIED"
     (tmp_path / "derivation.md").write_text("Operator derivation\n")
-    assert claim_status({**claim, "derivation": "derivation.md"}, None, tmp_path) == "REVIEWED DERIVATION"
+    assert claim_status({**claim, "derivation": "derivation.md"}, None, tmp_path) == "NOT VERIFIED"
+
+
+def test_changed_contract_child_preserves_error_and_rejects_false_success(monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from changed_contracts import child_evidence
+
+    for stdout in ("", "null", "[]", "not JSON", "{}"):
+        result = child_evidence(subprocess.CompletedProcess(
+            [], 2, stdout, "tar: Cannot write: Disk quota exceeded"))
+        assert result["status"] == "NOT VERIFIED"
+        assert "Disk quota exceeded" in result["reason"]
+    result = child_evidence(subprocess.CompletedProcess([], 2, '{"status":"VERIFIED"}', "EDQUOT"))
+    assert result["status"] == "NOT VERIFIED"
+    assert result["reason"] == "EDQUOT"
+    result = child_evidence(subprocess.CompletedProcess([], 0, '{"status":"INCONCLUSIVE"}', ""))
+    assert result["status"] == "INCONCLUSIVE"
+    assert child_evidence(subprocess.CompletedProcess([], 0, '{"status":"VERIFIED"}', ""))["status"] == "VERIFIED"

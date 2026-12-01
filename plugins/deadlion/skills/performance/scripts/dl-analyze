@@ -148,8 +148,8 @@ def call_path_findings(root, files):
                          growth=item["growth"],
                          range=dict(startLine=item["line"], startColumn=0, endLine=item["line"],
                                     endColumn=0, unit="call path"),
-                         explanation="A callback pushes into " + item["collection"] + " and " + item["via"] +
-                                     " reads the whole collection per event.",
+                         explanation="Repeated " + item["growth"]["boundary"] + " may traverse " + item["collection"] +
+                                     " through " + item["via"] + "; inspect the argument/state flow.",
                          confirm="Measure the rebuild cost on the target workload."))
     return rows, bool(report.get("truncated"))
 

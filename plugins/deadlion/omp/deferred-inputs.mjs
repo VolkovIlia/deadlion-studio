@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { digest, inventory, read, save, snapshot } from "./evidence.mjs";
+import { executablePath } from "./blocker-inputs.mjs";
 import { optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 
 export function changedBlockerTools(blocker, currentTools) {
   return Object.keys(blocker.tools ?? {}).filter(name =>
-    JSON.stringify(blocker.tools[name]) !== JSON.stringify(currentTools[name]));
+    Object.hasOwn(currentTools, name) && JSON.stringify(blocker.tools[name]) !== JSON.stringify(currentTools[name]));
 }
 
 export async function reconsiderDeferred(directory, root, signal) {
@@ -18,7 +19,7 @@ export async function reconsiderDeferred(directory, root, signal) {
       const step = current.steps[id];
       return current.milestones?.[id] === "DEFERRED" && step && !current.results[id] &&
         step.depends.every(dep => current.results[dep]) &&
-        (Object.keys(blocker.inputs ?? {}).length || Object.keys(blocker.tools ?? {}).length);
+        (Object.keys(blocker.inputs ?? {}).length || Object.keys(blocker.tools ?? {}).length || blocker.commands?.length);
     });
     if (!candidates.length) return;
     const tree = await snapshot(root, { signal });
@@ -30,9 +31,10 @@ export async function reconsiderDeferred(directory, root, signal) {
       const paths = Object.keys(blocker.inputs ?? {}).filter(path =>
         JSON.stringify(blocker.inputs[path]) !== JSON.stringify(tree.files[path] ?? null));
       const tools = changedBlockerTools(blocker, observed);
-      if (!paths.length && !tools.length) continue;
+      const commands = (blocker.commands ?? []).filter(({command,cwd}) => executablePath(command,cwd));
+      if (!paths.length && !tools.length && !commands.length) continue;
       current.milestones[id] = "READY";
-      changed.push({ id, paths, tools, deferred: blocker.record });
+      changed.push({ id, paths, tools, ...(commands.length ? {commands} : {}), deferred: blocker.record });
     }
     if (!changed.length) return;
     if (digest(JSON.stringify(await snapshot(root, { signal }))) !== current.checkpoint)

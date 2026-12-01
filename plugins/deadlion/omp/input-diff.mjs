@@ -28,3 +28,21 @@ export function inputDifferences(before = {}, after = {}) {
     summary("analyzers or tools", changedKeys(analyzers(before.tools), analyzers(after.tools))),
   ].filter(Boolean);
 }
+
+/** Newly installed approved executables may be reviewed; existing oracle bytes never are. */
+export function protectedInputChanges(before = {}, after = {}, changed = []) {
+  const old = new Set(before.protected ?? []);
+  const next = new Set(after.protected ?? []);
+  const artifacts = new Set(after.protectedArtifacts ?? []);
+  const missing = (after.approvedCommands ?? []).filter(command => {
+    if (!command.path || Object.hasOwn(before.inputs ?? {}, command.path) || artifacts.has(command.path)) return false;
+    const previous = before.approvedCommands?.find(row => row.command === command.command && row.cwd === command.cwd);
+    if (previous) return previous.path === null;
+    // Legacy inventories did not record approved argv resolution. Only accept an
+    // explicitly missing known analyzer, not an arbitrary new path.
+    return before.approvedCommands === undefined &&
+      before.tools?.[command.command]?.status === "unavailable" &&
+      after.tools?.[command.command]?.path === command.path;
+  }).map(command => command.path);
+  return changed.filter(path => old.has(path) || next.has(path) && !missing.includes(path));
+}

@@ -127,3 +127,16 @@ test("a deferred tool blocker reacts only to its own tool identity", () => {
   }), ["detekt"]);
   assert.deepEqual(changedBlockerTools({}, { detekt: { status: "unavailable" } }), []);
 });
+
+test("regular file restoration never follows a final-component symlink", async t => {
+  const root = await repository(t);
+  const base = await snapshot(root);
+  const saved = await captureEntries(root, base, ["text.txt"]);
+  const outside = join(root,"outside.txt");
+  await writeFile(outside,"keep");
+  await unlink(join(root,"text.txt"));
+  await symlink(outside,join(root,"text.txt"));
+  await materialize(root,saved.entries,saved.blobs);
+  assert.equal(await readFile(outside,"utf8"),"keep");
+  assert.equal(await readFile(join(root,"text.txt"),"utf8"),"original\n");
+});

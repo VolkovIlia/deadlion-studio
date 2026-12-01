@@ -185,3 +185,15 @@ test("verification scope distinguishes unchanged checkout from changed mission",
   assert.equal(verificationKind({}, "hash", ["src/app.rs"]), "CHANGED_SCOPE");
   assert.equal(verificationKind({}, undefined, []), "UNAVAILABLE");
 });
+
+test("a measured sweep without the approved growth limit cannot discharge an algorithmic risk", async () => {
+  const { algorithmicCoverage } = await import("../plugins/deadlion/omp/gate.mjs");
+  const step = {scope:["src/a.rs"],findings:["finding"],dimension:"n"};
+  const scaling = {status:"MEASURED",correctness:"VERIFIED",complete:true,choice:"candidate",
+    settings:{dimensions:{n:[1,2,4]}},rows:[1,2,4].map(n=>({phase:"confirmation",implementation:"candidate",dimensions:{n}})),checks:[]};
+  const result = {status:"PASS",coverage:{paths:["src/a.rs"]},data:{status:"VERIFIED",scaling}};
+  assert.equal(algorithmicCoverage(result,step).resolution,"NOT VERIFIED");
+  scaling.checks.push({status:"VERIFIED",implementation:"candidate",from:{n:1},to:{n:4}});
+  assert.equal(algorithmicCoverage(result,step).resolution,"VERIFIED");
+  assert.equal(algorithmicCoverage(result,{...step,scope:["src/b.rs"]}).resolution,"NOT VERIFIED");
+});

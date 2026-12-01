@@ -193,17 +193,33 @@ def comparisons(s, report):
 
 
 def claim_status(claim, evidence, directory=None):
-    """A claim is supported only by a completed sweep over its own dimensions."""
-    if evidence and evidence.get("status") == "MEASURED" and evidence.get("correctness") == "VERIFIED":
-        measured = set((evidence.get("settings") or {}).get("dimensions") or {})
-        workload = claim.get("workload")
-        if set(claim.get("dimensions") or []) <= measured and workload and directory:
-            path = Path(directory) / workload
-            if path.is_file():
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                if (evidence.get("trusted_inputs") or {}).get(workload) == digest:
-                    return "EMPIRICALLY SUPPORTED"
-    derivation = claim.get("derivation")
-    if derivation and directory and (Path(directory) / derivation).is_file():
-        return "REVIEWED DERIVATION"
+    """Finite observations support a declared model, never a proof of Big-O."""
+    if not evidence or evidence.get("status") != "MEASURED" or evidence.get("correctness") != "VERIFIED":
+        return "NOT VERIFIED"
+    if evidence.get("complete") is not True:
+        return "NOT VERIFIED"
+    measured = set((evidence.get("settings") or {}).get("dimensions") or {})
+    dimensions = set(claim.get("dimensions") or [])
+    if not dimensions or not dimensions <= measured:
+        return "NOT VERIFIED"
+    workload = claim.get("workload")
+    if not workload or not directory:
+        return "NOT VERIFIED"
+    path = Path(directory) / workload
+    if not path.is_file() or (evidence.get("trusted_inputs") or {}).get(workload) != hashlib.sha256(path.read_bytes()).hexdigest():
+        return "NOT VERIFIED"
+    choice = claim.get("implementation")
+    metric = claim.get("metric")
+    model = claim.get("model")
+    if not all((choice, metric, model)) or choice != evidence.get("choice"):
+        return "NOT VERIFIED"
+    rows = [r for r in evidence.get("rows", []) if r.get("implementation") == choice and r.get("phase") == "confirmation"]
+    if not rows or any(len({r.get("dimensions", {}).get(d) for r in rows if d in r.get("dimensions", {})}) < 3 for d in dimensions):
+        return "NOT VERIFIED"
+    for name, value in claim.get("fixed", {}).items():
+        if name in measured and any(r.get("dimensions", {}).get(name) != value for r in rows):
+            return "NOT VERIFIED"
+    fits = [row.get("metrics", {}).get(metric, {}) for row in evidence.get("models", []) if row.get("implementation") == choice]
+    if fits and all(f.get("status") == "EMPIRICALLY CONSISTENT" and f.get("admissible") == [model] for f in fits):
+        return "EMPIRICALLY SUPPORTED"
     return "NOT VERIFIED"

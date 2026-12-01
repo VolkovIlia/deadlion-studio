@@ -83,7 +83,7 @@ def changed_paths(root, revision):
 
 
 def selected_contracts(root, revision, approved, changed):
-    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE") == "1"
+    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "0")
     selected = []
     for path in approved:
         c = json.loads(git("show", revision + ":" + path, cwd=root))
@@ -104,24 +104,51 @@ def selected_contracts(root, revision, approved, changed):
             ]
         if s := c.get("scaling"):
             names = [*names, *s["implementations"][c["choice"]]["files"]]
-        if project_scope or any(Path(f).is_relative_to(directory) for f in changed) or changed & {
-            str(impl / f) for f in names
-        }:
+        dependencies = c["benchmark"].get("dependency_paths")
+        complete = c["benchmark"].get("dependency_scope_complete") is True and dependencies
+        if complete:
+            if not isinstance(dependencies, list) or any(not isinstance(p, str) or not p or Path(p).is_absolute() or ".." in Path(p).parts or p == "." for p in dependencies):
+                raise ValueError("invalid approved dependency paths")
+        matched = any(Path(f).is_relative_to(directory) for f in changed) or bool(any(Path(f).is_relative_to(impl / name) for f in changed for name in names)) or bool(complete and any(Path(f).is_relative_to(p) for f in changed for p in dependencies))
+        if project_scope == "1" or (project_scope == "conservative" and not complete) or matched:
             if not (root / path).is_file():
                 raise ValueError(f"approved contract removed: {path}")
             selected.append((path, root / impl))
     return selected
 
 
+def child_evidence(process):
+    """Preserve infrastructure diagnostics, including when a child cannot write JSON."""
+    try:
+        report = json.loads(process.stdout)
+        if not isinstance(report, dict) or not isinstance(report.get("status"), str):
+            raise ValueError("missing verifier status")
+    except (ValueError, TypeError) as error:
+        return {"status": "NOT VERIFIED", "exitCode": process.returncode,
+                "reason": f"Invalid verifier output: {error}\n{process.stderr or process.stdout}"[-4000:]}
+    if report["status"] == "VERIFIED" and process.returncode:
+        report["status"] = "NOT VERIFIED"
+        report["reason"] = process.stderr[-4000:] or f"Verifier exited {process.returncode}"
+    if report["status"] != "VERIFIED":
+        report["reason"] = str(report.get("reason") or process.stderr or report["status"])[-4000:]
+    return report
+
+
 def evaluate(root, revision, selected):
     reports = []
     with tempfile.TemporaryDirectory() as tmp:
         with tempfile.TemporaryFile() as archive:
-            subprocess.run(
-                ["git", "archive", revision], cwd=root, stdout=archive, check=True
-            )
+            packed = subprocess.run(["git", "archive", revision], cwd=root, stdout=archive, stderr=subprocess.PIPE)
+            if packed.returncode:
+                return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+                        "stage": "archive_pack", "exitCode": packed.returncode,
+                        "reason": packed.stderr.decode(errors="replace")[-4000:] or "archive creation failed"}
             archive.seek(0)
-            subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, check=True)
+            unpack = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, capture_output=True, text=True)
+            if unpack.returncode:
+                return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+                        "stage": "archive_extract", "exitCode": unpack.returncode,
+                        "reason": unpack.stderr[-4000:] or "archive extraction failed"}
         gate = Path(__file__).with_name("dl-perf-gate")
         for path, impl in selected:
             r = subprocess.run(
@@ -129,7 +156,7 @@ def evaluate(root, revision, selected):
                 capture_output=True,
                 text=True,
             )
-            result = json.loads(r.stdout)
+            result = child_evidence(r)
             contract = json.loads((Path(tmp) / path).read_bytes())
             result["scope"] = {
                 "contract": path,
@@ -138,9 +165,10 @@ def evaluate(root, revision, selected):
                 "workload": contract["workload"],
             }
             reports.append(result)
-            if r.returncode:
+            if r.returncode or result["status"] != "VERIFIED":
                 return dict(
                     status=result["status"],
+                    reason=result.get("reason"),
                     approved_revision=revision,
                     contracts=reports,
                 )

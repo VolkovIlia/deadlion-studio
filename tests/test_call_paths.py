@@ -111,3 +111,20 @@ impl Engine {
 """)
     report = analyse(tmp_path, ["opaque.rs"])
     assert report["status"] == "CHECKED" and report["findings"] == []
+
+
+def test_borrowed_field_into_full_read_helper(tmp_path):
+    (tmp_path / "engine.rs").write_text("""struct Engine { cells: Vec<u32> }
+impl Engine {
+    fn on_event(&mut self, value: u32) {
+        self.cells.push(value);
+        self.recompute_score();
+    }
+    fn recompute_score(&mut self) {
+        let _ = count(&self.cells);
+    }
+}
+fn count(items: &[u32]) -> usize { items.iter().count() }
+""")
+    report = analyse(tmp_path, ["engine.rs"])
+    assert any(row["collection"] == "cells" for row in report["findings"])

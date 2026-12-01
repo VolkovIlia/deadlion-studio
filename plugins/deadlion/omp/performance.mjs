@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { commands } from "./commands.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { approvalHash, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
-  restoreTask, resumeTask, save, scripts, stateHome } from "./evidence.mjs";
+import { approvalHash, changes, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
+  restoreTask, resumeTask, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
 import { design, permitsDesignTool } from "./design.mjs";
 import { semgrepResult } from "./semgrep.mjs";
 import { requalificationDigest, verify, verifyToolInputs } from "./gate.mjs";
+import { protectedInputChanges } from "./input-diff.mjs";
+import { reviseArtifactPolicy } from "./policy-revision.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
@@ -18,8 +20,8 @@ import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateEx
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
-import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
-import { stopOperations } from "./operations.mjs";
+import { collectVerificationOperation, hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
+import { activeOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -85,10 +87,14 @@ export class EngineeringSession {
     const nativeGoal = this.nativeGoals.get(this.session(ctx));
     const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
       await movedCheckout(task) : { revision: "", external: [] };
+    if (moved.external.length && task && selection !== "new" && task.state !== "VERIFIED" && !milestone) {
+      throw Object.assign(new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained."),
+        { checkoutConflict: true, taskId: task.id });
+    }
     if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
-      if (task) this.release(ctx, task);
+      if (task) { await stopOperations(task); this.release(ctx, task); }
       const created = await this.createTask(ctx, prompt, milestone, transition === "campaign");
       if (task && moved.external.length) {
         // The operator asked to continue; the checkout moved underneath. The old
@@ -142,6 +148,8 @@ export class EngineeringSession {
   async transition(command, ctx) {
     const key = this.session(ctx);
     if (command === "refactor" || command.startsWith("refactor ")) {
+      const current = await this.taskFor(ctx, "", false, true);
+      if (activeOperation(current)) throw new Error("Collect or cancel the pending verification operation first");
       const check = async task => {
         task.enforcement = lifecycleContext(this.pi, ctx);
         return verify(task, this.signal(ctx), Infinity, this.semanticProbe(task));
@@ -149,9 +157,19 @@ export class EngineeringSession {
       return refactorCommand(command, ctx, check, value => this.select(key, value), verifyToolInputs, this.signal(ctx));
     }
     const task = await this.taskFor(ctx, "", false, true);
+    if (activeOperation(task ?? {}) && command !== "stop") throw new Error("Collect or cancel the pending verification operation first");
     if (command === "budget" || command.startsWith("budget ")) return this.changeBudget(task, key, command);
     if (command.startsWith("requalify ")) return this.requalify(task, key, command.slice("requalify ".length).trim());
-    if (command.startsWith("contract ")) return this.contract(task, command.slice("contract ".length).trim());
+    if (command.startsWith("contract ")) {
+      if (this.active.has(key)) throw new Error("Stop the active turn before changing its approved contract");
+      return this.contract(task, command.slice("contract ".length).trim());
+    }
+    if (command.startsWith("artifacts ") || command.startsWith("policy ")) {
+      if (this.active.has(key)) throw new Error("Stop the active turn before approving additional checks");
+      const result = await reviseArtifactPolicy(task, command.slice(command.indexOf(" ") + 1).trim());
+      if (task) this.verified.delete(task.id);
+      return result;
+    }
     if (command === "stop") {
       if (task && !terminal.has(task.state)) {
         task.state = "INCOMPLETE";
@@ -209,13 +227,25 @@ export class EngineeringSession {
         throw new Error("Frozen contract fixtures changed");
       const check = await execute([join(scripts, "dl-contract"), proposal.frozen], { cwd: task.root, timeout: 5000 });
       if (check.code) throw new Error("dl-contract: " + String(check.stdout || check.stderr).slice(0, 350));
-      task.contract = proposal.path;
+      const record = await read(proposal.frozen);
+      const candidate = resolve(task.root, record.benchmark?.candidate_root ?? relative(task.root, resolve(task.root, proposal.path, "..")));
+      if (candidate !== task.root && !candidate.startsWith(task.root + "/")) throw new Error("invalid candidate_root");
+      task.contractRevisions = [...task.contractRevisions ?? [], {previous: task.approvalHash, ...proposal, approvedAt: Date.now()}];
+      task.contract = resolve(task.root, proposal.path);
+      task.candidate = candidate;
+      const modes = ["Standard", "Performance", "Research", "Evolution"];
+      task.mode = modes[Math.max(modes.indexOf(task.mode), modes.indexOf(record.mode))];
+      if (task.route) task.route.mode = task.mode;
       task.approved = proposal.frozen;
       task.approvalHash = proposal.frozenHash;
       task.approvalDirectory = join(proposal.directory, "approved");
       delete task.contractProposal;
       delete task.baselineReceipt;
-      delete task.designIssue;
+      delete task.fullGate;
+      delete task.contractIssue;
+      delete task.comparativeIssue;
+      this.verified.delete(task.id);
+      task.designIssue = await design(task);
       await persist(task);
       return "Contract approved for " + task.id;
     }
@@ -235,8 +265,7 @@ export class EngineeringSession {
       .filter(path => JSON.stringify(before[path]) !== JSON.stringify(after[path]));
     if (requalificationDigest(task, observed, changedInputs) !== challenge)
       throw new Error("Requalification challenge is stale. Verify again for the current digest.");
-    const guarded = new Set(task.tools.protected ?? observed.protected ?? []);
-    const protectedInputs = changedInputs.filter(path => guarded.has(path));
+    const protectedInputs = protectedInputChanges(task.tools, observed, changedInputs);
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", "));
     if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
@@ -245,10 +274,15 @@ export class EngineeringSession {
     const baseline = await read(join(task.directory, "baseline.json"));
     if (baseline.root !== task.root || digest(JSON.stringify(baseline)) !== task.baselineHash)
       throw new Error("baseline receipt changed");
+    const checkout = await snapshot(task.cwd);
+    const guardedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
+    const altered = changes(baseline, checkout).filter(path => guardedPaths.some(name => name === path || path.startsWith(name + "/")));
+    if (altered.length) throw new Error("Protected verification input changed: " + altered.join(", "));
     task.originalTools ??= task.tools;
     task.inputRevisions = [...task.inputRevisions ?? [], { before: task.tools, after: observed, changedInputs,
       cause: "operator requalification", at: Date.now() }];
     task.tools = observed;
+    delete task.fullGate;
     delete task.baselineReceipt;
     if (observed.core !== task.originalTools.core || observed.integration !== task.originalTools.integration)
       task.designIssue = await design(task);
@@ -286,8 +320,10 @@ export class EngineeringSession {
     const current = ctx && this.active.get(this.session(ctx))?.signal;
     return current && signal ? AbortSignal.any([current, signal]) : current ?? signal;
   }
-  async fullCheck(task, signal, ctx) {
+  async fullCheck(task, signal, ctx, fromOperation = false) {
+    if (!fromOperation && activeOperation(task)) throw new Error("Collect or cancel the pending verification operation first");
     this.verified.delete(task.id);
+    delete task.fullGate;
     if (ctx) task.enforcement = lifecycleContext(this.pi, ctx);
     signal = this.signal(ctx, signal);
     const reason = exhausted(task);
@@ -296,9 +332,14 @@ export class EngineeringSession {
       task.approved && task.mode !== "Standard");
     if (baseline) return measureBaseline(task, signal);
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
+    if (report.elapsedMs >= 18000) task.longGate = true;
     task.last = report;
     task.receipts.push(report.receipt);
-    if (report.status === "PASS") this.verified.set(task.id, report);
+    if (!report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) {
+      this.verified.set(task.id, report);
+      task.fullGate = report;
+    }
+    if (report.status === "PASS" && report.verifiedBytes) task.lastVerifiedBytes = report.verifiedBytes;
     await persist(task);
     return report;
   }
@@ -362,6 +403,8 @@ export class EngineeringSession {
     if (!task) return;
     const reason = exhausted(task);
     if (reason) return { block: true, reason };
+    if (activeOperation(task) && !["read", "grep", "find", "ls", "deadlion_verify"].includes(event.toolName))
+      return { block: true, reason: "Collect or cancel the current verification operation before changing the checkout" };
     if (task.refactor) {
       const reason = await authorizeRefactorTool(task, event, ctx, editPaths(event));
       if (reason) return { block: true, reason };
@@ -465,6 +508,7 @@ export class EngineeringSession {
     const task = await this.tasks.get(this.session(ctx));
     const last = event.messages?.filter(m => m.role === "assistant").at(-1);
     if (!task || terminal.has(task.state) || !["aborted","error"].includes(last?.stopReason)) return;
+    await stopOperations(task);
     task.state = last.stopReason === "aborted" ? "CANCELLED" : "INCOMPLETE";
     await outcome(task, ctx);
   }
@@ -472,6 +516,7 @@ export class EngineeringSession {
   async session_shutdown(_event, ctx) {
     const key = this.session(ctx);
     const task = await this.tasks.get(key);
+    const unavailable = this.unavailable.has(key);
     this.release(ctx, task);
     this.tasks.delete(key);
     this.unavailable.delete(key);
@@ -480,7 +525,7 @@ export class EngineeringSession {
     this.blockingContinuations.delete(key);
     await stopOperations(task).catch(() => {});
     await parkMilestone(task);
-    if (task && !terminal.has(task.state)) await persist(task);
+    if (task && !unavailable && !terminal.has(task.state)) await persist(task);
   }
 
   goal_updated(event, ctx) {
@@ -495,9 +540,34 @@ export class EngineeringSession {
     try {
       task = await this.taskFor(ctx, "", false, !!ctx.sessionManager);
       if (!task) throw new Error("session has no recorded task baseline");
-      if (interrupted(task, event)) return await outcome(task, ctx);
-      task.last = await this.finalEvidence(task, this.signal(ctx, event.signal));
-      task.receipts.push(task.last.receipt);
+      if (interrupted(task, event)) {
+        await stopOperations(task);
+        return await outcome(task, ctx);
+      }
+      const job = activeOperation(task);
+      if (job) {
+        if (job.status === "PENDING") return { decision: "block", reason: "Verification operation " + job.id +
+          " is pending. Use deadlion_verify action=operation op=collect id=" + job.id +
+          " (or cancel explicitly). Do not change files while it is active." };
+        const report = await collectVerificationOperation(this, task, job.id, this.signal(ctx, event.signal), 0);
+        if (report.operation?.state === "PENDING") {
+          if (interrupted(task, event)) { await stopOperations(task); return await outcome(task, ctx); }
+          return { decision: "block", reason: "Collection pending; retry deadlion_verify action=operation op=collect id=" + job.id };
+        }
+        if (report.purpose) return { decision: "block", reason: "Baseline operation collected; run deadlion_verify for the current candidate." };
+        task.last = report;
+      } else {
+        const report = await this.finalEvidence(task, this.signal(ctx, event.signal));
+        if (!report) return await this.scheduleVerification(task, ctx, "Full verification requires a longer operation");
+        task.last = report;
+      }
+      if (!task.receipts.includes(task.last.receipt)) task.receipts.push(task.last.receipt);
+      if (!exhausted(task) && !event.signal?.aborted &&
+          task.last.failures?.some(check => check.name === "verification interrupted" &&
+            /time slice/i.test(check.reason ?? ""))) {
+        task.longGate = true;
+        return await this.scheduleVerification(task, ctx, "Final hook slice elapsed");
+      }
       if (interrupted(task, event)) return await outcome(task, ctx);
       if (task.last.status === "PASS") return await this.acceptVerification(task, ctx, this.signal(ctx, event.signal));
       return await this.correction(task, event, ctx);
@@ -505,6 +575,7 @@ export class EngineeringSession {
       await this.failStop(task, ctx, event, error);
     } finally {
       if (task && this.tasks.get(this.session(ctx)) === task && terminal.has(task.state)) {
+        await stopOperations(task).catch(() => {});
         this.release(ctx, task);
         await parkMilestone(task);
       }
@@ -512,6 +583,7 @@ export class EngineeringSession {
   }
 
   async acceptVerification(task, ctx, signal) {
+    if (task.last.verifiedBytes) task.lastVerifiedBytes = task.last.verifiedBytes;
     if (task.refactor) await completeMilestone(task, task.last);
     if (task.refactorFinal) await commitMission(task, task.last);
     if (task.refactor && task.autonomous) return this.afterMilestone(task, ctx, signal);
@@ -539,10 +611,21 @@ export class EngineeringSession {
     }
   }
 
+  async scheduleVerification(task, ctx, reason) {
+    const kind = task.approved && !task.baselineReceipt && task.mode !== "Standard" ? "baseline" : "verification";
+    const job = await startOperation(task, inner => this.fullCheck(task, inner, ctx, true), this.signal(ctx), kind);
+    task.state = "RECOVERING";
+    await outcome(task, ctx);
+    return { decision:"block", reason:reason + "; full gate operation " + job.id +
+      " started on the same task. Use deadlion_verify action=operation op=collect id=" + job.id + "." };
+  }
+
   async finalEvidence(task, signal) {
-    const previous = this.verified.get(task.id);
+    const previous = this.verified.get(task.id) ?? task.fullGate;
     this.verified.delete(task.id);
+    delete task.fullGate;
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
+    if (!signal?.aborted && !exhausted(task) && (task.longGate || task.lastOperation?.state === "INTERRUPTED")) return;
     return verify(task, signal, 20000, this.semanticProbe(task));
   }
 

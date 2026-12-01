@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity } from "./evidence.mjs";
+import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
 import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
@@ -14,7 +14,8 @@ import { verifyMilestone } from "./refactor.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
-import { inputDifferences, pinnedInputs } from "./input-diff.mjs";
+import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
+import { checkoutBytes } from "./task-input.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -44,6 +45,8 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
     const budget = AbortSignal.timeout(Math.max(1, Math.min(5000, timeout)));
     const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget, task.tools?.omp);
     if (!report) return item;
+    const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) })));
+    if (latest !== source) return { status: "NOT VERIFIED", reason: "Source changed during semantic probe" };
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
     if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;
     return observed;
@@ -170,7 +173,8 @@ async function checkContracts(task, paths, checks, run) {
         invariants: [contract.benchmark.oracle?.kind ?? "exact"] } });
   } else if (projectContracts(task, paths)) {
     performance = await run("approved contracts", [join(scripts, "dl-perf-gate"), "--changed"], true,
-      { ...process.env, DL_PERF_BASE: task.base, DL_PERF_PROJECT_SCOPE: task.baselineCapture || paths.some(p => !documentation(p)) ? "1" : "0" });
+      { ...process.env, DL_PERF_BASE: task.base, DL_PERF_PROJECT_SCOPE: task.baselineCapture || task.refactorFinal ? "1" :
+        paths.some(p => !documentation(p)) ? "conservative" : "0" });
     for (const report of checks.at(-1).data.contracts ?? []) {
       if (report.status !== "VERIFIED" || !report.scope) continue;
       const { contract, candidate_root, workload } = report.scope;
@@ -192,6 +196,7 @@ export async function verify(task, signal, budget = 20000, probe) {
   const checks = [];
   let source;
   let workspaceHash;
+  let verifiedBytes;
   let paths = [];
   let area = [];
   let tools;
@@ -202,6 +207,7 @@ export async function verify(task, signal, budget = 20000, probe) {
     tools = initial.tools;
     source = digest(JSON.stringify(current));
     workspaceHash = current.fingerprint;
+    verifiedBytes = checkoutBytes(current);
     paths = source === task.baselineHash ? [] : changes(baseline, current);
     area = paths.length ? changedArea(paths, { ...baseline.files, ...current.files }) : [];
     observeRoute(task, paths, area);
@@ -211,7 +217,9 @@ export async function verify(task, signal, budget = 20000, probe) {
       if (!checks.some(check => check.status === "BLOCKED")) {
         if (source !== digest(JSON.stringify(await snapshot(task.cwd, options()))))
           checks.push({ name: "workspace changed during verification", status: "NOT VERIFIED" });
-        await verifyToolInputs(task, options());
+        const finalTools = await verifyToolInputs(task, options());
+        if (toolIdentity(tools) !== toolIdentity(finalTools))
+          checks.push({name: "verification inputs changed during check", status: "NOT VERIFIED"});
       }
     }
   } catch (error) {
@@ -222,7 +230,7 @@ export async function verify(task, signal, budget = 20000, probe) {
   if (signal?.aborted || Date.now() >= until)
     checks.push({ name: "verification interrupted", status: signal?.aborted ? "CANCELLED" : "BLOCKED",
       reason: signal?.aborted ? "Cancelled" : "Verification time slice elapsed" });
-  return receiptFor(task, checks, area, source, workspaceHash, started, tools);
+  return receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes);
 }
 
 function observeRoute(task, paths, area) {
@@ -261,10 +269,11 @@ export function escalateAlgorithmic(task, checks, area) {
       id: file + ":" + finding.rule + ":" + operation,
       file, rule: finding.rule, growth: finding.growth,
       confirmed: finding.evidenceLevel && !["HEURISTIC", "INCONCLUSIVE"].includes(finding.evidenceLevel),
+      requiresInvestigation: finding.source === "call-paths",
     };
   });
   task.route.algorithmicOnly ||= wasStandard;
-  task.mode = "Performance";
+  if (task.mode === "Standard") task.mode = "Performance";
   task.route.mode = task.mode;
   return task.route.algorithmic;
 }
@@ -277,8 +286,11 @@ const riskClasses = [
     trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\()/,
     parts: [/(?:high_water|occupancy|\.len\(\))/] },
   { name: "loss handling", obligations: ["loss_resync"],
-    trigger: /(?:dropped|lost|overflow|try_send|try_recv)/,
-    parts: [/(?:resync|recover|restore)/] },
+    trigger: /(?:dropped|lost|overflow)/,
+    parts: [/(?:try_send|try_recv|enqueue|dequeue|queue|resync|recover|restore)/] },
+  { name: "retry consistency", obligations: ["retry_phase_index_consistency"],
+    trigger: /\bfn\s+(?:retry|recover|cancel_pending)\b/,
+    parts: [/(?:phase|cell_index|origin_us)/] },
   { name: "persistence continuity", obligations: ["persistence_revision_continuity"],
     trigger: /(?:\.save\(|\.load\(|write_all\(|\.write\()/,
     parts: [/(?:undo|restore)/] },
@@ -381,6 +393,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
   if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
   const performance = await checkContracts(task, paths, checks, run);
+  bindAlgorithmicChecks(task, checks, area);
   if (task.designIssue) checks.push({ name: "design", status: "BLOCKED", reason: task.designIssue });
   let gap = functionalGap(area, checks);
   if (gap) {
@@ -408,7 +421,7 @@ export function algorithmicDisposition(task, performance, checks = []) {
       check.coverage.resolution === "VERIFIED");
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
-      status: risk.confirmed ? "NOT VERIFIED" : "WARNING",
+      status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
       reason: "Unresolved growth risk: " + risk.file + " / " + (risk.growth?.operation ?? "work"), risk }];
   });
   if (!task.route?.algorithmicOnly && performance === "NOT APPLICABLE")
@@ -440,13 +453,13 @@ async function approvedCommands(task, checks, run, area) {
     if (!neededInMilestone(task, step, area)) continue;
     const cwd = resolve(task.root, step.cwd ?? ".");
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
+    if (step.type === "algorithmic") continue;
     await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
-    else if (step.type === "algorithmic") result.coverage = algorithmicCoverage(result, step);
     else result.coverage = { type: step.type ?? "policy", paths: step.scope ?? [], argv: step.argv };
   }
   const composed = composeTestEvidence(task.policy, checks);
@@ -456,11 +469,34 @@ async function approvedCommands(task, checks, run, area) {
 
 // An algorithmic finding is discharged only by a measurement the approved
 // producer actually returned, never by the fact that a command exited zero.
-function algorithmicCoverage(result, step) {
-  const measured = result.status === "PASS" && result.data?.status === "VERIFIED" &&
-    Boolean(result.data.scaling || result.data.relative || result.data.input_sha256);
+export function algorithmicCoverage(result, step) {
+  const scaling = result?.data?.scaling;
+  const measured = result?.status === "PASS" && result.data?.status === "VERIFIED" &&
+    step.scope.every(path => result.coverage?.paths?.includes(path)) &&
+    scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
+    Object.hasOwn(scaling.settings?.dimensions ?? {}, step.dimension) &&
+    new Set((scaling.rows ?? []).filter(row => row.phase === "confirmation" && row.implementation === scaling.choice)
+      .map(row => row.dimensions?.[step.dimension]).filter(Number.isFinite)).size >= 3 &&
+    (scaling.checks ?? []).some(row => row.implementation === scaling.choice && row.status === "VERIFIED" &&
+      Number.isFinite(row.from?.[step.dimension]) && Number.isFinite(row.to?.[step.dimension]) &&
+      row.from[step.dimension] !== row.to[step.dimension]);
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
+}
+
+function bindAlgorithmicChecks(task, checks, area) {
+  const measurement = checks.find(check => check.name === "performance contract");
+  for (const step of task.policy.checks ?? []) {
+    if (step.type !== "algorithmic" || !neededInMilestone(task, step, area)) continue;
+    const producer = ["dl-perf-gate", join(scripts, "dl-perf-gate")].includes(step.argv[0]);
+    const contractPath = [task.approved, task.contract].filter(Boolean).some(path =>
+      resolve(task.root, path) === resolve(task.root, step.argv[1] ?? ""));
+    const approved = task.approved && producer && (step.argv.length === 1 || contractPath &&
+      (step.argv.length === 2 || JSON.stringify(step.argv.slice(2)) === JSON.stringify(["--isolated", "--candidate-dir", task.candidate])));
+    const coverage = algorithmicCoverage(approved ? measurement : undefined, step);
+    checks.push({name: "plan: " + step.name, status: coverage.resolution === "VERIFIED" ? "PASS" : "NOT VERIFIED",
+      coverage, reason: coverage.resolution === "VERIFIED" ? undefined : "Require approved native contract, exact file scope and complete dimension sweep"});
+  }
 }
 
 function neededInMilestone(task, check, area) {
@@ -552,18 +588,31 @@ async function record(checks, options, name, argv, json, env = process.env, cwd)
   return check.status;
 }
 
-function commandEvidence(name, result, json) {
+export function commandEvidence(name, result, json) {
   let status = result.code === 0 ? "PASS" : result.code === 1 ? "FAIL" : "NOT VERIFIED";
-  const data = json ? JSON.parse(result.stdout) : result;
+  let data = result;
+  if (json) {
+    try {
+      data = JSON.parse(result.stdout);
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("expected JSON object");
+    } catch (error) {
+      return { name, status: "NOT VERIFIED", data: result,
+        reason: ("Invalid verifier JSON (exit " + result.code + "): " + error.message +
+          "\n" + (result.stderr || result.stdout || "")).slice(-4000) };
+    }
+  }
   if (json) status = ({ VERIFIED: "PASS", MEASURED: "PASS", ERROR: "FAIL", "PERFORMANCE REGRESSION": "FAIL" })[data.status] ?? data.status;
   if (!["PASS","FAIL","WARNING","INCONCLUSIVE","NOT APPLICABLE","NOT VERIFIED","BLOCKED","CANCELLED"].includes(status) ||
       result.code && ["PASS","WARNING","NOT APPLICABLE"].includes(status)) status = "NOT VERIFIED";
-  return { name, status, data, reason: result.code ? String(data.reason || result.stderr || data.status || result.stdout).slice(-400) : undefined };
+  return { name, status, data, reason: result.code || !["PASS", "WARNING", "NOT APPLICABLE"].includes(status) ?
+    String(data.reason || result.stderr || data.status || result.stdout || "No verdict").slice(-4000) : undefined };
 }
 
 export function requalificationDigest(task, observed, changedInputs) {
   return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, previous: pinnedInputs(task.tools),
-    observed: pinnedInputs(observed), changedInputs: [...changedInputs].sort() }));
+    observed: pinnedInputs(observed), integration: observed.integration, protected: observed.protected,
+    approvedCommands: observed.approvedCommands, protectedArtifacts: observed.protectedArtifacts,
+    changedInputs: [...changedInputs].sort() }));
 }
 
 export async function verifyToolInputs(task, options) {
@@ -581,13 +630,13 @@ export async function verifyToolInputs(task, options) {
       .filter(path => JSON.stringify(beforeInputs[path]) !== JSON.stringify(afterInputs[path]));
     // Protection is pinned with the task: a newly available tool was never part of
     // the approved evidence, while a changed oracle was.
-    const guarded = new Set(task.tools.protected ?? tools.protected ?? []);
-    const protectedInputs = changedInputs.filter(path => guarded.has(path));
+    const protectedInputs = protectedInputChanges(task.tools, tools, changedInputs);
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
     const configs = new Set(tools.configs ?? []);
-    const benign = changedInputs.every(path => configs.has(path));
+    const benign = changedInputs.every(path => configs.has(path)) &&
+      JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
     if (tools.core !== task.tools.core || !benign) {
       const challenge = requalificationDigest(task, tools, changedInputs);
       const error = new Error("Verification inputs changed (" + differences.join("; ") +
@@ -604,6 +653,12 @@ export async function verifyToolInputs(task, options) {
       baselineHash: task.baselineHash,
     }];
     task.tools = { ...tools, integration: task.tools.integration };
+    for (const item of Object.values(task.semantic ?? {})) {
+      if (item.status === "FAIL") item.required = true;
+      delete item.sourceHash;
+    }
+    delete task.semgrep;
+    delete task.baselineReceipt;
     await persist(task);
   } else if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
     // Only the runtime identity moved (an OMP upgrade, or metadata recorded by an
@@ -645,7 +700,7 @@ export function verificationKind(task, source, paths) {
     task.baselineCapture ? "BASELINE_CAPTURE" : "UNCHANGED_CHECKOUT";
 }
 
-async function receiptFor(task, checks, area, source, workspaceHash, started, tools) {
+async function receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes) {
   const failures = checks.filter(c => !["PASS", "WARNING", "NOT APPLICABLE"].includes(c.status));
   const status = failures[0]?.status ?? "PASS";
   const receipt = join(task.directory, "gate-" + randomUUID() + ".json");
@@ -655,7 +710,8 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     baselineHash: task.baselineHash, changedPaths: paths };
   const claims = checks.flatMap(check => check.data?.claims ?? []);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
-    route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, paths, checks, status,
+    verificationContext: verificationContext(task), policySource: task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none"),
+    policyRevisions: task.policyRevisions ?? [], route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, verifiedBytes, paths, checks, status,
     inputRevisions: task.inputRevisions ?? [], claims, receiptScope,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),
@@ -664,7 +720,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   await save(receipt, evidence);
   await publishFunctionalReceipt(task, evidence, receipt, receiptHash);
   const scaling = checks.flatMap(c => (c.data?.contracts ?? [c.data]).map(scalingSummary).filter(Boolean)).slice(0, 2);
-  return { receipt, receiptHash, status, paths, source, scaling, claims, receiptScope,
+  return { receipt, receiptHash, status, paths, source, verifiedBytes, elapsedMs: evidence.elapsedMs, scaling, claims, receiptScope,
     confirmed: checks.filter(c => c.status === "PASS").map(c => c.name), deficits: checkDeficits(failures),
     receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,
