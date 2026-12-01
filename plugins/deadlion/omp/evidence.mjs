@@ -19,6 +19,11 @@ export const digest = data => createHash("sha256").update(data).digest("hex");
 // Receipts bind verification inputs, not the OMP runtime that produced them.
 export const toolIdentity = (tools = {}) =>
   digest(JSON.stringify({ ...pinnedInputs(tools), integration: tools.integration }));
+export function verificationContext(task) {
+  return digest(JSON.stringify({ baseline: task.baselineHash, policy: task.policy, approved: task.approvalHash,
+    candidate: task.candidate, contract: task.contract, semantic: task.semantic ?? {}, experiment: task.experiment,
+    mission: task.refactor?.campaign ?? task.missionId ?? task.id, milestone: task.refactor?.id }));
+}
 export const stateHome = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "deadlion");
 
 export async function save(path, data) {
@@ -122,6 +127,7 @@ export async function openTask(ctx, prompt) {
     mode !== "Standard" && contracts.length === 1 ? resolve(baseline.root, contracts[0]) : undefined;
   const task = { id, directory, cwd: ctx.cwd, root: baseline.root, base: baseline.base, git: baseline.git,
     kind, mode, route, policy, policyFile, policyHash: approvedPolicy ? digest(approvedPolicy) : undefined,
+    policySource: policyFile ? "operator file" : policy.setupApproval ? "approved setup" : "none",
     contract, candidate: resolve(ctx.cwd, process.env.DL_PERF_CANDIDATE_DIR || "."),
     goal: prompt, started: start, ...executionLimits(policy, start), executionVersion: 1,
     corrections: 0, state: "INITIALIZED", receipts: [] };
@@ -205,7 +211,7 @@ export async function freezeInputs(task, contract, directory, fixtureRevision = 
   return { path: JSON.parse(result.stdout), directory, hash: await approvalHash({ directory }) };
 }
 
-function validatePolicy(policy, modes, files) {
+export function validatePolicy(policy, modes, files) {
   if (policy.mode && !modes.includes(policy.mode)) throw new Error("invalid engineering mode");
   const argv = a => Array.isArray(a) && a.length && a.every(s => typeof s === "string" && s.length);
   if (policy.tests && !argv(policy.tests)) throw new Error("tests must be argv");

@@ -69,7 +69,7 @@ async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition }) 
   if (command === "setup" || command.startsWith("setup approve "))
     return setup(ctx.cwd, stateHome(), command.slice(14), save);
   if (["new", "resume", "continue", "retry", "stop", "budget", "refactor"].includes(command) ||
-      /^(?:budget|refactor|requalify|contract) /.test(command))
+      /^(?:budget|refactor|requalify|contract|artifacts) /.test(command))
     return transition(command, ctx);
   const task = await taskFor(ctx, "", false, true);
   if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools().includes("lsp"), task);
@@ -110,6 +110,7 @@ function currentStatus(task) {
     task.goal && `Goal ${task.goal.slice(0, 240)}`,
     task.refactor && `Milestone ${task.refactor.id} · ${task.refactor.step.title}`,
     `Verification ${task.last?.status ?? "pending"} · ${budgetStatus(task)}`,
+    `Policy: ${task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none")} · ${task.policyFile ?? "no active policy file"}`,
     task.last?.receiptScope && `Verification scope ${task.last.receiptScope.kind} · ` +
       `${task.last.receiptScope.changedPaths?.length ?? 0} changed`,
     latest && `Recovery ${latest.cause} · ${latest.strategy}`,

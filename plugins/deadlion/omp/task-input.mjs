@@ -73,11 +73,11 @@ export async function rejectPrompt(error, ctx, prompt) {
   const reason = error.message;
   showTaskStatus(ctx, 'Deadlion · NOT VERIFIED', reason);
   try {
-    if (process.env.DL_VERDICT_FILE) await save(process.env.DL_VERDICT_FILE, { state: 'INCOMPLETE', reason });
+    if (process.env.DL_VERDICT_FILE) await save(process.env.DL_VERDICT_FILE, { state: 'INCOMPLETE', reason, task: error.taskId });
   } catch (failure) {
     ctx.ui?.notify("Could not record Deadlion verdict: " + failure.message, "warning");
   }
-  if (error.budget) {
+  if (error.budget || error.checkoutConflict) {
     if (prompt && !ctx.ui?.getEditorText?.()) ctx.ui?.setEditorText?.(prompt);
     ctx.abort?.();
   }

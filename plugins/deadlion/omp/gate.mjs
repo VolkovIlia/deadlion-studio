@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity } from "./evidence.mjs";
+import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
 import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
@@ -214,7 +214,9 @@ export async function verify(task, signal, budget = 20000, probe) {
       if (!checks.some(check => check.status === "BLOCKED")) {
         if (source !== digest(JSON.stringify(await snapshot(task.cwd, options()))))
           checks.push({ name: "workspace changed during verification", status: "NOT VERIFIED" });
-        await verifyToolInputs(task, options());
+        const finalTools = await verifyToolInputs(task, options());
+        if (toolIdentity(tools) !== toolIdentity(finalTools))
+          checks.push({name: "verification inputs changed during check", status: "NOT VERIFIED"});
       }
     }
   } catch (error) {
@@ -566,7 +568,8 @@ function commandEvidence(name, result, json) {
 
 export function requalificationDigest(task, observed, changedInputs) {
   return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, previous: pinnedInputs(task.tools),
-    observed: pinnedInputs(observed), changedInputs: [...changedInputs].sort() }));
+    observed: pinnedInputs(observed), integration: observed.integration, protected: observed.protected,
+    changedInputs: [...changedInputs].sort() }));
 }
 
 export async function verifyToolInputs(task, options) {
@@ -584,13 +587,14 @@ export async function verifyToolInputs(task, options) {
       .filter(path => JSON.stringify(beforeInputs[path]) !== JSON.stringify(afterInputs[path]));
     // Protection is pinned with the task: a newly available tool was never part of
     // the approved evidence, while a changed oracle was.
-    const guarded = new Set(task.tools.protected ?? tools.protected ?? []);
+    const guarded = new Set([...(task.tools.protected ?? []), ...(tools.protected ?? [])]);
     const protectedInputs = changedInputs.filter(path => guarded.has(path));
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
     const configs = new Set(tools.configs ?? []);
-    const benign = changedInputs.every(path => configs.has(path));
+    const benign = changedInputs.every(path => configs.has(path)) &&
+      JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
     if (tools.core !== task.tools.core || !benign) {
       const challenge = requalificationDigest(task, tools, changedInputs);
       const error = new Error("Verification inputs changed (" + differences.join("; ") +
@@ -607,6 +611,12 @@ export async function verifyToolInputs(task, options) {
       baselineHash: task.baselineHash,
     }];
     task.tools = { ...tools, integration: task.tools.integration };
+    for (const item of Object.values(task.semantic ?? {})) {
+      if (item.status === "FAIL") item.required = true;
+      delete item.sourceHash;
+    }
+    delete task.semgrep;
+    delete task.baselineReceipt;
     await persist(task);
   } else if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
     // Only the runtime identity moved (an OMP upgrade, or metadata recorded by an
@@ -658,7 +668,8 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     baselineHash: task.baselineHash, changedPaths: paths };
   const claims = checks.flatMap(check => check.data?.claims ?? []);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
-    route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, paths, checks, status,
+    verificationContext: verificationContext(task), policySource: task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none"),
+    policyRevisions: task.policyRevisions ?? [], route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, paths, checks, status,
     inputRevisions: task.inputRevisions ?? [], claims, receiptScope,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),

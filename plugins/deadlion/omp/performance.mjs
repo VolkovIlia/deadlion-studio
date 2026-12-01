@@ -3,7 +3,7 @@ import { commands } from "./commands.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { approvalHash, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
-  restoreTask, resumeTask, save, scripts, stateHome } from "./evidence.mjs";
+  restoreTask, resumeTask, save, scripts, stateHome, validatePolicy, toolIdentity } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
@@ -86,7 +86,8 @@ export class EngineeringSession {
     const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
       await movedCheckout(task) : { revision: "", external: [] };
     if (moved.external.length && task && selection !== "new" && task.state !== "VERIFIED" && !milestone) {
-      throw new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained.");
+      throw Object.assign(new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained."),
+        { checkoutConflict: true, taskId: task.id });
     }
     if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
@@ -155,7 +156,14 @@ export class EngineeringSession {
     if (activeOperation(task ?? {}) && command !== "stop") throw new Error("Collect or cancel the pending verification operation first");
     if (command === "budget" || command.startsWith("budget ")) return this.changeBudget(task, key, command);
     if (command.startsWith("requalify ")) return this.requalify(task, key, command.slice("requalify ".length).trim());
-    if (command.startsWith("contract ")) return this.contract(task, command.slice("contract ".length).trim());
+    if (command.startsWith("contract ")) {
+      if (this.active.has(key)) throw new Error("Stop the active turn before changing its approved contract");
+      return this.contract(task, command.slice("contract ".length).trim());
+    }
+    if (command.startsWith("artifacts ")) {
+      if (this.active.has(key)) throw new Error("Stop the active turn before approving additional checks");
+      return this.artifactPolicy(task, command.slice("artifacts ".length).trim());
+    }
     if (command === "stop") {
       if (task && !terminal.has(task.state)) {
         task.state = "INCOMPLETE";
@@ -213,13 +221,24 @@ export class EngineeringSession {
         throw new Error("Frozen contract fixtures changed");
       const check = await execute([join(scripts, "dl-contract"), proposal.frozen], { cwd: task.root, timeout: 5000 });
       if (check.code) throw new Error("dl-contract: " + String(check.stdout || check.stderr).slice(0, 350));
-      task.contract = proposal.path;
+      const record = await read(proposal.frozen);
+      const candidate = resolve(task.root, record.benchmark?.candidate_root ?? relative(task.root, resolve(task.root, proposal.path, "..")));
+      if (candidate !== task.root && !candidate.startsWith(task.root + "/")) throw new Error("invalid candidate_root");
+      task.contractRevisions = [...task.contractRevisions ?? [], {previous: task.approvalHash, ...proposal, approvedAt: Date.now()}];
+      task.contract = resolve(task.root, proposal.path);
+      task.candidate = candidate;
+      const modes = ["Standard", "Performance", "Research", "Evolution"];
+      task.mode = modes[Math.max(modes.indexOf(task.mode), modes.indexOf(record.mode))];
+      if (task.route) task.route.mode = task.mode;
       task.approved = proposal.frozen;
       task.approvalHash = proposal.frozenHash;
       task.approvalDirectory = join(proposal.directory, "approved");
       delete task.contractProposal;
       delete task.baselineReceipt;
-      delete task.designIssue;
+      delete task.contractIssue;
+      delete task.comparativeIssue;
+      this.verified.delete(task.id);
+      task.designIssue = await design(task);
       await persist(task);
       return "Contract approved for " + task.id;
     }
@@ -239,7 +258,7 @@ export class EngineeringSession {
       .filter(path => JSON.stringify(before[path]) !== JSON.stringify(after[path]));
     if (requalificationDigest(task, observed, changedInputs) !== challenge)
       throw new Error("Requalification challenge is stale. Verify again for the current digest.");
-    const guarded = new Set(task.tools.protected ?? observed.protected ?? []);
+    const guarded = new Set([...(task.tools.protected ?? []), ...(observed.protected ?? [])]);
     const protectedInputs = changedInputs.filter(path => guarded.has(path));
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", "));
@@ -264,6 +283,46 @@ export class EngineeringSession {
     delete task.semgrep;
     await persist(task);
     return `${task.id} · requalified ${changedInputs.length} verification inputs`;
+  }
+
+  // Add only reviewed artifact checks, never silently adopt a repository policy
+  // or relax an approved requirement. Campaign policy revisions need their own
+  // checkpoint migration; do not mutate an active campaign here.
+  async artifactPolicy(task, command) {
+    if (!task || task.refactor || task.refactorFinal) throw new Error("A standalone existing task is required");
+    const proposal = command.startsWith("propose ") ? JSON.parse(command.slice(8)) : task.artifactProposal?.additions;
+    if (!Array.isArray(proposal) || !proposal.length || proposal.some(check => check?.type !== "artifact"))
+      throw new Error("Provide an array of additional artifact checks");
+    const source = await hashTree(task);
+    const previous = await verifyToolInputs(task, {});
+    const policy = { ...task.policy, checks: [...task.policy.checks ?? [], ...proposal] };
+    const baseline = await read(join(task.directory, "baseline.json"));
+    validatePolicy(policy, ["Standard","Performance","Research","Evolution"], baseline.files);
+    const observed = await inventory(task.root, policy);
+    if (Object.entries(previous.inputs ?? {}).some(([path, value]) =>
+      JSON.stringify(observed.inputs[path]) !== JSON.stringify(value)) ||
+      previous.core !== observed.core || previous.integration !== observed.integration ||
+      JSON.stringify(previous.tools) !== JSON.stringify(observed.tools))
+      throw new Error("Existing verification inputs changed; requalify separately");
+    const challenge = digest(JSON.stringify({task:task.id, baseline:task.baselineHash,
+      previous:task.policy, additions:proposal, source, inputs:toolIdentity(observed)}));
+    if (command.startsWith("propose ")) {
+      task.artifactProposal = { additions: proposal, challenge };
+      await persist(task);
+      return JSON.stringify({ additions:proposal, challenge });
+    }
+    if (command !== "approve " + challenge || task.artifactProposal?.challenge !== challenge)
+      throw new Error("Artifact approval is missing or stale. Propose again.");
+    if (await hashTree(task) !== source) throw new Error("Checkout changed during approval");
+    task.policyRevisions = [...task.policyRevisions ?? [], { previous: task.policy, additions: proposal,
+      source, challenge, at: Date.now() }];
+    task.policy = policy;
+    task.tools = observed;
+    task.policySource = "operator-approved additions";
+    delete task.artifactProposal;
+    this.verified.delete(task.id);
+    await persist(task);
+    return "Artifact checks approved for " + task.id;
   }
 
   async changeBudget(task, key, command) {
