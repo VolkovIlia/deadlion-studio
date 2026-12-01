@@ -182,7 +182,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
         if (!signal?.aborted || missionSignal?.aborted) throw error;
         return pending(task, error.message);
       }
-      if (report.status === "CANCELLED" && !missionSignal?.aborted)
+      if ((signal?.aborted || report.status === "CANCELLED") && !missionSignal?.aborted)
         return pending(task, "Local tool call cancelled");
       const { status, receipt, scaling, failures, receiptNotes } = report;
       let next;
