@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
 
 function collect(child, limit, overflow) {
   let bytes = 0;
@@ -21,13 +23,35 @@ function closePipes(child) {
 }
 
 // Fedora process groups include the analyzer's compiler and worker children.
-export function execute(argv, { cwd, env = process.env, signal, timeout = 12000, maxBytes = 8 << 20 }) {
+export async function execute(argv, options) {
+  if (!options.scratchRoot) return executeProcess(argv, options);
+  const root = options.scratchRoot;
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  if (await realpath(root) !== root) throw new Error("Unsafe verifier scratch root");
+  const scratch = await mkdtemp(join(root, "eval-"));
+  let pid;
+  try {
+    return await executeProcess(argv, { ...options, env: { ...options.env ?? process.env, TMPDIR: scratch },
+      onSpawn: child => { pid = child.pid; } });
+  } finally {
+    // Never delete files while an evaluator group may still be using them.
+    let alive = false;
+    if (pid) {
+      try { process.kill(-pid, 0); alive = true; }
+      catch (error) { alive = error.code !== "ESRCH"; }
+    }
+    if (!alive) await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+function executeProcess(argv, { cwd, env = process.env, signal, timeout = 12000, maxBytes = 8 << 20, onSpawn }) {
   if (signal?.aborted) return Promise.reject(new Error("CANCELLED"));
   if (!(timeout > 0)) return Promise.reject(new Error("analysis budget exhausted"));
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), {
       cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"],
     });
+    onSpawn?.(child);
     let reason;
     let grace;
     let fallback;
