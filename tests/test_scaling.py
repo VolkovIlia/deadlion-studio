@@ -457,3 +457,24 @@ def test_completed_experiment_marks_evidence_complete_and_rejects_mutated_oracle
     assert report["complete"] is False
     assert "trusted measurement inputs changed" in report["reason"]
     assert scaling.decision(report, settings) != 0
+
+
+@pytest.mark.skipif(not shutil.which("rustc"), reason="rustc required")
+@pytest.mark.parametrize("kind", ["document", "objective"])
+def test_rust_whole_state_and_trial_delta_work(kind, tmp_path):
+    source = Path(__file__).resolve().parent / "fixtures/rust_growth.rs"
+    binary = tmp_path / "growth"
+    subprocess.run(["rustc", "-O", "--edition", "2021", "-o", str(binary), str(source)],
+                   check=True, capture_output=True)
+    full, delta = [], []
+    for n in (64, 128, 256, 512, 1024, 2048):
+        def run(mode):
+            return tuple(map(int, subprocess.check_output([binary, mode, str(n)], text=True).split()))
+        expensive, output = run(kind + "-full")
+        cheap, reference = run(kind + "-delta")
+        assert output == reference, "incremental path must preserve the exact output sequence"
+        full.extend(dict(dimensions={"n":n}, cost=expensive) for _ in range(7))
+        delta.extend(dict(dimensions={"n":n}, cost=cheap) for _ in range(7))
+    models = ["constant", "linear", "quadratic"]
+    assert analyze(full, models, ["n"], "cost", 0.02)["admissible"] == ["quadratic"]
+    assert analyze(delta, models, ["n"], "cost", 0.02)["admissible"] == ["linear"]

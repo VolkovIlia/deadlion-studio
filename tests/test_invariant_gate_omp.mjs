@@ -36,7 +36,9 @@ for(const [name,obligation,invariant] of cases) {
     assert.equal(goodTests,badTests,"test oracle must be identical across versions");
     const suffix="\n#[cfg(test)] mod tests;\n";
     await writeFile(lib,bad+suffix);
-    await writeFile(join(cwd,"src/tests.rs"),"use super::*;\n#[test]\n"+goodTests);
+    const extra=name==="loss_resync" ?
+      "\n#[test]\nfn queue_occupancy_bounds() { let mut q=Queue{items:Vec::new(),capacity:2,lost:0}; for n in 0..5 { q.push(n); assert!(q.items.len()<=q.capacity); } }\n" : "";
+    await writeFile(join(cwd,"src/tests.rs"),"use super::*;\n#[test]\n"+goodTests+extra);
     await writeFile(join(cwd,"Cargo.toml"),'[package]\nname="invariant_fixture"\nversion="0.1.0"\nedition="2021"\n');
     await writeFile(join(cwd,".gitignore"),"target/\n");
     execFileSync("cargo",["generate-lockfile","--offline"],{cwd,stdio:"ignore"});
@@ -45,6 +47,10 @@ for(const [name,obligation,invariant] of cases) {
     const step={name:"targeted invariant",type:"invariant",scope:["src/lib.rs"],
       argv:["cargo","test","--offline","--lib"],invariants:["tests::"+invariant],
       obligations:{[obligation]:"tests::"+invariant}};
+    if(name==="loss_resync"){
+      step.invariants.push("tests::queue_occupancy_bounds");
+      step.obligations.queue_occupancy="tests::queue_occupancy_bounds";
+    }
     await writeFile(policy,JSON.stringify({checks:[step],protectedPaths:["src/tests.rs"]}));
     const task=await openTask({cwd},"Correct the stateful pipeline implementation.");
     // Ensure the defective version is in changed scope without modifying its

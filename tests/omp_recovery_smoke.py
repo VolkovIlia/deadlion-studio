@@ -481,6 +481,93 @@ def late_contract(root, server):
     assert json.loads(fresh_receipt.read_bytes())["receiptScope"]["kind"] == "UNCHANGED_CHECKOUT"
 
 
+
+def artifact_policy_revision(root, server):
+    """Use actual OMP operator commands and resume the original task."""
+    import hashlib
+    source, env, session = prepare(root, server)
+    policy = Path(env["DL_ENGINEERING_POLICY"])
+    policy.write_text(json.dumps({"maxCorrections": 0}))
+    (source / ".deadlion").mkdir(exist_ok=True)
+    (source / ".deadlion/policy.json").write_text('{"checks":[{"name":"unapproved","argv":["false"]}]}')
+    (source / "reports/uiux").mkdir(parents=True, exist_ok=True)
+    (source / "payload").write_text("approved payload")
+    (source / "MANIFEST.sha256").write_text("old\n")
+    acceptance = "reports/uiux/acceptance.json"
+    (source / acceptance).write_text('{"automated":"NOT_RUN","hardware":"NOT_RUN"}')
+    checker = root / "artifact-check.py"
+    checker.write_text(
+        "from pathlib import Path\nimport hashlib,json,sys\n"
+        "if sys.argv[1]=='manifest':\n"
+        "    assert Path('MANIFEST.sha256').read_text() == hashlib.sha256(Path('payload').read_bytes()).hexdigest()+'  payload\\n'\n"
+        "else:\n"
+        "    proof=json.loads(Path(sys.argv[2]).read_text())\n"
+        "    actual=json.loads(Path('reports/uiux/acceptance.json').read_text())\n"
+        "    assert proof['status']=='PASS' and proof['exitCode']==0\n"
+        "    assert actual=={'automated':proof['status'],'hardware':'NOT_RUN'}\n")
+    independent = root / "independent.json"
+    result = subprocess.run(["python3", "-c", "assert 2+2==4; print('PASS')"], capture_output=True, text=True, check=True)
+    independent.write_text(json.dumps({"status": result.stdout.strip(), "exitCode": result.returncode}))
+    fixture.git(source, "add", "-A")
+    fixture.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "artifact baseline")
+    verdict = root / "artifact-verdict.json"
+    options = {**env, "DL_VERDICT_FILE": str(verdict)}
+    command = ["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p"]
+
+    def run(actions, state):
+        server.steps, server.context, server.calls = actions, [], 0
+        result = subprocess.run([*command, "Update verification artifacts."], cwd=source, env=options,
+                                capture_output=True, text=True, timeout=40)
+        report = json.loads(verdict.read_bytes())
+        assert result.returncode == 0 and report["state"] == state, (report, result.stderr[-1500:])
+        return report
+
+    first = run({0: write("MANIFEST.sha256", "stale\n"),
+                 1: write(acceptance, '{"automated":"PASS","hardware":"PASS"}')}, "INCOMPLETE")
+    directory = root / "state/deadlion" / first["task"]
+    original = json.loads((directory / "task.json").read_bytes())
+    baseline = (directory / "baseline.json").read_bytes()
+    receipt = Path(first["report"]["receipt"])
+    previous = receipt.read_bytes()
+    assert json.loads(previous)["effectivePolicy"]["projectPolicy"]["status"] == "INACTIVE"
+    additions = [
+        {"name":"manifest integrity","type":"artifact","scope":["MANIFEST.sha256"],
+         "requirement":"Hash matches payload","argv":["python3",str(checker),"manifest"]},
+        {"name":"acceptance integrity","type":"artifact","scope":[acceptance],
+         "requirement":"Independent executed result and hardware NOT_RUN","argv":["python3",str(checker),"acceptance",str(independent)]}
+    ]
+    def operator(message):
+        return subprocess.run([*command, message], cwd=source, env=options, capture_output=True,
+                              text=True, timeout=30, check=True)
+    operator("/deadlion policy propose " + json.dumps(additions))
+    proposed = json.loads((directory / "task.json").read_bytes())
+    assert proposed["policyProposal"]["additions"] == additions, proposed
+    assert proposed["policy"] == original["policy"]
+    # Read the operator challenge using the exact existing challenge function,
+    # without editing any persisted task or executing a proposed checker.
+    challenge = subprocess.check_output(["node", "--input-type=module", "-e",
+        "import {readFileSync} from 'node:fs'; const {policyChallenge}=await import(process.argv[1]); "
+        "const task=JSON.parse(readFileSync(process.argv[2])); console.log(policyChallenge(task,task.policyProposal));",
+        str(PLUGIN / "omp/policy-revision.mjs"), str(directory / "task.json")], text=True).strip()
+    operator("/deadlion policy approve " + challenge)
+    adopted = json.loads((directory / "task.json").read_bytes())
+    assert adopted["id"] == original["id"] and adopted["baselineHash"] == original["baselineHash"]
+    assert adopted["policyRevisions"] and adopted["policy"]["checks"] == additions
+    failed = run({}, "INCOMPLETE")
+    assert failed["task"] == first["task"]
+    checks = json.loads(Path(failed["report"]["receipt"]).read_bytes())["checks"]
+    assert all(next(c for c in checks if c["name"]=="plan: "+check["name"])["status"]=="FAIL" for check in additions)
+    digest = hashlib.sha256((source / "payload").read_bytes()).hexdigest()
+    result = run({0: write("MANIFEST.sha256", digest+"  payload\n"),
+                  1: write(acceptance, '{"automated":"PASS","hardware":"NOT_RUN"}')}, "VERIFIED")
+    assert result["task"] == first["task"]
+    report = json.loads(Path(result["report"]["receipt"]).read_bytes())
+    assert report["receiptScope"]["kind"] == "CHANGED_SCOPE"
+    assert set(report["paths"]) == {"MANIFEST.sha256", acceptance}
+    assert report["effectivePolicy"]["revisions"] == 1
+    assert (directory / "baseline.json").read_bytes() == baseline
+    assert receipt.read_bytes() == previous
+
 def budget_resume(root, server):
     source, env, session = prepare(root, server)
     policy = Path(env["DL_ENGINEERING_POLICY"])
@@ -745,6 +832,7 @@ if __name__ == "__main__":
                           ("dirty-checkpoint", lambda root, server: campaign(root, server, dirty=True)),
                           ("foreign-edit", lambda root, server: campaign(root, server, foreign=True)),
                           ("candidate-bundle", bundle_campaign), ("late-contract", late_contract),
+                          ("artifact-policy-revision", artifact_policy_revision),
                           ("budget", budget_resume), ("native-goal", native_goal), ("import-recovery", import_recovery),
                           ("native-goal-scope-gap", lambda root, server: native_goal(root, server, True)),
                           ("native-goal-verifier-upgrade", lambda root, server: native_goal(root, server, verifier_changed=True)),
