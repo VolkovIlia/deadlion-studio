@@ -103,21 +103,22 @@ export function lspObservation(event, runtime) {
   const status = server && event.details?.success ?
     semanticVerdict(server, event.input.file, output, event.details, runtime) : "INCONCLUSIVE";
   return { source: "omp:lsp", file: event.input.file, server, output,
-    status, reason: status === "INCONCLUSIVE" ? "Complete fresh diagnostics are unconfirmed" : undefined };
+    status, reason: status === "INCONCLUSIVE" ? (event.input.file.endsWith(".rs") ?
+      "Rust diagnostic completion is not bound to a document version and workspace by the host; review an explicitly approved Cargo check or a host with fresh diagnostics support." :
+      "Complete fresh diagnostics are unconfirmed") : undefined };
 }
 
-// A clean Rust result is accepted only for the host contract validated end to end.
-// Client readiness or caller-supplied flags are not proof that diagnostics completed.
-export function cleanRustReport(file, output, details, runtime) {
-  return ["omp/19.3.0", "omp/19.4.0"].includes(runtime) && file.endsWith(".rs") &&
-    details?.serverName === "rust-analyzer" && details.success === true &&
-    output.trim() === "OK";
+// The currently supported OMP diagnostic tool provides a summary and server
+// name, not a document-version/workspace-bound completion token for Rust.
+// Do not turn an empty, potentially stale result into positive evidence.
+export function cleanRustReport(_file, _output, _details, _runtime) {
+  return false;
 }
 
 function semanticVerdict(server, file, output, details = {}, runtime) {
   const summary = output.split("\n", 1)[0];
   if (/\b[1-9]\d* errors?\b/.test(summary)) return "FAIL";
-  if (file.endsWith(".rs") && /\brust-analyzer\b/.test(server))
+  if (file.endsWith(".rs"))
     return cleanRustReport(file, output, details, runtime) ? "PASS" : "INCONCLUSIVE";
   if (output.trim() === "OK") return "PASS";
   if (/\d+ (warnings?|info|hints?)\b/.test(summary) &&

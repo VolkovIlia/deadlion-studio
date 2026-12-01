@@ -313,8 +313,11 @@ test("rust-analyzer accepts only validated complete clean diagnostics", () => {
     toolName: "lsp", input: { action: "diagnostics", file: "src/lib.rs" },
     content: [{ type: "text", text }], details: { serverName: "rust-analyzer", success: true, ...details },
   }, runtime);
-  assert.equal(report("OK").status, "PASS");
-  assert.equal(report("OK", { ready: false }).status, "PASS");
+  assert.equal(report("OK").status, "INCONCLUSIVE");
+  assert.equal(report("OK", { ready: false }).status, "INCONCLUSIVE");
+  assert.equal(report("OK", { ready: true, complete: true, diagnosticsComplete: true }).status, "INCONCLUSIVE");
+  assert.equal(report("OK", { serverName: "other-client" }, "omp/19.4.0").status, "INCONCLUSIVE");
+  assert.equal(report("OK", {}, "omp/19.4.0").status, "INCONCLUSIVE");
   assert.equal(report("1 error\nsrc/lib.rs:1:1 mismatched types").status, "FAIL");
   assert.equal(report("OK", {}, null).status, "INCONCLUSIVE");
   assert.equal(report("OK", {}, "omp/19.2.1").status, "INCONCLUSIVE");

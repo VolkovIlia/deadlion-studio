@@ -30,6 +30,10 @@ async function checkSemantics(task, files, source, checks, options, probe) {
   for (const file of files.filter(semanticSource)) {
     const p = relative(task.root, file);
     let item = task.semantic?.[p];
+    // Older receipts may contain Rust PASS from a summary-only OK response.
+    // They are not positive evidence under the current freshness contract.
+    if (p.endsWith(".rs") && ["PASS", "WARNING"].includes(item?.status))
+      item = { ...item, status: "INCONCLUSIVE", reason: "Legacy Rust diagnostic summary lacks document-version and workspace completion evidence" };
     const required = task.policy.requireLsp || item?.required || item?.status === "FAIL";
     const active = probe && !required && await activeForFile(task.cwd, file).catch(() => false);
     if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL"))
