@@ -3,7 +3,7 @@ import { commands } from "./commands.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { approvalHash, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
-  restoreTask, resumeTask, save, scripts, stateHome } from "./evidence.mjs";
+  restoreTask, resumeTask, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
@@ -13,7 +13,7 @@ import { requalificationDigest, verify, verifyToolInputs } from "./gate.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
-import { interrupted, movedCheckout, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
+import { checkoutBytes, interrupted, movedCheckout, needsNewTask, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
@@ -87,7 +87,7 @@ export class EngineeringSession {
     const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
       await movedCheckout(task) : { revision: "", external: [] };
     if (moved.external.length && task && !milestone && selection !== "new" && task.state !== "VERIFIED") {
-      throw new Error("Checkout moved during an unfinished mission. Review the changes; use /deadlion continue to retain the original baseline or /deadlion new for separate work.");
+      throw Object.assign(new Error("Checkout moved during an unfinished mission. Review the changes; use /deadlion continue to retain the original baseline or /deadlion new for separate work."), { checkoutMoved: true, task: task.id });
     }
     if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
@@ -326,7 +326,11 @@ export class EngineeringSession {
     task.receipts.push(report.receipt);
     if (!signal?.aborted && report.source && !report.failures?.some(f => f.name === "verification interrupted")) {
       task.fullGate = report;
-      if (report.status === "PASS") this.verified.set(task.id, report);
+      if (report.status === "PASS") {
+        const tree = await snapshot(task.cwd, { signal });
+        if (report.source === digest(JSON.stringify(tree))) task.lastVerifiedBytes = checkoutBytes(tree);
+        this.verified.set(task.id, report);
+      }
     }
     await persist(task);
     return report;
@@ -556,6 +560,9 @@ export class EngineeringSession {
   }
 
   async acceptVerification(task, ctx, signal) {
+    const tree = await snapshot(task.cwd, { signal });
+    if (task.last.source !== digest(JSON.stringify(tree))) throw new Error("Checkout changed before final acceptance");
+    task.lastVerifiedBytes = checkoutBytes(tree);
     if (task.refactor) await completeMilestone(task, task.last);
     if (task.refactorFinal) await commitMission(task, task.last);
     if (task.refactor && task.autonomous) return this.afterMilestone(task, ctx, signal);
