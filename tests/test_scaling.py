@@ -423,3 +423,37 @@ def test_rust_callback_growth_classification(tmp_path):
     bounded = analyze(incremental, models, ["n"], "cost", 1e-8)
     assert quadratic["admissible"] == ["quadratic"], quadratic["fits"]
     assert bounded["admissible"] == ["linear"], bounded["fits"]
+
+
+def test_completed_experiment_marks_evidence_complete_and_rejects_mutated_oracle(tmp_path, monkeypatch):
+    import scaling
+
+    contract = json.loads((TOOLS.parents[2] / "evals/scaling-membership/contract.json").read_bytes())
+    # Exercise experiment's actual identity and completion path; substitute
+    # deterministic collection to keep this regression independent of timings.
+    source = TOOLS.parents[2] / "evals/scaling-membership"
+    for path in source.iterdir():
+        if path.is_file():
+            shutil.copyfile(path, tmp_path / path.name)
+    contract_path = tmp_path / "contract.json"
+    settings = contract["scaling"]
+    def collect(s, root, candidate, report):
+        report["rows"].extend(dict(implementation=name, distribution=dist,
+            dimensions={"n": n}, wall_ns=10+n, peak_rss_kib=100,
+            repetition=i, phase="confirmation")
+            for name in s["implementations"] for dist in s["distributions"]
+            for n in range(1, 19) for i in range(7))
+    monkeypatch.setattr(scaling, "collect", collect)
+    monkeypatch.setattr(scaling, "summarize", lambda s, r: r.update(status="MEASURED", correctness="VERIFIED"))
+    monkeypatch.setattr(scaling, "comparisons", lambda s, r: None)
+    report = scaling.experiment(contract_path, contract)
+    assert report["complete"] is True, report.get("reason")
+    assert scaling.decision(report, settings) == 0
+    def changed(s, root, candidate, report):
+        collect(s, root, candidate, report)
+        contract_path.write_text("{}")
+    monkeypatch.setattr(scaling, "collect", changed)
+    report = scaling.experiment(contract_path, contract)
+    assert report["complete"] is False
+    assert "trusted measurement inputs changed" in report["reason"]
+    assert scaling.decision(report, settings) != 0

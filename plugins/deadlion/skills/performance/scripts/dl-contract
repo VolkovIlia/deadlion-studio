@@ -38,6 +38,10 @@ def validate_claims(record):
         if not isinstance(fixed, dict) or set(fixed) & set(dimensions) or any(
                 type(value) not in (int, float) or not math.isfinite(value) for value in fixed.values()):
             raise ValueError("claim fixed values must be finite numbers")
+        required_max = claim.get("required_max", {})
+        if not isinstance(required_max, dict) or not set(required_max) <= set(dimensions) or any(
+                type(value) is not int or value < 1 or value > 2**53 for value in required_max.values()):
+            raise ValueError("claim required_max must name declared dimensions with positive integer limits")
         for key in ("model", "metric", "implementation"):
             if key in claim and (not isinstance(claim[key], str) or not claim[key].strip()):
                 raise ValueError(f"claim {key} must be nonempty text")

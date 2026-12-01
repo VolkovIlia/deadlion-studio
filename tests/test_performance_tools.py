@@ -324,3 +324,31 @@ def test_changed_contract_child_preserves_error_and_rejects_false_success(monkey
     result = child_evidence(subprocess.CompletedProcess([], 0, '{"status":"INCONCLUSIVE"}', ""))
     assert result["status"] == "INCONCLUSIVE"
     assert child_evidence(subprocess.CompletedProcess([], 0, '{"status":"VERIFIED"}', ""))["status"] == "VERIFIED"
+
+
+def test_claims_use_actual_heldout_observations_per_distribution(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from scale_report import claim_status
+
+    workload = tmp_path / "input"
+    workload.write_text("generator fixture")
+    claim = claim_record()["claims"][0]
+    claim.update(implementation="prefix", metric="reported_probes", model="linear",
+                 fixed={}, required_max={"n": 18})
+    settings = {"dimensions": {"n": list(range(1, 19))}, "distributions": ["uniform", "skewed"],
+                "models": ["constant", "linear", "quadratic"], "model_tolerance": 1e-8}
+    rows = [dict(implementation="prefix", phase="confirmation", distribution=dist,
+                 dimensions={"n": n}, reported_probes=100+7*n)
+            for dist in settings["distributions"] for n in range(1, 19) for _ in range(7)]
+    evidence = dict(status="MEASURED", correctness="VERIFIED", complete=True, choice="prefix",
+                    settings=settings, rows=rows,
+                    trusted_inputs={"input": __import__("hashlib").sha256(workload.read_bytes()).hexdigest()})
+    assert claim_status(claim, evidence, tmp_path) == "EMPIRICALLY SUPPORTED"
+    assert claim_status({**claim, "required_max": {"n": 25000}}, evidence, tmp_path) == "NOT VERIFIED"
+    assert claim_status({**claim, "fixed": {"L": 12}}, evidence, tmp_path) == "NOT VERIFIED"
+    assert claim_status({**claim, "model": "quadratic"}, evidence, tmp_path) == "NOT VERIFIED"
+    incomplete = {**evidence, "rows": [r for r in rows if r["distribution"] == "uniform"]}
+    assert claim_status(claim, incomplete, tmp_path) == "NOT VERIFIED"
+    assert claim_status(claim, {**evidence, "complete": False}, tmp_path) == "NOT VERIFIED"
+    workload.write_text("changed")
+    assert claim_status(claim, evidence, tmp_path) == "NOT VERIFIED"
