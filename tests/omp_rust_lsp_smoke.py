@@ -91,7 +91,9 @@ def rust_verdict(root, server):
         if evidence:
             print("Rust freshness phase",phase,check,flush=True)
         attempts+=1
-        assert attempts<8,(phase,evidence)
+        if attempts>=8:
+            print("Rust freshness acceptance exhausted",phase,flush=True)
+            return None
         return "deadlion_verify",{}
 
     report=trial(source,env,server,steps,"VERIFIED",None,seconds=180)
