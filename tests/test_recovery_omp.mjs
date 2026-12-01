@@ -263,6 +263,14 @@ test("campaign scans use the configured operation deadline and the remaining sha
   const task = await openTask(ctx, "Refactor module.");
   task.policy.operationSeconds = 42;
   const timeouts = [];
+  // executeChild arms an absolute deadline after spawn; elapsed clock time
+  // can reduce the first timer by a few milliseconds. Never allow overshoot.
+  const assertTimeout = expected => {
+    const actual = timeouts.splice(0);
+    assert.equal(actual.length, 1);
+    assert.ok(actual[0] <= expected && actual[0] >= expected - 1000,
+      `Expected timer bounded by ${expected} ms, observed ${actual[0]} ms`);
+  };
   const timer = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
     if (new Error().stack.includes("at structuralMetrics")) timeouts.push(delay);
@@ -275,7 +283,7 @@ test("campaign scans use the configured operation deadline and the remaining sha
   assert.deepEqual(timeouts, []);
   task.analysisMs = null;
   await startRefactor(ctx, "plan.md", task);
-  assert.deepEqual(timeouts.splice(0), [42000]);
+  assertTimeout(42000);
 
   const campaign = await activeRefactor(ctx.cwd);
   const file = state(campaign.directory);
@@ -290,11 +298,11 @@ test("campaign scans use the configured operation deadline and the remaining sha
   current.execution.analysisMs = 27000;
   await save(file, current);
   await bindMilestone(ctx, "T1", child);
-  assert.deepEqual(timeouts.splice(0), [27000]);
+  assertTimeout(27000);
   const remaining = (await read(file)).execution.analysisMs;
   assert.ok(remaining < 27000 && remaining === child.analysisMs);
   await refactorStatus(ctx, true);
-  assert.deepEqual(timeouts.splice(0), [remaining]);
+  assertTimeout(remaining);
   const next = await read(file);
   next.execution.analysisMs = 0;
   await save(file, next);
