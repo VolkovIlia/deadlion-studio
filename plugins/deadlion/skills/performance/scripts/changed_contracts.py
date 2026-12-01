@@ -113,15 +113,28 @@ def selected_contracts(root, revision, approved, changed):
     return selected
 
 
+def archive_failure(stage, result):
+    message = result.stderr.decode(errors="replace")[-4000:]
+    return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+            "stage": stage, "exitCode": result.returncode,
+            "reason": f"{stage}: {message or 'exit ' + str(result.returncode)}"}
+
+
 def evaluate(root, revision, selected):
     reports = []
     with tempfile.TemporaryDirectory() as tmp:
         with tempfile.TemporaryFile() as archive:
-            subprocess.run(
-                ["git", "archive", revision], cwd=root, stdout=archive, check=True
+            packed = subprocess.run(
+                ["git", "archive", revision], cwd=root, stdout=archive, stderr=subprocess.PIPE
             )
+            if packed.returncode:
+                return archive_failure("archive_pack", packed)
             archive.seek(0)
-            subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, check=True)
+            unpacked = subprocess.run(
+                ["tar", "-x", "-C", tmp], stdin=archive, stderr=subprocess.PIPE
+            )
+            if unpacked.returncode:
+                return archive_failure("archive_extract", unpacked)
         gate = Path(__file__).with_name("dl-perf-gate")
         for path, impl in selected:
             r = subprocess.run(
