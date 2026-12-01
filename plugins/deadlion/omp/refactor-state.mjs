@@ -212,6 +212,8 @@ export async function deferMilestone(task, reason, ctx) {
       if (foreign.length)
         throw new Error("Ambiguous ownership: unverified changes outside milestone scope: " +
           foreign.slice(0, 5).join(", "));
+      if (owned.some(path => JSON.stringify(base.tree.files[path]?.[0] ?? null) !== JSON.stringify(tree.files[path]?.[0] ?? null)))
+        throw new Error("Ambiguous ownership: staged candidate changes; checkout retained");
       const captured = await captureEntries(task.root, tree, owned);
       const bundle = join(directory, "candidates", randomUUID());
       await saveBundle(bundle, { schema: 1, milestone: id, task: task.id, checkpoint: current.checkpoint,
@@ -219,6 +221,8 @@ export async function deferMilestone(task, reason, ctx) {
       await readBundle(bundle).catch(error => {
         throw new Error("Candidate bundle is not restorable: " + error.message + "; worktree untouched");
       });
+      if (digest(JSON.stringify(await snapshot(task.root))) !== digest(JSON.stringify(tree)))
+        throw new Error("Checkout changed during candidate capture; candidate preserved at " + bundle);
       await materialize(task.root, owned.map(path =>
         base.entries.find(entry => entry.path === path) ?? { path, kind: "deleted" }), base.blobs);
       if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
