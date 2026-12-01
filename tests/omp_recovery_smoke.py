@@ -698,6 +698,13 @@ def verifier_upgrade(root, server):
     installed = installed_copy(root)
     source, env, session = prepare(root, server, installed)
     approval = Path(env["DL_ENGINEERING_POLICY"])
+    # Actual OMP home and custom profile configuration, not synthetic task.json
+    # edits. The new verifier is loaded only after the native process restarts.
+    configs = {root / ".omp/agent/lsp.json",
+               Path(env["PI_CODING_AGENT_DIR"]) / "lsp.json"}
+    for config in configs:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('{"servers":{}}')
     oracle = root / "oracle.txt"
     oracle.write_text("correct")
     check = checks_for("candidate", 1)
@@ -715,6 +722,8 @@ def verifier_upgrade(root, server):
             return "deadlion_verify", {}
         if index == 2:
             update_installation(installed)
+            for config in configs:
+                config.write_text('{"servers":{"ruff":{"disabled":true}}}')
 
     def run(actions, state, calls):
         server.steps, server.context, server.calls = actions, [], 0
@@ -736,6 +745,13 @@ def verifier_upgrade(root, server):
     assert evidence["integration"]["baseline"] == original["tools"]["integration"] != evidence["integration"]["verified"]
     assert any(check["name"] == "plan: candidate 1" and check["status"] == "PASS" for check in evidence["checks"])
     assert stale["report"]["receipt"] != valid["report"]["receipt"]
+    updated = json.loads((path / "task.json").read_bytes())
+    assert updated["deadline"] == original["deadline"]
+    assert updated["maxCorrections"] == original["maxCorrections"]
+    assert updated["goal"] == original["goal"]
+    assert set(updated["inputRevisions"][-1]["changedInputs"]) == {str(p) for p in configs}, updated
+    assert updated["inputRevisions"][-1]["baselineHash"] == original["baselineHash"]
+    assert updated["inputRevisions"][-1]["after"]["integration"] == evidence["integration"]["verified"]
 
     oracle.write_text("changed")
     result = subprocess.run([*command, "/deadlion verify"], cwd=source, env=options,

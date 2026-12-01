@@ -42,6 +42,7 @@ export function interrupted(task, event) {
 
 export function needsNewTask(task, { milestone, selection, newRequest, nativeGoal }) {
   if (!task || milestone || selection === 'new') return true;
+  if (["continue","resume"].includes(selection)) return false;
   return newRequest && task.state === 'VERIFIED' && (!nativeGoal || task.nativeGoal !== nativeGoal.id);
 }
 

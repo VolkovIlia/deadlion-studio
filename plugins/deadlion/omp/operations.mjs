@@ -71,7 +71,8 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
 // operation manifest and task pointer must agree. A live owner is never stolen.
 export async function restoreCompletedOperation(task, missionSignal) {
   const pointer = task?.lastOperation;
-  if (!pointer?.id || pointer.collected || pointer.schema !== 2 || activeOperation(task)) return;
+  if (!pointer?.id || pointer.collected || pointer.schema !== 2 ||
+      !["PENDING","COMPLETE"].includes(pointer.status) || activeOperation(task)) return;
   return withCampaignLock(join(task.directory,"operation-recovery"), async () => {
     if (activeOperation(task)) return;
     const record = await read(pathFor(task,pointer.id));

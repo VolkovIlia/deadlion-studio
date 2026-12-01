@@ -58,10 +58,49 @@ def explicit_continue(root, server):
     assert report["state"] == "VERIFIED", report
 
 
+def own_commits(root, server):
+    source, env, session = prepare(root, server)
+    policy = Path(env["DL_ENGINEERING_POLICY"])
+    policy.write_text(json.dumps({"maxCorrections": 0, "checks": [
+        {"name": name, "type": "functional", "scope": [name],
+         "argv": ["python3", "-c", f"from pathlib import Path; p=Path({name!r}); assert not p.exists() or p.read_text()=='correct\\n'"]}
+        for name in ("stage-a", "stage-b", "stage-c")
+    ]}))
+    # The first edit request begins a new implementation task; the previous
+    # prepare() request was a verified read-only request.
+    def run(actions, prompt):
+        server.steps, server.context, server.calls = actions, [], 0
+        return command(source, env, session, prompt, root / "own-verdict.json", timeout=40)
+
+    def commit(name):
+        return "bash", {"command": f"git add {name}; git -c user.email=fixture@test -c user.name=fixture commit -qm {name}"}
+
+    unfinished = run({
+        0: ("write", {"path":"stage-a","content":"correct\n"}),
+        1: ("deadlion_verify", {}),
+        2: commit("stage-a"),
+        3: ("write", {"path":"stage-b","content":"correct\n"}),
+        4: ("deadlion_verify", {}),
+        5: commit("stage-b"),
+        6: ("write", {"path":"stage-c","content":"unfinished\n"}),
+    }, "Implement the full plan.")
+    assert unfinished["state"] == "INCOMPLETE", unfinished
+    directory = root / "state/deadlion" / unfinished["task"]
+    task = json.loads((directory / "task.json").read_bytes())
+    baseline = (directory / "baseline.json").read_bytes()
+    assert len(task["commitProvenance"]) == 2, task
+    report = run({0: ("write", {"path":"stage-c","content":"correct\n"})}, "Complete the full plan.")
+    assert report["state"] == "VERIFIED" and report["task"] == unfinished["task"], report
+    evidence = json.loads(Path(report["report"]["receipt"]).read_bytes())
+    assert evidence["baselineHash"] == task["baselineHash"]
+    assert set(evidence["paths"]) == {"stage-a","stage-b","stage-c"}, evidence
+    assert (directory / "baseline.json").read_bytes() == baseline
+
+
 if __name__ == "__main__":
     with HTTPServer(("127.0.0.1", 0), Transport) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        for name, run in (("moved", moved_checkout), ("explicit", explicit_continue)):
+        for name, run in (("moved", moved_checkout), ("explicit", explicit_continue), ("own-commits", own_commits)):
             with tempfile.TemporaryDirectory(prefix=f"deadlion-moved-{name}-") as directory:
                 run(Path(directory), server)
                 print(f"PASSED {name} checkout handling", flush=True)

@@ -126,3 +126,9 @@ A bounded Rust call-path observation identifies the collection, entry symbol and
 ### Research claims
 
 Use an explicit `claims[].required_max` map when the intended deployment requires evidence at particular sizes (e.g. `{"n":25000}`). Claims are separate from correctness and resource verdicts. The declaration, observed finite ranges, and status are recorded in `claim_evidence`; even an empirically supported model does not prove a mathematical bound or unobserved assumptions.
+
+### Resume an interrupted verifier operation
+
+A fully sealed operation may be collected after restarting the same OMP session. Its stored operation record and task pointer must agree, the original owner must be gone (or have parked the result), and the receipt must pass the normal source, policy, tool and contract identity checks again. Interrupted or cancelled workers never provide a completed sample. Resume the owning session and collect the recorded operation ID, or run a fresh operation on the original task. Do not edit task.json. A clean process shutdown stops pending workers; it can retain only completed evidence. Explicit cancellation and exhausted mission budgets remain fail-closed.
+
+For legacy verifier/configuration migration, restart the original OMP session after installation and approved LSP profile repairs. Configuration drift and the loaded verifier identity are separately recorded, including home and custom profile configuration. Preserve the existing task ID and baseline; use the operator requalification challenge if the core or trusted inputs changed. A protected oracle change is not a routine repair.

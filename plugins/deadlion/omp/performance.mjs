@@ -91,7 +91,7 @@ export class EngineeringSession {
       throw Object.assign(new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained."),
         { checkoutConflict: true, taskId: task.id });
     }
-    if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
+    if (needsNewTask(task, { milestone, selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
       if (task) { await stopOperations(task); this.release(ctx, task); }
@@ -528,7 +528,7 @@ export class EngineeringSession {
     // Park only a complete, un-aborted operation before releasing the mission
     // signal. An interrupted worker must be cancelled instead.
     if (!unavailable && !terminal.has(task?.state))
-      await parkOperation(task).catch(() => stopOperations(task));
+      await parkOperation(task).catch(() => stopOperations(task).catch(() => {}));
     else await stopOperations(task).catch(() => {});
     this.release(ctx, task);
     this.tasks.delete(key);
