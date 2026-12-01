@@ -16,9 +16,9 @@ from omp_refactoring_smoke import prepare
 from omp_stability_smoke import environment, write
 
 
-def campaign_command(source, env, session, message):
+def campaign_command(source, env, session, message, timeout=25):
     result = subprocess.run(["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p", message],
-                            cwd=source, env=env, capture_output=True, text=True, timeout=25)
+                            cwd=source, env=env, capture_output=True, text=True, timeout=timeout)
     assert result.returncode == 0, result.stderr[-1400:]
 
 
@@ -359,7 +359,9 @@ def split_suite_campaign(root, server):
     source, env, session = prepare(root, server)
     env["RUSTUP_HOME"] = os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup")
     rust = configure_split_suite(source, env)
-    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    # Cold Rust compilation is part of the baseline gate. This is a bounded
+    # fixture watchdog, not a change to the plugin or mission budget.
+    campaign_command(source, env, session, "/deadlion refactor start plan.md", timeout=120)
     directory, = (path for path in (root / "state/deadlion/refactoring").iterdir() if path.is_dir())
     original = json.loads((directory / "plan-state.json").read_bytes())
     campaign_command(source, env, session, "/deadlion refactor run")
@@ -439,7 +441,7 @@ def run_split_campaign(source, env, session, directory, server, rust):
 
 
 def verify_split_campaign(source, env, session, directory, original):
-    campaign_command(source, env, session, "/deadlion refactor verify")
+    campaign_command(source, env, session, "/deadlion refactor verify", timeout=120)
     current = json.loads((directory / "plan-state.json").read_bytes())
     report = json.loads((directory / "comparison.json").read_bytes())
     final = json.loads((directory / "final-receipt.json").read_bytes())

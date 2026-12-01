@@ -96,9 +96,9 @@ jobs:
           printf '%s  %s\n' "$OMP_SHA256" "$bin/omp" | sha256sum -c -
           chmod +x "$bin/omp"
           test "$("$bin/omp" --version)" = "omp/$OMP_VERSION"
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap dbus-user-session clangd
-          if [ "$DL_LIVE_SCENARIO" = stability_smoke ] || [ "$DL_LIVE_SCENARIO" = long_campaign_smoke ]; then sudo apt-get install -y cargo; fi
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y bubblewrap dbus-user-session clangd
+          if [ "$DL_LIVE_SCENARIO" = stability_smoke ] || [ "$DL_LIVE_SCENARIO" = long_campaign_smoke ]; then sudo apt-get -o Acquire::Retries=3 install -y cargo; fi
           pip install -r requirements-dev.txt python-lsp-server==1.14.0 pexpect==4.9.0 memray==1.19.1
           npm install --global @ast-grep/cli@0.51.3 typescript-language-server@5.1.3 typescript@5.9.3
           if [ "$DL_LIVE_SCENARIO" = recovery_smoke ]; then npm install --global pyright@1.1.408; fi
