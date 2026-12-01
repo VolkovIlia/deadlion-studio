@@ -6,10 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.15] - 2026-12-01
+
 - Consolidate verification recovery: retain unfinished missions on unexpected checkout movement, collect session-owned long checks through the public tool, and manage verifier-owned scratch separately from project files.
 - Preserve the first baseline receipt filename and immutable later measurements; distinguish newly available reviewed executables from changed protected oracles.
 - Add reviewed artifact checks without replacing a standalone task baseline; keep preserved candidate restoration guarded by explicit checkout ownership and fresh verification.
 - Bind algorithmic evidence to the frozen contract, file scope and verified growth criteria. Exercise the public operation API and OMP 19.4.0 in CI.
+
+- Preserve infrastructure diagnostics (including EDQUOT and ENOSPC) even when a nested verifier cannot emit valid JSON; reject contradictory success verdicts and nonzero exits.
+- Keep completed verification collectible across local OMP tool-call cancellation; prevent cancelled missions and foreign operation identifiers from accepting or invalidating unrelated evidence.
+- Update CI checkout and artifact upload actions and include the field quota regression in the test suite.
+
+Validation: the post-merge implementation passed the main CI matrix; eight nested-isolation scenarios were reported as unsupported/skipped. The original PianoSteno field replay and remaining issue acceptance criteria are not claimed complete.
 
 ## [4.6.14] - 2026-12-01
 

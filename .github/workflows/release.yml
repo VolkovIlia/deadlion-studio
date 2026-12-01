@@ -1,0 +1,73 @@
+name: Publish requested release
+
+on:
+  workflow_run:
+    workflows: [ci]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-deadlion-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_commit.message, 'chore: release ')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Validate explicit release request and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          test "$current" = "$RELEASE_SHA"
+          message=$(gh api "repos/$GH_REPO/commits/$RELEASE_SHA" --jq '.commit.message')
+          [[ "$message" =~ ^chore:\ release\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          version="${BASH_REMATCH[1]}"
+          tag="v$version"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          get_file() {
+            gh api "repos/$GH_REPO/contents/$1?ref=$RELEASE_SHA" --jq .content | base64 --decode > "$2"
+          }
+          get_file .claude-plugin/marketplace.json "$work/marketplace.json"
+          get_file plugins/deadlion/.claude-plugin/plugin.json "$work/plugin.json"
+          get_file plugins/deadlion/package.json "$work/package.json"
+          get_file CHANGELOG.md "$work/CHANGELOG.md"
+          python3 - "$work" "$version" <<'PY'
+          import json, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          version = sys.argv[2]
+          market = json.loads((root / "marketplace.json").read_text())
+          entries = [p for p in market["plugins"] if p["name"] == "deadlion"]
+          assert len(entries) == 1 and entries[0]["version"] == version
+          for name in ("plugin.json", "package.json"):
+              assert json.loads((root / name).read_text())["version"] == version
+          log = (root / "CHANGELOG.md").read_text()
+          match = re.search(r"^## \[" + re.escape(version) + r"\] - \d{4}-\d{2}-\d{2}\n(.*?)(?=^## |\Z)", log, re.M | re.S)
+          assert match and match.group(1).strip(), "Missing release notes"
+          (root / "notes.md").write_text(match.group(1).strip() + "\n")
+          PY
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace it."
+            exit 0
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to move or republish it." >&2
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GH_REPO" --target "$RELEASE_SHA" \
+            --title "Deadlion Studio $version — verification recovery" --notes-file "$work/notes.md"
