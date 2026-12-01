@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open as openFile, readFile, readlink, realpath, rename, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix } from "node:path";
 import { contains } from "./coverage.mjs";
-import { digest } from "./evidence.mjs";
+import { digest, snapshot } from "./evidence.mjs";
 
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const sha256 = data => createHash("sha256").update(data).digest("hex");
@@ -196,6 +196,41 @@ export function assertRestoreProgress(before, target, observed, paths) {
     if (!same(actual, original) && (!scope.has(path) || !same(actual, expected)))
       throw new Error("Unexpected checkout edit during restoration: " + path);
   }
+}
+
+// Replay an already authorized transition, not a new edit. All bytes must
+// match either the source or destination of this precise journal.
+export async function replayMaterialization(root, before, target, entries, blobs, token) {
+  const paths = entries.map(entry => entry.path);
+  const observed = await snapshot(root);
+  const temporary = new Set(entries.filter(entry=>entry.kind!=="deleted").map(entry =>
+    posix.relative(root,restoreTemp(root,entry,token))));
+  if ([...temporary].some(path=>observed.files[path]?.[0] != null))
+    throw new Error("Restoration temporary has staged/index changes");
+  const withoutTemps = {...observed,files:Object.fromEntries(Object.entries(observed.files)
+    .filter(([path])=>!temporary.has(path)))};
+  assertRestoreProgress(before,target,withoutTemps,paths);
+  await checkRestoreTemps(root,entries,token,true);
+  assertRestoreProgress(before,target,await snapshot(root),paths);
+  await materialize(root,entries,blobs,token);
+  const after = await snapshot(root);
+  if (digest(JSON.stringify(after)) !== digest(JSON.stringify(target)))
+    throw new Error("Journal transition incomplete; retained recovery evidence");
+  return after;
+}
+
+// Construct a candidate target without replacing independent milestone files.
+// The index cannot be changed by a worktree-only replay.
+export function applicationTarget(before, candidate, paths) {
+  const files = {...before.files};
+  for (const path of paths) {
+    checked(path);
+    if (!same(before.files[path]?.[0],candidate.files[path]?.[0]))
+      throw new Error("Candidate index differs: "+path);
+    if (candidate.files[path] === undefined) delete files[path];
+    else files[path] = candidate.files[path];
+  }
+  return {...before,files:Object.fromEntries(Object.entries(files).sort(([a],[b])=>a<b?-1:a>b?1:0))};
 }
 
 export async function materialize(root, entries, blobs, transaction) {

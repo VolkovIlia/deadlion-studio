@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertRestoreProgress, captureEntries, checkRestoreTemps, classifyCandidatePaths, materialize, readBundle, saveBundle }
+import { applicationTarget, assertRestoreProgress, captureEntries, checkRestoreTemps, classifyCandidatePaths, materialize, readBundle, replayMaterialization, saveBundle }
   from "../plugins/deadlion/omp/candidate-bundle.mjs";
 import { changedBlockerTools } from "../plugins/deadlion/omp/deferred-inputs.mjs";
 import { digest, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
@@ -167,4 +167,37 @@ test("interrupted checkpoint restoration resumes only exact original/target rows
   assert.equal(digest(JSON.stringify(await snapshot(root))),digest(JSON.stringify(base)));
   await materialize(root,saved.entries,saved.blobs,token);
   assert.equal(digest(JSON.stringify(await snapshot(root))),digest(JSON.stringify(base)));
+});
+
+
+test("journal replay is idempotent after interruption at every file boundary", async t=>{
+  const root=await repository(t);
+  const paths=["text.txt","binary.bin","run.sh","link","gone.txt"];
+  const base=await snapshot(root);
+  const original=await captureEntries(root,base,paths);
+  await writeFile(join(root,"text.txt"),"candidate");
+  await writeFile(join(root,"binary.bin"),Buffer.from([9,0,9]));
+  await chmod(join(root,"run.sh"),0o700);
+  await symlink("text.txt",join(root,"link"));
+  await unlink(join(root,"gone.txt"));
+  const candidate=await snapshot(root);
+  const saved=await captureEntries(root,candidate,paths);
+  await materialize(root,original.entries,original.blobs);
+  // An independent milestone has changed an unrelated file.
+  await writeFile(join(root,"independent.txt"),"verified independent work");
+  const checkpoint=await snapshot(root);
+  const target=applicationTarget(checkpoint,candidate,paths);
+  const token="12345678-1234-1234-1234-123456789abc";
+  for(let count=0;count<=paths.length;count++){
+    await materialize(root,original.entries,original.blobs);
+    await materialize(root,saved.entries.slice(0,count),saved.blobs,token);
+    await replayMaterialization(root,checkpoint,target,saved.entries,saved.blobs,token);
+    assert.deepEqual(await snapshot(root),target);
+    await replayMaterialization(root,checkpoint,target,saved.entries,saved.blobs,token);
+    assert.equal(await readFile(join(root,"independent.txt"),"utf8"),"verified independent work");
+  }
+  await materialize(root,original.entries,original.blobs);
+  await writeFile(join(root,"text.txt"),"foreign user edit");
+  await assert.rejects(replayMaterialization(root,checkpoint,target,saved.entries,saved.blobs,token),/Unexpected checkout edit/);
+  assert.equal(await readFile(join(root,"text.txt"),"utf8"),"foreign user edit");
 });
