@@ -40,6 +40,7 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
     throw error;
   }
   const signal = missionSignal ? AbortSignal.any([controller.signal, missionSignal]) : controller.signal;
+  job.signal = signal;
   const remaining = timeLeft(task);
   const timer = Number.isFinite(remaining) && remaining <= 2147483647 ?
     setTimeout(() => controller.abort(), Math.max(1, remaining)) : undefined;
@@ -101,13 +102,13 @@ export async function collectOperation(task, id, validate, signal, waitMs = 1000
   job.collecting = true;
   let retain = false;
   const ensureOwned = () => {
-    if (jobs.get(key(task)) !== job || job.controller.signal.aborted)
+    if (jobs.get(key(task)) !== job || job.signal?.aborted || job.controller.signal.aborted)
       throw new Error("Operation cancelled during collection");
   };
   try {
     await job.done;
-    ensureOwned();
     if (record.status !== "COMPLETE") throw new Error(record.reason ?? record.status);
+    ensureOwned();
     if (record.identity !== identity(task) || record.source !== digest(JSON.stringify(await snapshot(task.cwd, { signal }))))
       throw new Error("Operation inputs or checkout changed");
     const valid = typeof validate === "function" && await validate(record.report, signal);
@@ -117,12 +118,13 @@ export async function collectOperation(task, id, validate, signal, waitMs = 1000
     task.lastOperation = { ...record, collected: Date.now() };
     await persist(task);
     ensureOwned();
+    if (signal?.aborted) { retain = true; return pending(); }
     return record.report;
   } catch (error) {
     // Polling/collection is itself an OMP tool call. Its local abort must not
     // consume an otherwise completed operation or invalidate its evidence.
     if (signal?.aborted && jobs.get(key(task)) === job &&
-        !job.controller.signal.aborted && record.status === "COMPLETE") {
+        !job.signal?.aborted && !job.controller.signal.aborted && record.status === "COMPLETE") {
       retain = true;
       return pending();
     }

@@ -162,3 +162,12 @@ test("foreign collection request preserves the current baseline and live result"
   assert.equal(controller.verified.get(task.id).status, "PASS");
   await cancelOperation(task, started.id);
 });
+
+test("completed but uncollected operation cannot pass after the mission aborts", async t => {
+  const { task } = await workspace(t);
+  const mission = new AbortController();
+  const started = await startOperation(task, async () => ({ status: "PASS", receipt: "gate.json" }), mission.signal);
+  await settle(task, started.id);
+  mission.abort();
+  await assert.rejects(collectOperation(task, started.id, async () => true), /cancelled during collection/);
+});
