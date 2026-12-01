@@ -321,7 +321,9 @@ export class EngineeringSession {
     const baseline = !task.baselineReceipt && (task.designIssue?.startsWith("Run deadlion_verify") ||
       task.approved && task.mode !== "Standard");
     if (baseline) return measureBaseline(task, signal);
+    const started = Date.now();
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
+    task.lastFullGateMs = Date.now() - started;
     task.last = report;
     task.receipts.push(report.receipt);
     if (!signal?.aborted && report.source && !report.failures?.some(f => f.name === "verification interrupted")) {
@@ -604,10 +606,9 @@ export class EngineeringSession {
       if (previous.status !== "PASS") delete task.fullGate;
       return previous;
     }
-    const baseline = await read(join(task.directory, "baseline.json"));
-    const longGate = task.approved || Object.keys(baseline.files).some(p => /^\.performance\/.*\/contract\.json$/.test(p));
-    if (ctx && !signal?.aborted && !exhausted(task) && (longGate ||
-        task.last?.failures?.some(f => f.name === "verification interrupted"))) {
+    const longGate = task.lastFullGateMs > 15000 || task.lastOperation?.state === "INTERRUPTED" ||
+      task.last?.failures?.some(f => f.name === "verification interrupted");
+    if (ctx && !signal?.aborted && !exhausted(task) && longGate) {
       await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx, true), this.signal(ctx));
       return;
     }
@@ -615,6 +616,8 @@ export class EngineeringSession {
     if (ctx && !signal?.aborted && !exhausted(task) &&
         report.failures?.some(f => f.name === "verification interrupted")) {
       task.last = report;
+      if (!task.receipts.includes(report.receipt)) task.receipts.push(report.receipt);
+      await persist(task);
       await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx, true), this.signal(ctx));
       return;
     }
