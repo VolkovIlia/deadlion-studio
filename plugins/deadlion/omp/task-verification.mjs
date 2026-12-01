@@ -34,6 +34,24 @@ export async function reusableReceipt(task, report, signal) {
   }
 }
 
+export async function validateOperationReceipt(task, report, signal) {
+  const evidence = await read(report.receipt);
+  const tools = await verifyToolInputs(task, { signal });
+  if (report.receiptHash !== digest(JSON.stringify(evidence))) throw new Error("Operation receipt changed");
+  if (report.purpose) {
+    if (task.baselineReceipt !== report.receipt || report.toolIdentity !== toolIdentity(tools) ||
+        !["VERIFIED", "PERFORMANCE REGRESSION"].includes(report.status))
+      throw new Error("Original baseline evidence is no longer applicable");
+    return;
+  }
+  if (evidence.task !== task.id || evidence.baselineHash !== task.baselineHash ||
+      evidence.status !== report.status || evidence.toolIdentity !== toolIdentity(tools) ||
+      JSON.stringify(evidence.policy) !== JSON.stringify(task.policy) ||
+      evidence.source !== await hashTree(task, { signal }))
+    throw new Error("Verification receipt no longer matches the current task");
+  await revalidateBorrowedChecks(task, evidence, { signal }, verifyToolInputs);
+}
+
 // A contract adopted after edits cannot be measured on the current checkout, so
 // the approved revision is reconstructed instead of relaxing the guard.
 export async function measureOriginalBaseline(task, signal) {
@@ -67,7 +85,7 @@ export async function measureOriginalBaseline(task, signal) {
       await persist(task);
     }
     const data = JSON.parse(result.stdout);
-    await verifyToolInputs(task, { signal });
+    const tools = await verifyToolInputs(task, { signal });
     const receipt = join(task.directory, "initial-measurement.json");
     await save(receipt, data);
     if (!["VERIFIED", "PERFORMANCE REGRESSION"].includes(data.status))
@@ -75,7 +93,8 @@ export async function measureOriginalBaseline(task, signal) {
     task.baselineReceipt = receipt;
     task.designIssue = await design(task);
     await persist(task);
-    return { status: data.status, receipt, purpose: "original-revision baseline", scaling: scalingSummary(data) };
+    return { status: data.status, receipt, receiptHash: digest(JSON.stringify(data)), toolIdentity: toolIdentity(tools),
+      purpose: "original-revision baseline", scaling: scalingSummary(data) };
   } catch (error) {
     if (signal?.aborted) throw error;
     task.designIssue = "Comparative baseline unavailable at the original revision; " +
@@ -106,14 +125,15 @@ export async function measureBaseline(task, signal) {
   }
   const data = JSON.parse(result.stdout);
   if (digest(JSON.stringify(current)) !== await hashTree(task)) throw new Error("workspace changed during baseline measurement");
-  await verifyToolInputs(task, { signal });
+  const tools = await verifyToolInputs(task, { signal });
   const receipt = join(task.directory, "initial-measurement.json");
   await save(receipt, data);
   if (!["VERIFIED", "PERFORMANCE REGRESSION"].includes(data.status)) throw new Error("baseline: " + data.status);
   task.baselineReceipt = receipt;
   task.designIssue = await design(task);
   await persist(task);
-  return { status: data.status, receipt, purpose: "baseline", scaling: scalingSummary(data) };
+  return { status: data.status, receipt, receiptHash: digest(JSON.stringify(data)), toolIdentity: toolIdentity(tools),
+    purpose: "baseline", scaling: scalingSummary(data) };
 }
 
 export function registerVerifier(pi, controller) {
@@ -200,7 +220,7 @@ async function operation(controller, task, ctx, args, missionSignal) {
     return result({ status: "NOT VERIFIED", cancelled });
   }
   if (op !== "collect") throw new Error("Unknown operation action");
-  const report = await collectOperation(task, args.id);
+  const report = await collectOperation(task, args.id, (owner, evidence) => validateOperationReceipt(owner, evidence, missionSignal));
   if (report.status === "PASS" && task.refactor && task.autonomous)
     return result({ ...report, next: await advanceVerified(controller, task, ctx, report, missionSignal) });
   return result(report);
