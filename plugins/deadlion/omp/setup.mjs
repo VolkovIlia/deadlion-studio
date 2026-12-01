@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { contains, scopeList } from "./coverage.mjs";
+import { missingVerifier, verifierMoved } from "./runtime.mjs";
 
 const helper = fileURLToPath(new URL("capabilities.py", import.meta.url));
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -12,6 +13,7 @@ const store = (home, root) => join(home, "projects", hash(root) + ".json");
 export async function discover(cwd, options = {}) {
   const result = await execute(["python3", "-I", helper, "--discover"],
     { ...options, cwd, timeout: Math.min(options.timeout ?? 5000, 5000) });
+  if (missingVerifier(result)) throw verifierMoved();
   if (result.code) throw new Error(result.stderr.trim() || "project discovery failed");
   return JSON.parse(result.stdout);
 }

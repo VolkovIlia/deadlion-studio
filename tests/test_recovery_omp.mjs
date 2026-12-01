@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { digest, openTask, read, save, snapshot, toolIdentity } from "../plugins/deadlion/omp/evidence.mjs";
+import { missingVerifier, pluginDir, verifierMoved } from "../plugins/deadlion/omp/runtime.mjs";
 import { exhausted, executionLimits, migrateExecution, updateBudget } from "../plugins/deadlion/omp/execution.mjs";
 import { recoveryContext, recoveryDecision } from "../plugins/deadlion/omp/recovery.mjs";
 import { mergeDiagnostic, observedDiagnostic } from "../plugins/deadlion/omp/lsp.mjs";
@@ -83,6 +84,16 @@ test("a verifier core change still requires operator requalification", async t =
   await assert.rejects(verifyToolInputs(task, {}), error =>
     error.message.includes("Deadlion Core") && /requalify [0-9a-f]{64}/.test(error.message));
   assert.equal(task.inputRevisions, undefined);
+});
+
+test("a replaced verifier directory asks for a restart instead of a Python error", () => {
+  assert.equal(missingVerifier({ code: 1,
+    stderr: `python3: can't open file '${pluginDir}/capabilities.py': [Errno 2] No such file or directory\n` }), true);
+  assert.equal(missingVerifier({ code: 1, stderr: "project failure" }), false);
+  assert.equal(missingVerifier({ code: 0, stderr: "" }), false);
+  const error = verifierMoved();
+  assert.equal(error.restartRequired, true);
+  assert.match(error.message, /restart OMP/);
 });
 
 test("receipt identity binds verification inputs but not the OMP runtime", () => {

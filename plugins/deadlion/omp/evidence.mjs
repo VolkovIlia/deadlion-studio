@@ -9,6 +9,7 @@ import { scopeList, OBLIGATIONS } from "./coverage.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
+import { missingVerifier, verifierMoved } from "./runtime.mjs";
 
 export const scripts = fileURLToPath(new URL("../skills/performance/scripts/", import.meta.url));
 export const limits = fileURLToPath(new URL("../skills/suckless-code/scripts/", import.meta.url));
@@ -29,6 +30,7 @@ export async function save(path, data) {
 
 export async function snapshot(cwd, options = {}) {
   const result = await execute(["python3", "-I", workspace], { maxBytes: 64 << 20, ...options, cwd });
+  if (missingVerifier(result)) throw verifierMoved();
   if (result.code) throw new Error(result.stderr.trim() || "snapshot failed");
   return Object.defineProperty(JSON.parse(result.stdout), "fingerprint", { value: digest(result.stdout) });
 }
@@ -36,12 +38,14 @@ export async function snapshot(cwd, options = {}) {
 export async function inventory(cwd, policy = {}, options = {}) {
   const result = await execute(["python3", "-I", capabilities, JSON.stringify(policy)], { ...options, cwd,
     timeout: Math.min(3000, options.timeout ?? 3000) });
+  if (missingVerifier(result)) throw verifierMoved();
   if (result.code) throw new Error(result.stderr);
   return JSON.parse(result.stdout);
 }
 
 export async function integrationFingerprint() {
   const result = await execute(["python3", "-I", capabilities, "--integration"], { timeout: 3000 });
+  if (missingVerifier(result)) throw verifierMoved();
   if (result.code) throw new Error("Cannot identify the loaded Deadlion verifier");
   return result.stdout.trim();
 }
@@ -49,6 +53,7 @@ export async function integrationFingerprint() {
 export async function incremental(task, signal) {
   const result = await execute(["python3", "-I", workspace, task.directory, task.scanCursor ?? ""],
     { cwd: task.root, timeout: Math.min(2000, timeLeft(task)), signal });
+  if (missingVerifier(result)) throw verifierMoved();
   if (result.code) throw new Error(result.stderr);
   const batch = JSON.parse(result.stdout);
   task.scanCursor = batch.cursor;
@@ -57,6 +62,7 @@ export async function incremental(task, signal) {
 
 export async function samePython(task, path, digest, options) {
   const result = await execute(["python3", "-I", workspace, "--same-python", task.base, path, digest], options);
+  if (missingVerifier(result)) throw verifierMoved();
   return result.code === 0 && JSON.parse(result.stdout);
 }
 
