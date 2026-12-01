@@ -146,7 +146,59 @@ async function safeParent(root, parent) {
   if (info && (!info.isDirectory() || info.isSymbolicLink())) throw new Error("Symlink parent: " + parent);
 }
 
-export async function materialize(root, entries, blobs) {
+// Journal-owned temporaries have deterministic names, so an interrupted
+// replacement can be safely resumed in an explicitly isolated checkout.
+function restoreTemp(root, entry, token) {
+  if (!/^[a-f0-9-]{36}$/.test(token)) throw new Error("Invalid restoration identity");
+  return join(dirname(join(root, checked(entry.path))),
+    ".deadlion-restore-" + token + "-" + digest(entry.path).slice(0, 16));
+}
+
+export async function saveDurable(path, data) {
+  const temp = path + "." + randomUUID();
+  await mkdir(dirname(path), {recursive:true, mode:0o700});
+  try {
+    await durableFile(temp, JSON.stringify(data));
+    await rename(temp, path);
+    await syncDirectory(dirname(path));
+  } finally { await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; }); }
+}
+
+export async function checkRestoreTemps(root, entries, token, recovering = false) {
+  for (const entry of entries) {
+    if (entry.kind === "deleted") continue;
+    const temp = restoreTemp(root, entry, token);
+    await safeParent(root, dirname(temp));
+    const info = await lstat(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
+    if (!info) continue;
+    if (!recovering || !(info.isFile() || info.isSymbolicLink()))
+      throw new Error("Unexpected restoration temporary: " + temp);
+    // This exact name was reserved before the durable journal was committed.
+    await unlink(temp);
+    await syncDirectory(dirname(temp));
+  }
+}
+
+// A crashed restoration may contain only original or target bytes. Any other
+// content, index change, or revision change must remain untouched.
+export function assertRestoreProgress(before, target, observed, paths) {
+  if (before.root !== target.root || before.root !== observed.root ||
+      before.git !== target.git || before.git !== observed.git ||
+      before.base !== target.base || before.base !== observed.base)
+    throw new Error("Restoration checkout identity changed");
+  const scope = new Set(paths);
+  for (const path of new Set([...Object.keys(before.files), ...Object.keys(target.files), ...Object.keys(observed.files)])) {
+    const original = before.files[path], expected = target.files[path], actual = observed.files[path];
+    if (!scope.has(path) && !same(original, expected))
+      throw new Error("Restoration target outside journal: " + path);
+    if (!same(original?.[0], expected?.[0]))
+      throw new Error("Restoration index differs: " + path);
+    if (!same(actual, original) && (!scope.has(path) || !same(actual, expected)))
+      throw new Error("Unexpected checkout edit during restoration: " + path);
+  }
+}
+
+export async function materialize(root, entries, blobs, transaction) {
   for (const entry of entries) {
     const full = join(root, checked(entry.path));
     await safeParent(root, dirname(full));
@@ -163,12 +215,17 @@ export async function materialize(root, entries, blobs) {
     const parent = dirname(full);
     await safeParent(root, parent);
     if (entry.kind === "deleted") {
-      await unlink(full).catch(error => { if (error.code !== "ENOENT") throw error; });
+      const removed = await unlink(full).then(() => true, error => {
+        if (error.code !== "ENOENT") throw error;
+        return false;
+      });
+      if (removed) await syncDirectory(parent);
       continue;
     }
     await mkdir(parent, { recursive: true });
     if (await realpath(parent) !== parent) throw new Error("Symlink parent: " + entry.path);
-    const temporary = join(parent, ".deadlion-restore-" + randomUUID());
+    const temporary = transaction ? restoreTemp(root, entry, transaction) :
+      join(parent, ".deadlion-restore-" + randomUUID());
     try {
       if (entry.kind === "symlink") await symlink(entry.target, temporary);
       else await durableFile(temporary, blobs.get(entry.sha256), entry.mode & 0o777);

@@ -263,6 +263,14 @@ test("campaign scans use the configured operation deadline and the remaining sha
   const task = await openTask(ctx, "Refactor module.");
   task.policy.operationSeconds = 42;
   const timeouts = [];
+  // executeChild arms an absolute deadline after spawn; elapsed clock time
+  // can reduce the first timer by a few milliseconds. Never allow overshoot.
+  const assertTimeout = expected => {
+    const actual = timeouts.splice(0);
+    assert.equal(actual.length, 1);
+    assert.ok(actual[0] <= expected && actual[0] >= expected - 1000,
+      `Expected timer bounded by ${expected} ms, observed ${actual[0]} ms`);
+  };
   const timer = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
     if (new Error().stack.includes("at structuralMetrics")) timeouts.push(delay);
@@ -275,7 +283,7 @@ test("campaign scans use the configured operation deadline and the remaining sha
   assert.deepEqual(timeouts, []);
   task.analysisMs = null;
   await startRefactor(ctx, "plan.md", task);
-  assert.deepEqual(timeouts.splice(0), [42000]);
+  assertTimeout(42000);
 
   const campaign = await activeRefactor(ctx.cwd);
   const file = state(campaign.directory);
@@ -290,11 +298,11 @@ test("campaign scans use the configured operation deadline and the remaining sha
   current.execution.analysisMs = 27000;
   await save(file, current);
   await bindMilestone(ctx, "T1", child);
-  assert.deepEqual(timeouts.splice(0), [27000]);
+  assertTimeout(27000);
   const remaining = (await read(file)).execution.analysisMs;
   assert.ok(remaining < 27000 && remaining === child.analysisMs);
   await refactorStatus(ctx, true);
-  assert.deepEqual(timeouts.splice(0), [remaining]);
+  assertTimeout(remaining);
   const next = await read(file);
   next.execution.analysisMs = 0;
   await save(file, next);
@@ -313,8 +321,11 @@ test("rust-analyzer accepts only validated complete clean diagnostics", () => {
     toolName: "lsp", input: { action: "diagnostics", file: "src/lib.rs" },
     content: [{ type: "text", text }], details: { serverName: "rust-analyzer", success: true, ...details },
   }, runtime);
-  assert.equal(report("OK").status, "PASS");
-  assert.equal(report("OK", { ready: false }).status, "PASS");
+  assert.equal(report("OK").status, "INCONCLUSIVE");
+  assert.equal(report("OK", { ready: false }).status, "INCONCLUSIVE");
+  assert.equal(report("OK", { ready: true, complete: true, diagnosticsComplete: true }).status, "INCONCLUSIVE");
+  assert.equal(report("OK", { serverName: "other-client" }, "omp/19.4.0").status, "INCONCLUSIVE");
+  assert.equal(report("OK", {}, "omp/19.4.0").status, "INCONCLUSIVE");
   assert.equal(report("1 error\nsrc/lib.rs:1:1 mismatched types").status, "FAIL");
   assert.equal(report("OK", {}, null).status, "INCONCLUSIVE");
   assert.equal(report("OK", {}, "omp/19.2.1").status, "INCONCLUSIVE");
@@ -531,4 +542,49 @@ test("an arbitrary approved missing executable reactivates only its eligible mil
   process.env.PATH=bin+delimiter+previous;
   await reconsiderDeferred(directory,ctx.cwd);
   assert.deepEqual((await read(state(directory))).milestones,{T1:"READY",T2:"CANCELLED"});
+});
+
+
+test("legacy integration resumes after real home and custom profile configuration repairs", async t => {
+  const ctx = await structuralFixture(t);
+  const home = await mkdtemp(join(tmpdir(), "deadlion-profile-"));
+  const old = Object.fromEntries(["HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR"].map(key => [key, process.env[key]]));
+  t.after(async () => {
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+  const user = join(home, ".omp", "agent");
+  const config = join(home, "custom-config");
+  const profile = join(home, "custom-profile");
+  Object.assign(process.env, { HOME: home, PI_CONFIG_DIR: config, PI_CODING_AGENT_DIR: profile });
+  for (const dir of [user, join(config, "agent"), profile]) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "lsp.json"), '{"servers":{}}');
+  }
+  const task = await openTask(ctx, "Repair configuration without resetting the mission.");
+  const baseline = await read(join(task.directory, "baseline.json"));
+  const { id, baselineHash, analysisMs } = task;
+  task.tools.integration = "legacy-integration";
+  task.semantic = { "module.py": { status: "FAIL", sourceHash: "old" } };
+  await writeFile(join(user, "lsp.json"), '{"servers":{"one":{}}}');
+  await writeFile(join(config, "agent", "lsp.json"), '{"servers":{"two":{}}}');
+  await rm(join(profile, "lsp.json"));
+  const loaded = await verifyToolInputs(task, {});
+  assert.notEqual(loaded.integration, "legacy-integration");
+  assert.equal(task.tools.integration, "legacy-integration");
+  assert.equal(task.id, id);
+  assert.equal(task.baselineHash, baselineHash);
+  assert.equal(task.analysisMs, analysisMs);
+  assert.deepEqual(await read(join(task.directory, "baseline.json")), baseline);
+  assert.equal(task.semantic["module.py"].required, true);
+  assert.equal(task.semantic["module.py"].sourceHash, undefined);
+  assert.deepEqual(new Set(task.inputRevisions.at(-1).changedInputs), new Set([
+    join(user, "lsp.json"), join(config, "agent", "lsp.json"), join(profile, "lsp.json")
+  ]));
+  assert.equal(task.inputRevisions.at(-1).after.integration, loaded.integration);
+  await verifyToolInputs(task, {});
+  assert.equal(task.inputRevisions.length, 1);
 });

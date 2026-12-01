@@ -1,64 +1,63 @@
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { writeFileSync, renameSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, open } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 
 const uid = process.getuid();
-const leasePath = directory => join(directory, "lease.json");
+const helper = fileURLToPath(new URL("./scratch-worker.py", import.meta.url));
+const call = promisify(execFile);
 const boot = () => readFile("/proc/sys/kernel/random/boot_id", "utf8").then(s => s.trim());
-function alive(pid, group = false) {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return true;
-  try { process.kill(group ? -pid : pid, 0); return true; }
-  catch (error) { return error.code !== "ESRCH"; }
-}
+
 async function privateDir(path) {
   await mkdir(path, { recursive: true, mode: 0o700 });
-  const stat = await lstat(path);
-  if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) || await realpath(path) !== path)
+  const stat = await lstat(path, {bigint:true});
+  if (!stat.isDirectory() || stat.uid !== BigInt(uid) || (stat.mode & 0o077n) || await realpath(path) !== path)
     throw new Error("Unsafe verifier scratch directory: " + path);
-}
-function store(directory, data) {
-  const temp = join(directory, ".lease-" + randomUUID());
-  writeFileSync(temp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
-  renameSync(temp, leasePath(directory));
-}
-async function reap(root, bootId) {
-  for (const name of await readdir(root)) {
-    if (!/^job-[A-Za-z0-9]{6}$/.test(name)) continue;
-    const directory = join(root, name);
-    try {
-      const stat = await lstat(directory);
-      if (!stat.isDirectory() || stat.uid !== uid || await realpath(directory) !== directory) continue;
-      const manifest = await lstat(leasePath(directory));
-      if (!manifest.isFile() || manifest.uid !== uid) continue;
-      const lease = JSON.parse(await readFile(leasePath(directory), "utf8"));
-      if (lease.schema !== 1 || lease.name !== name || lease.uid !== uid ||
-          !Array.isArray(lease.groups)) continue;
-      // A crash during spawn registration is ambiguous. Retain until reboot,
-      // rather than deleting a directory that an unidentified worker may use.
-      if (lease.boot === bootId && (lease.starting || alive(lease.parent) ||
-          lease.groups.some(pid => alive(pid, true)))) continue;
-      await rm(directory, { recursive: true, force: true });
-    } catch { /* Never delete unknown or malformed scratch ownership. */ }
-  }
+  return [String(stat.dev), String(stat.ino)];
 }
 
-export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "deadlion", "scratch")) {
+async function startIdentity() {
+  const stat = await readFile("/proc/self/stat","utf8");
+  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+}
+
+async function durableCreate(path, data) {
+  const handle = await open(path, "wx", 0o600);
+  try { await handle.writeFile(data); await handle.sync(); }
+  finally { await handle.close(); }
+}
+
+export async function reapScratch(root, own = "") {
   await privateDir(root);
-  const bootId = await boot();
-  await reap(root, bootId);
+  await call("python3", ["-I", helper, "reap", root, String(process.pid), await startIdentity(), own],
+    {timeout: 10000, maxBuffer: 1 << 20});
+}
+
+// Every evaluator starts through a supervisor which registers under a per-job
+// flock before any work and kills its own process group if this owner dies.
+// No spawn-registration window can leave an unidentified live evaluator.
+export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "deadlion", "scratch")) {
+  const rootIdentity = await privateDir(root);
+  await reapScratch(root);
   const directory = await mkdtemp(join(root, "job-"));
-  const lease = { schema: 1, name: basename(directory), uid, boot: bootId,
-    parent: process.pid, groups: [], starting: false };
-  store(directory, lease);
-  const scratch = { directory,
-    beforeSpawn() { lease.starting = true; store(directory, lease); },
-    spawned(pid) { if (pid) lease.groups.push(pid); lease.starting = false; store(directory, lease); },
-  };
-  try { return await action(scratch); }
-  finally {
-    if (!lease.starting && !lease.groups.some(pid => alive(pid, true)))
-      await rm(directory, { recursive: true, force: true });
+  const token = randomUUID();
+  const lease = {schema:2, name:basename(directory), uid, boot:await boot(),
+    parent:{pid:process.pid,start:await startIdentity()}, root:rootIdentity,
+    directory:await privateDir(directory), token};
+  try {
+    await durableCreate(join(directory,"worker.lock"), "");
+    await durableCreate(join(directory,"lease.json"), JSON.stringify(lease));
+  } catch (error) {
+    // No worker has been launched yet.
+    await rm(directory,{recursive:true,force:true});
+    throw error;
   }
+  const scratch = {directory, wrap(argv) {
+    return ["python3","-I",helper,"run",directory,token,...argv];
+  }};
+  try { return await action(scratch); }
+  finally { await reapScratch(root, basename(directory)); }
 }

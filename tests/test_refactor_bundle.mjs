@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { captureEntries, classifyCandidatePaths, materialize, readBundle, saveBundle }
+import { assertRestoreProgress, captureEntries, checkRestoreTemps, classifyCandidatePaths, materialize, readBundle, saveBundle }
   from "../plugins/deadlion/omp/candidate-bundle.mjs";
 import { changedBlockerTools } from "../plugins/deadlion/omp/deferred-inputs.mjs";
 import { digest, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
@@ -139,4 +139,32 @@ test("regular file restoration never follows a final-component symlink", async t
   await materialize(root,saved.entries,saved.blobs);
   assert.equal(await readFile(outside,"utf8"),"keep");
   assert.equal(await readFile(join(root,"text.txt"),"utf8"),"original\n");
+});
+
+test("interrupted checkpoint restoration resumes only exact original/target rows", async t => {
+  const root = await repository(t);
+  const base = await snapshot(root);
+  const paths = ["text.txt", "binary.bin", "new.txt"];
+  const saved = await captureEntries(root, base, paths);
+  await writeFile(join(root,"text.txt"),"candidate");
+  await writeFile(join(root,"binary.bin"),Buffer.from([9]));
+  await writeFile(join(root,"new.txt"),"new candidate");
+  const candidate = await snapshot(root);
+  const token = "12345678-1234-1234-1234-123456789abc";
+  await checkRestoreTemps(root,saved.entries,token);
+  await materialize(root,saved.entries.slice(0,1),saved.blobs,token);
+  assertRestoreProgress(candidate,base,await snapshot(root),paths);
+  await writeFile(join(root,"binary.bin"),Buffer.from([8]));
+  assert.throws(() => assertRestoreProgress(candidate,base, { ...candidate,
+    files:{...candidate.files,"binary.bin":[candidate.files["binary.bin"][0],[33188,"foreign"]]}}, paths), /Unexpected checkout edit/);
+  await writeFile(join(root,"binary.bin"),Buffer.from([9]));
+  const leftover = join(root,".deadlion-restore-"+token+"-"+digest("binary.bin").slice(0,16));
+  await writeFile(leftover,"partial replacement");
+  await assert.rejects(checkRestoreTemps(root,saved.entries,token), /Unexpected restoration temporary/);
+  await checkRestoreTemps(root,saved.entries,token,true);
+  assertRestoreProgress(candidate,base,await snapshot(root),paths);
+  await materialize(root,saved.entries,saved.blobs,token);
+  assert.equal(digest(JSON.stringify(await snapshot(root))),digest(JSON.stringify(base)));
+  await materialize(root,saved.entries,saved.blobs,token);
+  assert.equal(digest(JSON.stringify(await snapshot(root))),digest(JSON.stringify(base)));
 });

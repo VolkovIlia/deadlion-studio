@@ -230,11 +230,11 @@ def operation_scenario(source, env, server, policy):
         "name": "operation artifact", "type": "artifact", "scope": [name],
         "requirement": "The artifact contains the expected bytes.",
         "argv": ["python3", "-c",
-                 "import time; from pathlib import Path; time.sleep(.25); "
+                 "import time; from pathlib import Path; time.sleep(12); "
                  "assert Path('operation-artifact.txt').read_text() == 'expected\\n'"],
     }
     policy.write_text(json.dumps({"checks": [check]}))
-    collected = []
+    collected, polls = [], []
 
     def steps(step, request):
         if step == 0:
@@ -258,6 +258,8 @@ def operation_scenario(source, env, server, policy):
                 return
             operation = payload.get("operation", {})
             if operation.get("id") and step < 8:
+                if operation.get("state") == "PENDING":
+                    polls.append(operation["id"])
                 return "deadlion_verify", {"action": "operation", "op": "collect",
                                           "id": operation["id"]}
         return
@@ -269,6 +271,8 @@ def operation_scenario(source, env, server, policy):
     task = json.loads((Path(env["XDG_STATE_HOME"]) / "deadlion" /
                        report["task"] / "task.json").read_bytes())
     assert task["lastOperation"]["collected"], task["lastOperation"]
+    assert polls and set(polls) == {task["lastOperation"]["id"]}, polls
+    assert task["corrections"] == 0, task["corrections"]
 
 
 def child_steps(step, request):

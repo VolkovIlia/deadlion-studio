@@ -5,7 +5,8 @@ import { basename, dirname, join } from "node:path";
 import { changes, digest, inventory, read, save, snapshot } from "./evidence.mjs";
 import { executionSnapshot, migrateExecution } from "./execution.mjs";
 import { blockerInputs } from "./blocker-inputs.mjs";
-import { captureEntries, loadCheckpointBytes, materialize, readBundle, saveBundle } from "./candidate-bundle.mjs";
+import { assertRestoreProgress, captureEntries, checkRestoreTemps, loadCheckpointBytes, materialize,
+  readBundle, saveBundle, saveDurable } from "./candidate-bundle.mjs";
 import { contains } from "./coverage.mjs";
 
 export const state = directory => join(directory, "plan-state.json");
@@ -71,6 +72,16 @@ export async function activateMilestone(ctx, task) {
     const live = await ownerAlive(active.owner);
     if (live && active.owner.pid !== owner.pid)
       throw new Error("Milestone is already running in another OMP process");
+    if (current.pendingRestore) {
+      await resumeDeferral(task, current, active);
+      throw Object.assign(new Error("Interrupted restoration finished; milestone is deferred. Run /deadlion refactor run to continue independent work."),
+        { checkoutConflict: true, taskId: task.id });
+    }
+    if (finishedDeferral(current, active)) {
+      await unlink(reservation(directory));
+      throw Object.assign(new Error("Recovered completed deferral; run /deadlion refactor run."),
+        { checkoutConflict: true, taskId: task.id });
+    }
     if (!live && active.owner && active.status === "ACTIVE") {
       const prior = await checkpoint(directory, current);
       const tree = await snapshot(task.root);
@@ -119,6 +130,18 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
     const changed = changes(before, tree);
     if (await ownerAlive(active.owner))
       throw new Error("The milestone owner is running. Stop the verification before changing its reservation.");
+    if (current.pendingRestore) {
+      if (operation === "cancel") throw new Error("A restoration is pending; recover it before cancelling.");
+      if (active.session !== ctx.sessionManager?.getSessionId())
+        throw new Error("Open the owning OMP session to recover the restoration");
+      const task = await loadReservedTask(ctx, join(dirname(dirname(directory)), active.task), active.task);
+      await resumeDeferral(task, current, active);
+      return "Interrupted restoration finished. The milestone is deferred; run /deadlion refactor run.";
+    }
+    if (finishedDeferral(current, active)) {
+      await unlink(reservation(directory));
+      return "Recovered completed deferral. The verified checkpoint is retained.";
+    }
     if (current.results[active.id]?.task === active.task && current.checkpoint === current.results[active.id].source) {
       if (changed.length) await recordRecovery(directory, active, changed, operation, current.checkpoint, tree);
       await unlink(reservation(directory));
@@ -195,6 +218,68 @@ export function readyMilestones(current) {
     step.depends.every(id => current.results[id]));
 }
 
+function finishedDeferral(current, active) {
+  return current.milestones?.[active.id] === "DEFERRED" &&
+    current.blockers?.[active.id]?.task === active.task && active.checkpoint === current.checkpoint;
+}
+
+async function commitDeferral(task, current, record) {
+  const { directory, id } = task.refactor;
+  if (current.reapplied) delete current.reapplied[id];
+  current.milestones ??= {};
+  current.milestones[id] = "DEFERRED";
+  current.execution = record.execution;
+  current.blockers ??= {};
+  current.blockers[id] = { record: record.record, task: task.id, ...record.blocker };
+  await saveDurable(join(directory, record.record), {
+    milestone: id, task: task.id, reason: record.reason, receipt: record.receipt,
+    checkpoint: current.checkpoint, ...record.blocker,
+  });
+  delete current.pendingRestore;
+  await saveDurable(state(directory), current);
+  await unlink(reservation(directory));
+  return true;
+}
+
+async function resumeDeferral(task, current, active) {
+  const { directory, id, campaign } = task.refactor;
+  const journal = current.pendingRestore;
+  if (!journal || journal.task !== task.id || journal.milestone !== id ||
+      current.id !== campaign || active.task !== task.id || journal.checkpoint !== current.checkpoint ||
+      task.baselineHash !== current.checkpoint || !current.candidates?.[id]?.includes(journal.bundle) ||
+      task.policy.isolatedCheckout !== task.root || current.root !== task.root ||
+      !/^[a-f0-9-]{36}$/.test(journal.token) ||
+      !/^deferrals\/[a-f0-9-]{36}\.json$/.test(journal.record))
+    throw new Error("Restoration journal identity or isolated checkout approval changed");
+  const base = await loadCheckpointBytes(task.directory, current.checkpoint);
+  const { manifest } = await readBundle(journal.bundle);
+  if (manifest.task !== task.id || manifest.milestone !== id || manifest.checkpoint !== current.checkpoint ||
+      digest(JSON.stringify(manifest.base)) !== current.checkpoint ||
+      digest(JSON.stringify(manifest.candidate)) !== journal.source ||
+      JSON.stringify([...manifest.paths].sort()) !== JSON.stringify(changes(base.tree, manifest.candidate).sort()) ||
+      !manifest.paths.every(path => task.refactor.step.scope.some(entry => contains(entry, path))))
+    throw new Error("Restoration journal candidate identity changed");
+  const entries = manifest.paths.map(path =>
+    base.entries.find(entry => entry.path === path) ?? {path, kind:"deleted"});
+  // Ignore only journal-reserved temporary names when checking the snapshot,
+  // then remove those names and validate again before replacing any bytes.
+  const observed = await snapshot(task.root);
+  const temporary = new Set(entries.filter(entry => entry.kind !== "deleted").map(entry => {
+    const name = ".deadlion-restore-" + journal.token + "-" + digest(entry.path).slice(0,16);
+    return dirname(entry.path) === "." ? name : join(dirname(entry.path), name);
+  }));
+  if ([...temporary].some(path=>observed.files[path]?.[0] != null))
+    throw new Error("Restoration temporary has staged/index changes");
+  const withoutTemps = {...observed, files:Object.fromEntries(Object.entries(observed.files).filter(([path]) => !temporary.has(path)))};
+  assertRestoreProgress(manifest.candidate, base.tree, withoutTemps, manifest.paths);
+  await checkRestoreTemps(task.root, entries, journal.token, true);
+  assertRestoreProgress(manifest.candidate, base.tree, await snapshot(task.root), manifest.paths);
+  await materialize(task.root, entries, base.blobs, journal.token);
+  if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
+    throw new Error("Could not restore the verified checkpoint; candidate and journal retained");
+  return commitDeferral(task, current, journal);
+}
+
 export async function deferMilestone(task, reason, ctx) {
   const { directory, id, campaign } = task.refactor;
   return withCampaignLock(directory, async () => {
@@ -203,57 +288,45 @@ export async function deferMilestone(task, reason, ctx) {
     if (active.task !== task.id || current.id !== campaign || current.checkpoint !== task.baselineHash ||
         active.session !== ctx.sessionManager?.getSessionId() || active.owner?.pid !== process.pid)
       throw new Error("Milestone reservation changed");
+    if (current.pendingRestore) return resumeDeferral(task, current, active);
+    if (finishedDeferral(current, active)) { await unlink(reservation(directory)); return true; }
     const tree = await snapshot(task.root);
-    if (digest(JSON.stringify(tree)) !== current.checkpoint) {
-      const base = await loadCheckpointBytes(task.directory, current.checkpoint);
-      const dirty = changes(base.tree, tree);
-      const scope = task.refactor.step.scope ?? [];
-      const owned = dirty.filter(path => scope.some(entry => contains(entry, path)));
-      const foreign = dirty.filter(path => !owned.includes(path));
-      if (foreign.length)
-        throw new Error("Ambiguous ownership: unverified changes outside milestone scope: " +
-          foreign.slice(0, 5).join(", "));
-      const captured = await captureEntries(task.root, tree, owned);
-      const bundle = join(directory, "candidates", randomUUID());
-      await saveBundle(bundle, { schema: 1, milestone: id, task: task.id, checkpoint: current.checkpoint,
-        base: base.tree, candidate: tree, paths: owned, entries: captured.entries }, captured.blobs);
-      await readBundle(bundle).catch(error => {
-        throw new Error("Candidate bundle is not restorable: " + error.message + "; worktree untouched");
-      });
-      current.candidates ??= {};
-      (current.candidates[id] ??= []).push(bundle);
-      await save(state(directory), current);
-      if (task.policy.isolatedCheckout !== task.root)
-        throw new Error("Candidate preserved at " + bundle + "; shared checkout requires an operator-owned isolatedCheckout policy before automatic rollback");
-      if (owned.some(path => JSON.stringify(base.tree.files[path]?.[0] ?? null) !== JSON.stringify(tree.files[path]?.[0] ?? null)))
-        throw new Error("Candidate preserved; staged/index changes require operator recovery");
-      if (digest(JSON.stringify(await snapshot(task.root))) !== digest(JSON.stringify(tree)))
-        throw new Error("Candidate preserved; checkout changed before restore");
-      await materialize(task.root, owned.map(path =>
-        base.entries.find(entry => entry.path === path) ?? { path, kind: "deleted" }), base.blobs);
-      if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
-        throw new Error("Could not restore the verified checkpoint; candidate preserved at " + bundle);
-    }
-    if (current.reapplied) delete current.reapplied[id];
-    current.milestones ??= {};
-    current.milestones[id] = "DEFERRED";
-    current.execution = executionSnapshot(task);
-    const record = join("deferrals", randomUUID() + ".json");
     const evidence = task.last?.receipt && await read(task.last.receipt);
     if (evidence && (digest(JSON.stringify(evidence)) !== task.last.receiptHash ||
         evidence.task !== task.id || evidence.source !== task.last.source))
       throw new Error("Deferred milestone receipt changed");
     const observed = await inventory(task.root, task.policy, {});
-    const blocker = blockerInputs(task, tree, evidence, observed.tools);
-    current.blockers ??= {};
-    current.blockers[id] = { record, ...blocker };
-    await save(join(directory, record), {
-      milestone: id, task: task.id, reason, receipt: task.last?.receipt, checkpoint: current.checkpoint,
-      ...blocker,
-    });
-    await save(state(directory), current);
-    await unlink(reservation(directory));
-    return true;
+    const record = {record: join("deferrals", randomUUID() + ".json"), reason,
+      receipt: task.last?.receipt, execution: executionSnapshot(task),
+      blocker: blockerInputs(task, tree, evidence, observed.tools)};
+    if (digest(JSON.stringify(tree)) === current.checkpoint)
+      return commitDeferral(task, current, record);
+    const base = await loadCheckpointBytes(task.directory, current.checkpoint);
+    const dirty = changes(base.tree, tree);
+    const scope = task.refactor.step.scope ?? [];
+    const owned = dirty.filter(path => scope.some(entry => contains(entry, path)));
+    const foreign = dirty.filter(path => !owned.includes(path));
+    if (foreign.length)
+      throw new Error("Ambiguous ownership: unverified changes outside milestone scope: " +
+        foreign.slice(0, 5).join(", "));
+    const captured = await captureEntries(task.root, tree, owned);
+    const bundle = join(directory, "candidates", randomUUID());
+    await saveBundle(bundle, { schema: 1, milestone: id, task: task.id, checkpoint: current.checkpoint,
+      base: base.tree, candidate: tree, paths: owned, entries: captured.entries }, captured.blobs);
+    await readBundle(bundle);
+    current.candidates ??= {};
+    (current.candidates[id] ??= []).push(bundle);
+    await saveDurable(state(directory), current);
+    if (task.policy.isolatedCheckout !== task.root)
+      throw new Error("Candidate preserved at " + bundle + "; shared checkout requires an operator-owned isolatedCheckout policy before automatic rollback");
+    assertRestoreProgress(tree, base.tree, await snapshot(task.root), owned);
+    const token = randomUUID();
+    const entries = owned.map(path => base.entries.find(entry => entry.path === path) ?? {path,kind:"deleted"});
+    await checkRestoreTemps(task.root, entries, token);
+    current.pendingRestore = {...record, token, task:task.id, milestone:id, bundle,
+      checkpoint:current.checkpoint, source:digest(JSON.stringify(tree))};
+    await saveDurable(state(directory), current);
+    return resumeDeferral(task, current, active);
   });
 }
 

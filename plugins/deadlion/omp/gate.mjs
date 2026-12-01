@@ -16,6 +16,7 @@ import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
 import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { checkoutBytes } from "./task-input.mjs";
+import { contractIdentity, loadContractEvidence, rememberContractEvidence } from "./contract-reuse.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -29,6 +30,10 @@ async function checkSemantics(task, files, source, checks, options, probe) {
   for (const file of files.filter(semanticSource)) {
     const p = relative(task.root, file);
     let item = task.semantic?.[p];
+    // Older receipts may contain Rust PASS from a summary-only OK response.
+    // They are not positive evidence under the current freshness contract.
+    if (p.endsWith(".rs") && ["PASS", "WARNING"].includes(item?.status))
+      item = { ...item, status: "INCONCLUSIVE", reason: "Legacy Rust diagnostic summary lacks document-version and workspace completion evidence" };
     const required = task.policy.requireLsp || item?.required || item?.status === "FAIL";
     const active = probe && !required && await activeForFile(task.cwd, file).catch(() => false);
     if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL"))
@@ -158,13 +163,23 @@ async function checkAnalyzers(task, sources, options, checks) {
   }
 }
 
-async function checkContracts(task, paths, checks, run) {
+async function checkContracts(task, paths, checks, run, current, tools, options) {
+  const checked = async (name, argv, env = process.env) => {
+    let identity;
+    try { identity = await contractIdentity(task,current,tools,name,argv,env,options()); }
+    catch (error) { if (options().signal?.aborted) throw error; }
+    const cached = identity && await loadContractEvidence(task,task.contractEvidence,identity,name);
+    if (cached) { checks.push(cached); return cached.status; }
+    const status = await run(name,argv,true,env);
+    if (identity) Object.assign(checks.at(-1),{contractIdentity:identity,contractArgv:argv});
+    return status;
+  };
   let performance = "NOT APPLICABLE";
   if (task.contract) {
     if (!task.approved) throw new Error(task.contractIssue || "approved contract unavailable");
     const path = task.approved;
-    performance = await run("performance contract", [join(scripts, "dl-perf-gate"), path, "--isolated",
-      "--candidate-dir", task.candidate], true);
+    performance = await checked("performance contract", [join(scripts, "dl-perf-gate"), path, "--isolated",
+      "--candidate-dir", task.candidate]);
     const contract = await read(path);
     const coverage = contractCoverage(contract.benchmark, task.candidate, task.root, contract.workload);
     checks.at(-1).coverage = coverage;
@@ -172,9 +187,9 @@ async function checkContracts(task, paths, checks, run) {
       checks.push({ name: "approved workload oracle", status: "PASS", coverage: { ...coverage, type: "oracle",
         invariants: [contract.benchmark.oracle?.kind ?? "exact"] } });
   } else if (projectContracts(task, paths)) {
-    performance = await run("approved contracts", [join(scripts, "dl-perf-gate"), "--changed"], true,
+    performance = await checked("approved contracts", [join(scripts, "dl-perf-gate"), "--changed"],
       { ...process.env, DL_PERF_BASE: task.base, DL_PERF_PROJECT_SCOPE: task.baselineCapture || task.refactorFinal ? "1" :
-        paths.some(p => !documentation(p)) ? "conservative" : "0" });
+        "conservative" });
     for (const report of checks.at(-1).data.contracts ?? []) {
       if (report.status !== "VERIFIED" || !report.scope) continue;
       const { contract, candidate_root, workload } = report.scope;
@@ -200,6 +215,7 @@ export async function verify(task, signal, budget = 20000, probe) {
   let paths = [];
   let area = [];
   let tools;
+  let stableInputs = false;
   const run = (...args) => record(checks, options, ...args);
   try {
     const initial = await verifiedInputs(task, options());
@@ -213,13 +229,14 @@ export async function verify(task, signal, budget = 20000, probe) {
     observeRoute(task, paths, area);
     const readOnly = !paths.length && task.route?.readOnly && !task.refactor;
     if (!readOnly) {
-      await reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run });
+      await reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools });
       if (!checks.some(check => check.status === "BLOCKED")) {
-        if (source !== digest(JSON.stringify(await snapshot(task.cwd, options()))))
-          checks.push({ name: "workspace changed during verification", status: "NOT VERIFIED" });
+        const sameSource = source === digest(JSON.stringify(await snapshot(task.cwd, options())));
+        if (!sameSource) checks.push({ name: "workspace changed during verification", status: "NOT VERIFIED" });
         const finalTools = await verifyToolInputs(task, options());
-        if (toolIdentity(tools) !== toolIdentity(finalTools))
-          checks.push({name: "verification inputs changed during check", status: "NOT VERIFIED"});
+        const sameTools = toolIdentity(tools) === toolIdentity(finalTools);
+        if (!sameTools) checks.push({name: "verification inputs changed during check", status: "NOT VERIFIED"});
+        stableInputs = sameSource && sameTools;
       }
     }
   } catch (error) {
@@ -227,10 +244,12 @@ export async function verify(task, signal, budget = 20000, probe) {
       restartRequired: error.restartRequired });
   }
   chargeAnalysis(task, started);
-  if (signal?.aborted || Date.now() >= until)
+  if (signal?.aborted || Date.now() >= until) {
+    stableInputs = false;
     checks.push({ name: "verification interrupted", status: signal?.aborted ? "CANCELLED" : "BLOCKED",
       reason: signal?.aborted ? "Cancelled" : "Verification time slice elapsed" });
-  return receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes);
+  }
+  return receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes, stableInputs);
 }
 
 function observeRoute(task, paths, area) {
@@ -359,7 +378,7 @@ export function invariantRequirement(risk, checks) {
       missing.slice(0, 8).map(row => row.path + " [" + row.id + "]").join(", ") };
 }
 
-async function reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run }) {
+async function reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools }) {
   const files = await regular(task.root, paths);
   const sources = files.filter(supported);
   await checkScope(task, baseline, current, paths, files, options, checks, run);
@@ -383,16 +402,16 @@ async function reviewChanges(task, { baseline, current, paths, area, source, che
   }
   const imports = importEvidence(task, area, source);
   if (imports) checks.push(imports);
-  await checkRequirements(task, area, { source, workspaceHash: current.fingerprint, checks, run, options });
+  await checkRequirements(task, area, { source, workspaceHash: current.fingerprint, checks, run, options, current, tools });
   await verifyMilestone(task, paths, checks, options(), { baseline, current });
 }
 
-async function checkRequirements(task, area, { source, workspaceHash, checks, run, options }) {
+async function checkRequirements(task, area, { source, workspaceHash, checks, run, options, current, tools }) {
   const paths = area.map(row => row.path);
   const code = paths.filter(p => !documentation(p));
   if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
-  const performance = await checkContracts(task, paths, checks, run);
+  const performance = await checkContracts(task, paths, checks, run, current, tools, options);
   bindAlgorithmicChecks(task, checks, area);
   if (task.designIssue) checks.push({ name: "design", status: "BLOCKED", reason: task.designIssue });
   let gap = functionalGap(area, checks);
@@ -634,7 +653,7 @@ export async function verifyToolInputs(task, options) {
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
-    const configs = new Set(tools.configs ?? []);
+    const configs = new Set([...(task.tools.configs ?? []), ...(tools.configs ?? [])]);
     const benign = changedInputs.every(path => configs.has(path)) &&
       JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
     if (tools.core !== task.tools.core || !benign) {
@@ -700,7 +719,7 @@ export function verificationKind(task, source, paths) {
     task.baselineCapture ? "BASELINE_CAPTURE" : "UNCHANGED_CHECKOUT";
 }
 
-async function receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes) {
+async function receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes, stableInputs) {
   const failures = checks.filter(c => !["PASS", "WARNING", "NOT APPLICABLE"].includes(c.status));
   const status = failures[0]?.status ?? "PASS";
   const receipt = join(task.directory, "gate-" + randomUUID() + ".json");
@@ -712,12 +731,13 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
     verificationContext: verificationContext(task), policySource: task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none"),
     policyRevisions: task.policyRevisions ?? [], route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, verifiedBytes, paths, checks, status,
-    inputRevisions: task.inputRevisions ?? [], claims, receiptScope,
+    inputRevisions: task.inputRevisions ?? [], claims, receiptScope, stableInputs,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),
     elapsedMs: Date.now() - started };
   const receiptHash = digest(JSON.stringify(evidence));
   await save(receipt, evidence);
+  await rememberContractEvidence(task,evidence,receipt,receiptHash);
   await publishFunctionalReceipt(task, evidence, receipt, receiptHash);
   const scaling = checks.flatMap(c => (c.data?.contracts ?? [c.data]).map(scalingSummary).filter(Boolean)).slice(0, 2);
   return { receipt, receiptHash, status, paths, source, verifiedBytes, elapsedMs: evidence.elapsedMs, scaling, claims, receiptScope,

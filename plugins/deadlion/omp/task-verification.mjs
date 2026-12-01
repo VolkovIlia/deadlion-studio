@@ -15,6 +15,7 @@ import { recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
 import { activeOperation, cancelOperation, collectOperation, operationStatus, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
+import { revalidateContractReuse } from "./contract-reuse.mjs";
 import { outcome } from "./task-input.mjs";
 
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
@@ -39,6 +40,8 @@ export async function reusableReceipt(task, report, signal, allowIncomplete = fa
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);
+    if (evidence.checks.some(check => check.reusedEvidence))
+      await revalidateContractReuse(task,evidence,await snapshot(task.cwd,options),tools,options);
     return !signal?.aborted && evidence.verificationContext === verificationContext(task) &&
       evidence.toolIdentity === toolIdentity(tools);
   } catch {

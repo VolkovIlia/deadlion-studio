@@ -35,17 +35,10 @@ function executeChild(argv, { cwd, env = process.env, signal, timeout = 12000, m
   if (signal?.aborted) return Promise.reject(new Error("CANCELLED"));
   if (!(timeout > 0)) return Promise.reject(new Error("analysis budget exhausted"));
   return new Promise((resolve, reject) => {
-    scratch?.beforeSpawn();
-    const child = spawn(argv[0], argv.slice(1), {
+    const command = scratch ? scratch.wrap(argv) : argv;
+    const child = spawn(command[0], command.slice(1), {
       cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"],
     });
-    try { scratch?.spawned(child.pid); }
-    catch (error) {
-      if (child.pid) { try { process.kill(-child.pid, "SIGKILL"); } catch {} }
-      child.on("error", () => {});
-      child.stdout.destroy(); child.stderr.destroy();
-      reject(error); return;
-    }
     let reason;
     let grace;
     let fallback;

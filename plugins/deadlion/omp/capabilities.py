@@ -52,8 +52,10 @@ def config_roots(root=None):
     root = Path(root or Path.cwd())
     folders = [root / name for name in (".", ".omp", ".pi", ".claude")]
     folders.extend(Path.home() / name for name in (".", ".omp/agent", ".pi/agent", ".claude"))
+    if config := os.getenv("PI_CONFIG_DIR"):
+        folders.extend((Path(config).absolute(), Path(config).absolute() / "agent"))
     if profile := os.getenv("PI_CODING_AGENT_DIR"):
-        folders.append(Path(profile))
+        folders.append(Path(profile).absolute())
     configs = {folder / name for folder in folders for name in LSP_CONFIG}
     configs.update(root / name for name in ("compile_commands.json", "build/compile_commands.json"))
     return sorted(configs)
