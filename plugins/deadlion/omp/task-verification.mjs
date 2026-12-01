@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { execute } from "./process.mjs";
 import { digest, persist, read, save, scripts, snapshot, toolIdentity } from "./evidence.mjs";
@@ -39,8 +38,12 @@ export async function reusableReceipt(task, report, signal) {
 // the approved revision is reconstructed instead of relaxing the guard.
 export async function measureOriginalBaseline(task, signal) {
   const original = await read(join(task.directory, "baseline.json"));
-  const directory = await mkdtemp(join(tmpdir(), "deadlion-original-"));
-  const archive = directory + ".tar";
+  const scratch = join(task.directory, "scratch");
+  await mkdir(scratch, { recursive: true, mode: 0o700 });
+  const workspace = await mkdtemp(join(scratch, "original-"));
+  const directory = join(workspace, "tree");
+  const archive = join(workspace, "source.tar");
+  await mkdir(directory);
   try {
     if (!original.base) throw new Error("the original revision is not committed");
     const packed = await execute(["git", "archive", "--format=tar", "-o", archive, original.base],
@@ -58,7 +61,7 @@ export async function measureOriginalBaseline(task, signal) {
     try {
       result = await execute([join(scripts, "dl-perf-gate"), task.approved, "--isolated",
         "--candidate-dir", directory],
-      { cwd: task.root, signal, timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
+      { cwd: task.root, signal, scratchRoot: scratch, timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
     } finally {
       chargeAnalysis(task, started);
       await persist(task);
@@ -81,8 +84,7 @@ export async function measureOriginalBaseline(task, signal) {
     await persist(task);
     return { status: "NOT VERIFIED", purpose: "original-revision baseline", reason: error.message };
   } finally {
-    await rm(directory, { recursive: true, force: true });
-    await rm(archive, { force: true });
+    await rm(workspace, { recursive: true, force: true });
   }
 }
 
@@ -96,7 +98,8 @@ export async function measureBaseline(task, signal) {
   let result;
   try {
     result = await execute([join(scripts, "dl-perf-gate"), task.approved, "--isolated",
-      "--candidate-dir", task.candidate], { cwd: task.root, signal, timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
+      "--candidate-dir", task.candidate], { cwd: task.root, signal, scratchRoot: join(task.directory, "scratch"),
+        timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
   } finally {
     chargeAnalysis(task, started);
     await persist(task);
