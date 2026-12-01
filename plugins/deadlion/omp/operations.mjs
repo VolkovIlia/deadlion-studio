@@ -161,7 +161,7 @@ export async function collectOperation(task, id, validate, signal, waitMs = 1000
   job.collecting = true;
   let retain = false;
   const ensureOwned = () => {
-    if (jobs.get(key(task)) !== job || job.signal?.aborted || job.controller.signal.aborted)
+    if (jobs.get(key(task)) !== job || job.signal?.aborted || job.controller.signal.aborted || exhausted(task))
       throw new Error("Operation cancelled during collection");
   };
   try {
