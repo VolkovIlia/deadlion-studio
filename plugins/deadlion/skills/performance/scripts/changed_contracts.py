@@ -98,7 +98,7 @@ def reviewed_paths(values, label, *, allow_empty=False):
 
 
 def selected_contracts(root, revision, approved, changed, rationale=None):
-    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "conservative")
+    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "0")
     if project_scope not in {"0", "1", "conservative"}:
         raise ValueError("invalid project contract selection mode")
     selected = []
@@ -140,7 +140,8 @@ def selected_contracts(root, revision, approved, changed, rationale=None):
             selected.append((path, root / impl))
         if rationale is not None:
             rationale.append({"contract": path, "selected": bool(reason),
-                              "reason": reason or "no affected dependency; excluded changes explicitly reviewed",
+                              "reason": reason or ("explicit dependency scan: no matching path" if project_scope == "0"
+                                                   else "no affected dependency; excluded changes explicitly reviewed"),
                               "dependency_scope_complete": complete,
                               "matched_paths": matched, "unreviewed_paths": unknown,
                               "reviewed_exclusions": sorted(set(changed) & set(exclusions))})
