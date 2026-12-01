@@ -20,7 +20,11 @@ export function rustWorkspaceLoaded(status,root) {
   const roots=status.match(/^Workspace root folders: (\[.*\])$/m);
   if(!roots)return false;
   let folders;
-  try {folders=JSON.parse(roots[1]);} catch{return false;}
+  // Actual rust-analyzer prints its Rust Debug representation, e.g.
+  // [AbsPath("/project/Cargo.toml")]. Accept only complete quoted path
+  // entries, not a substring or arbitrary readiness text.
+  try {folders=JSON.parse(roots[1].replace(/AbsPath\(("(?:(?:\\.)|[^"\\])*")\)/g,"$1"));}
+  catch{return false;}
   return Array.isArray(folders) && folders.length>0 &&
     folders.some(path=>typeof path==="string" &&
       (path===root || path===resolve(root,"Cargo.toml") || inside(root,path))) &&

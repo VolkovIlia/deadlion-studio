@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { nativeRustDiagnostics, boundRustReport } from "../plugins/deadlion/omp/rust-diagnostics.mjs";
+import { nativeRustDiagnostics, boundRustReport, rustWorkspaceLoaded } from "../plugins/deadlion/omp/rust-diagnostics.mjs";
 
 async function setup(t) {
   const root=await mkdtemp(join(tmpdir(),"dl-rust-pull-"));
@@ -62,4 +62,14 @@ test("ready pending, stale text, foreign workspace and non-full pulls fail close
   assert.equal((await x.run()).status,"INCONCLUSIVE");
   x.api.config.getServersForFile=()=>[["other",{command:"other"}]];
   assert.equal((await x.run()).status,"INCONCLUSIVE");
+});
+
+
+test("observed Rust Debug AbsPath workspace format is parsed without substring trust",()=>{
+  const header='Workspaces:\nLoaded 28 packages across 1 workspace.\nWorkspace root folders: ';
+  const tail='\nAnalysis:\nCrates for file 0:\nCrate: fixture(Crate(Id(480)))\n';
+  assert.equal(rustWorkspaceLoaded(header+'[AbsPath("/tmp/fixture/Cargo.toml")]'+tail,"/tmp/fixture"),true);
+  assert.equal(rustWorkspaceLoaded(header+'[AbsPath("/tmp/fixture-other/Cargo.toml")]'+tail,"/tmp/fixture"),false);
+  assert.equal(rustWorkspaceLoaded(header+'[AbsPath("/tmp/fixture/Cargo.toml")]'+tail.replace("Crate: fixture(Crate(Id(480)))","Does not belong to any crate"),"/tmp/fixture"),false);
+  assert.equal(rustWorkspaceLoaded(header+'[Other("/tmp/fixture/Cargo.toml")]'+tail,"/tmp/fixture"),false);
 });
