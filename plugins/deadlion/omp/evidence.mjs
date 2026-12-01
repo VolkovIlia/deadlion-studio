@@ -205,7 +205,7 @@ export async function freezeInputs(task, contract, directory, fixtureRevision = 
   return { path: JSON.parse(result.stdout), directory, hash: await approvalHash({ directory }) };
 }
 
-function validatePolicy(policy, modes, files) {
+export function validatePolicy(policy, modes, files) {
   if (policy.mode && !modes.includes(policy.mode)) throw new Error("invalid engineering mode");
   const argv = a => Array.isArray(a) && a.length && a.every(s => typeof s === "string" && s.length);
   if (policy.tests && !argv(policy.tests)) throw new Error("tests must be argv");
