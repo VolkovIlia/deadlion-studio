@@ -469,14 +469,17 @@ async function approvedCommands(task, checks, run, area) {
 
 // An algorithmic finding is discharged only by a measurement the approved
 // producer actually returned, never by the fact that a command exited zero.
-function algorithmicCoverage(result, step) {
+export function algorithmicCoverage(result, step) {
   const scaling = result?.data?.scaling;
   const measured = result?.status === "PASS" && result.data?.status === "VERIFIED" &&
     step.scope.every(path => result.coverage?.paths?.includes(path)) &&
     scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
     Object.hasOwn(scaling.settings?.dimensions ?? {}, step.dimension) &&
-    new Set((scaling.rows ?? []).filter(row => row.phase === "confirmation")
-      .map(row => row.dimensions?.[step.dimension]).filter(Number.isFinite)).size >= 3;
+    new Set((scaling.rows ?? []).filter(row => row.phase === "confirmation" && row.implementation === scaling.choice)
+      .map(row => row.dimensions?.[step.dimension]).filter(Number.isFinite)).size >= 3 &&
+    (scaling.checks ?? []).some(row => row.implementation === scaling.choice && row.status === "VERIFIED" &&
+      Number.isFinite(row.from?.[step.dimension]) && Number.isFinite(row.to?.[step.dimension]) &&
+      row.from[step.dimension] !== row.to[step.dimension]);
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
 }
@@ -485,8 +488,11 @@ function bindAlgorithmicChecks(task, checks, area) {
   const measurement = checks.find(check => check.name === "performance contract");
   for (const step of task.policy.checks ?? []) {
     if (step.type !== "algorithmic" || !neededInMilestone(task, step, area)) continue;
-    const approved = task.approved && (JSON.stringify(step.argv) === JSON.stringify(["dl-perf-gate"]) ||
-      JSON.stringify(step.argv) === JSON.stringify([join(scripts, "dl-perf-gate"), task.approved, "--isolated", "--candidate-dir", task.candidate]));
+    const producer = ["dl-perf-gate", join(scripts, "dl-perf-gate")].includes(step.argv[0]);
+    const contractPath = [task.approved, task.contract].filter(Boolean).some(path =>
+      resolve(task.root, path) === resolve(task.root, step.argv[1] ?? ""));
+    const approved = task.approved && producer && (step.argv.length === 1 || contractPath &&
+      (step.argv.length === 2 || JSON.stringify(step.argv.slice(2)) === JSON.stringify(["--isolated", "--candidate-dir", task.candidate])));
     const coverage = algorithmicCoverage(approved ? measurement : undefined, step);
     checks.push({name: "plan: " + step.name, status: coverage.resolution === "VERIFIED" ? "PASS" : "NOT VERIFIED",
       coverage, reason: coverage.resolution === "VERIFIED" ? undefined : "Require approved native contract, exact file scope and complete dimension sweep"});
@@ -703,7 +709,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   await save(receipt, evidence);
   await publishFunctionalReceipt(task, evidence, receipt, receiptHash);
   const scaling = checks.flatMap(c => (c.data?.contracts ?? [c.data]).map(scalingSummary).filter(Boolean)).slice(0, 2);
-  return { receipt, receiptHash, status, paths, source, verifiedBytes, scaling, claims, receiptScope,
+  return { receipt, receiptHash, status, paths, source, verifiedBytes, elapsedMs: evidence.elapsedMs, scaling, claims, receiptScope,
     confirmed: checks.filter(c => c.status === "PASS").map(c => c.name), deficits: checkDeficits(failures),
     receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,

@@ -200,6 +200,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
 // A local tool-call interruption keeps the mission: the approved long-operation
 // route resumes it instead of reporting a verified or a lost result.
 async function pending(task, reason) {
+  task.longGate = true;
   task.lastOperation = { status: "NOT VERIFIED", state: "INTERRUPTED",
     kind: task.baselineReceipt ? "verification" : "baseline", task: task.id, at: Date.now(), reason };
   await persist(task);

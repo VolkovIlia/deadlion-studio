@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 
 LIMITS = {"depth": 4, "nodes": 64, "seconds": 60}
@@ -104,10 +105,10 @@ def findings(methods):
     report, truncated = [], False
     for method in methods:
         for collection in method["pushes"]:
-            queue = [(call, 0) for call in method["calls"]]
+            queue = deque((call, 0) for call in method["calls"])
             visited, nodes, matched = set(), 0, False
             while queue and not matched:
-                name, depth = queue.pop(0)
+                name, depth = queue.popleft()
                 if (name, depth) in visited:
                     continue
                 visited.add((name, depth))

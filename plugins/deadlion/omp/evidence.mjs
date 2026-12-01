@@ -22,6 +22,8 @@ export const toolIdentity = (tools = {}) =>
 export function verificationContext(task) {
   return digest(JSON.stringify({ baseline: task.baselineHash, policy: task.policy, approved: task.approvalHash,
     candidate: task.candidate, contract: task.contract, semantic: task.semantic ?? {}, experiment: task.experiment,
+    mode:task.mode, baselineReceipt:task.baselineReceipt, designIssue:task.designIssue,
+    plan:task.refactor?.planHash, refactorFinal:task.refactorFinal, baselineCapture:task.baselineCapture,
     mission: task.refactor?.campaign ?? task.missionId ?? task.id, milestone: task.refactor?.id }));
 }
 export const stateHome = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "deadlion");

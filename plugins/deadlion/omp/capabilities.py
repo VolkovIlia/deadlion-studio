@@ -120,13 +120,6 @@ def approval_inputs(policy, root=None):
             if item.is_file():
                 with item.open("rb") as handle:
                     inputs[str(item)] = hashlib.file_digest(handle, "sha256").hexdigest()
-    # Explicit protected paths are also pinned by the inventory, not only the Git gate.
-    for name in policy.get("protectedPaths", []):
-        path = root / name
-        paths = sorted(path.rglob("*")) if path.is_dir() else [path]
-        for item in paths:
-            if item.is_file() and not item.is_symlink():
-                inputs[str(item)] = hashlib.sha256(item.read_bytes()).hexdigest()
     return inputs
 
 

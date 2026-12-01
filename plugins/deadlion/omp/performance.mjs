@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { commands } from "./commands.mjs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { approvalHash, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
-  restoreTask, resumeTask, save, scripts, stateHome } from "./evidence.mjs";
+import { approvalHash, changes, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
+  restoreTask, resumeTask, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
@@ -274,6 +274,10 @@ export class EngineeringSession {
     const baseline = await read(join(task.directory, "baseline.json"));
     if (baseline.root !== task.root || digest(JSON.stringify(baseline)) !== task.baselineHash)
       throw new Error("baseline receipt changed");
+    const checkout = await snapshot(task.cwd);
+    const guardedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
+    const altered = changes(baseline, checkout).filter(path => guardedPaths.some(name => name === path || path.startsWith(name + "/")));
+    if (altered.length) throw new Error("Protected verification input changed: " + altered.join(", "));
     task.originalTools ??= task.tools;
     task.inputRevisions = [...task.inputRevisions ?? [], { before: task.tools, after: observed, changedInputs,
       cause: "operator requalification", at: Date.now() }];
@@ -328,6 +332,7 @@ export class EngineeringSession {
       task.approved && task.mode !== "Standard");
     if (baseline) return measureBaseline(task, signal);
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
+    if (report.elapsedMs >= 18000) task.longGate = true;
     task.last = report;
     task.receipts.push(report.receipt);
     if (!report.failures?.some(f => /timeout|time slice|cancelled|budget exhausted/i.test(f.reason ?? ""))) {
@@ -547,16 +552,17 @@ export class EngineeringSession {
         const report = await collectVerificationOperation(this, task, job.id, this.signal(ctx, event.signal), 0);
         if (report.purpose) return { decision: "block", reason: "Baseline operation collected; run deadlion_verify for the current candidate." };
         task.last = report;
-      } else task.last = await this.finalEvidence(task, this.signal(ctx, event.signal));
+      } else {
+        const report = await this.finalEvidence(task, this.signal(ctx, event.signal));
+        if (!report) return this.scheduleVerification(task, ctx, "Full verification requires a longer operation");
+        task.last = report;
+      }
       if (!task.receipts.includes(task.last.receipt)) task.receipts.push(task.last.receipt);
       if (!exhausted(task) && !event.signal?.aborted &&
           task.last.failures?.some(check => check.name === "verification interrupted" &&
             /time slice/i.test(check.reason ?? ""))) {
-        const job = await startOperation(task, inner => this.fullCheck(task, inner, ctx, true), this.signal(ctx));
-        task.state = "RECOVERING";
-        await outcome(task, ctx);
-        return { decision: "block", reason: "Final hook slice elapsed, full gate operation " + job.id +
-          " started on the same task. Use deadlion_verify action=operation op=collect id=" + job.id + "." };
+        task.longGate = true;
+        return this.scheduleVerification(task, ctx, "Final hook slice elapsed");
       }
       if (interrupted(task, event)) return await outcome(task, ctx);
       if (task.last.status === "PASS") return await this.acceptVerification(task, ctx, this.signal(ctx, event.signal));
@@ -601,11 +607,21 @@ export class EngineeringSession {
     }
   }
 
+  async scheduleVerification(task, ctx, reason) {
+    const kind = task.approved && !task.baselineReceipt && task.mode !== "Standard" ? "baseline" : "verification";
+    const job = await startOperation(task, inner => this.fullCheck(task, inner, ctx, true), this.signal(ctx), kind);
+    task.state = "RECOVERING";
+    await outcome(task, ctx);
+    return { decision:"block", reason:reason + "; full gate operation " + job.id +
+      " started on the same task. Use deadlion_verify action=operation op=collect id=" + job.id + "." };
+  }
+
   async finalEvidence(task, signal) {
     const previous = this.verified.get(task.id) ?? task.fullGate;
     this.verified.delete(task.id);
     delete task.fullGate;
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
+    if (!signal?.aborted && !exhausted(task) && (task.longGate || task.lastOperation?.state === "INTERRUPTED")) return;
     return verify(task, signal, 20000, this.semanticProbe(task));
   }
 
