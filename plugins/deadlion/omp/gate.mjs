@@ -529,7 +529,7 @@ export function applyRustCompilerEvidence(checks) {
     // Keep the original LSP observation explicitly unverified. Only the
     // operator-approved substitute is accepted for this gate obligation.
     check.lspStatus=check.status;
-    check.status="PASS";
+    check.status="NOT APPLICABLE";
     check.equivalentEvidence=evidence.name;
     check.reason="Operator-approved Cargo compiler check passed; Rust LSP freshness remains unverified";
   }

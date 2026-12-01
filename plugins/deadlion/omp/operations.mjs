@@ -75,6 +75,10 @@ export async function restoreCompletedOperation(task, missionSignal) {
       !["PENDING","COMPLETE"].includes(pointer.status) || activeOperation(task)) return;
   return withCampaignLock(join(task.directory,"operation-recovery"), async () => {
     if (activeOperation(task)) return;
+    const persisted=await read(join(task.directory,"task.json"));
+    if (persisted.id!==task.id ||
+        digest(JSON.stringify(persisted.lastOperation??null))!==digest(JSON.stringify(pointer)))
+      throw new Error("Stored verification operation changed; reload the owning session");
     const record = await read(pathFor(task,pointer.id));
     if (record.owner && await ownerAlive(record.owner))
       throw new Error("Verification operation still belongs to another live process");
@@ -174,9 +178,15 @@ export async function collectOperation(task, id, validate, signal, waitMs = 1000
     ensureOwned();
     if (signal?.aborted) { retain = true; return pending(); }
     if (!valid) throw new Error("Completed operation evidence is stale or unverified");
-    task.lastOperation = { ...record, collected: Date.now() };
-    await persist(task);
-    ensureOwned();
+    await withCampaignLock(join(task.directory,"operation-recovery"),async()=>{
+      ensureOwned();
+      if(signal?.aborted)return;
+      const collected={...record,collected:Date.now()};
+      await saveDurable(pathFor(task,id),collected);
+      task.lastOperation=collected;
+      await persist(task);
+      ensureOwned();
+    });
     if (signal?.aborted) { retain = true; return pending(); }
     return record.report;
   } catch (error) {
@@ -187,6 +197,18 @@ export async function collectOperation(task, id, validate, signal, waitMs = 1000
       retain = true;
       return pending();
     }
+    // Retire a rejected owned result before dropping the live job. Otherwise
+    // an uncollected COMPLETE pointer could wedge the same process on resume.
+    if (jobs.get(key(task))===job) await withCampaignLock(join(task.directory,"operation-recovery"),async()=>{
+      if(jobs.get(key(task))!==job)return;
+      const rejected={...record,owner:null,status:job.signal?.aborted?"CANCELLED":"INTERRUPTED",reason:error.message};
+      delete task.fullGate;
+      delete task.contractEvidence;
+      if(record.kind==="baseline")delete task.baselineReceipt;
+      task.lastOperation=rejected;
+      await saveDurable(pathFor(task,id),rejected);
+      await persist(task);
+    });
     throw error;
   } finally {
     job.collecting = false;
@@ -201,14 +223,16 @@ export async function cancelOperation(task, id) {
   job.controller.abort();
   await job.done.catch(() => {});
   jobs.delete(key(task));
-  const record = { ...job.record, status: "CANCELLED" };
-  await saveDurable(pathFor(task, id), record);
-  task.lastOperation = record;
-  delete task.fullGate;
-  delete task.contractEvidence;
-  if (record.kind === "baseline") delete task.baselineReceipt;
-  await persist(task);
-  return record;
+  return withCampaignLock(join(task.directory,"operation-recovery"),async()=>{
+    const record = { ...job.record, owner:null, status: "CANCELLED" };
+    await saveDurable(pathFor(task, id), record);
+    task.lastOperation = record;
+    delete task.fullGate;
+    delete task.contractEvidence;
+    if (record.kind === "baseline") delete task.baselineReceipt;
+    await persist(task);
+    return record;
+  });
 }
 
 export async function stopOperations(task) {

@@ -23,7 +23,7 @@ test("compiler equivalence is explicit, scoped and never overrides a current err
     {name:"lsp src/lib.rs",status:"NOT VERIFIED",requiredServers:["other"]},
     {name:"lsp src/lib.rs",status:"INCONCLUSIVE",server:"rust-analyzer"}];
   applyRustCompilerEvidence(rows);
-  assert.deepEqual(rows.slice(1).map(row=>row.status),["FAIL","NOT VERIFIED","NOT VERIFIED","PASS"]);
+  assert.deepEqual(rows.slice(1).map(row=>row.status),["FAIL","NOT VERIFIED","NOT VERIFIED","NOT APPLICABLE"]);
   assert.equal(rows.at(-1).lspStatus,"INCONCLUSIVE");
 });
 

@@ -193,6 +193,7 @@ test("restored operation cannot reuse evidence when checkout changed", async t=>
   const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
   await settle(task,started.id);
   await parkOperation(task);
+  // Parked operation record and on-disk task pointer still agree.
   task.fullGate={status:"PASS"};
   await writeFile(join(root,"candidate"),"different");
   assert.equal(await restoreCompletedOperation(task),undefined);
@@ -267,4 +268,16 @@ test("approved many-sample declarations bypass the short stop hook",async()=>{
   assert.equal(longContractDeclaration({relative_budget:{peak_rss_kib:2}}),true);
   assert.equal(longContractDeclaration({scaling:{dimensions:{n:[1,2,4]}}}),true);
   assert.equal(longContractDeclaration({budget:{latency_p95_ns:1000}}),true);
+});
+
+test("rejected collected result is retired and same session can start again",async t=>{
+  const {task}=await workspace(t);
+  const started=await startOperation(task,async()=>({status:"PASS",receipt:"gate.json"}));
+  await settle(task,started.id);
+  await assert.rejects(collectOperation(task,started.id,async()=>false),/stale or unverified/);
+  assert.equal((await operationStatus(task,started.id)).status,"INTERRUPTED");
+  assert.equal(task.lastOperation.owner,null);
+  assert.equal(await restoreCompletedOperation(task),undefined);
+  const next=await startOperation(task,async()=>({status:"PASS",receipt:"new.json"}));
+  assert.equal((await collectOperation(task,next.id,async()=>true)).receipt,"new.json");
 });
