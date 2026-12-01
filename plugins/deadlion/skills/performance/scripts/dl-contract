@@ -87,6 +87,10 @@ def validate(record):
         argv(spec["baseline"])
         if not isinstance(spec.get("expected"),str) or not spec["expected"]:
             raise ValueError("declare trusted expected output")
+        if spec.get("dependency_scope_complete") is True:
+            deps = spec.get("dependency_paths")
+            if not isinstance(deps, list) or not deps or any(not isinstance(p, str) or not p or p == "." or Path(p).is_absolute() or ".." in Path(p).parts for p in deps):
+                raise ValueError("complete dependency scope requires approved project-relative dependency_paths")
         root = Path(spec.get("candidate_root","."))
         if root.is_absolute() or ".." in root.parts:
             raise ValueError("candidate_root must stay in the candidate checkout")

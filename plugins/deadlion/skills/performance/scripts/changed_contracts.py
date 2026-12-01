@@ -83,7 +83,7 @@ def changed_paths(root, revision):
 
 
 def selected_contracts(root, revision, approved, changed):
-    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE") == "1"
+    project_scope = os.environ.get("DL_PERF_PROJECT_SCOPE", "0")
     selected = []
     for path in approved:
         c = json.loads(git("show", revision + ":" + path, cwd=root))
@@ -104,9 +104,15 @@ def selected_contracts(root, revision, approved, changed):
             ]
         if s := c.get("scaling"):
             names = [*names, *s["implementations"][c["choice"]]["files"]]
-        if project_scope or any(Path(f).is_relative_to(directory) for f in changed) or changed & {
+        dependencies = c["benchmark"].get("dependency_paths")
+        complete = c["benchmark"].get("dependency_scope_complete") is True and dependencies
+        if complete:
+            if not isinstance(dependencies, list) or any(not isinstance(p, str) or not p or Path(p).is_absolute() or ".." in Path(p).parts or p == "." for p in dependencies):
+                raise ValueError("invalid approved dependency paths")
+        matched = any(Path(f).is_relative_to(directory) for f in changed) or bool(changed & {
             str(impl / f) for f in names
-        }:
+        }) or bool(complete and any(Path(f).is_relative_to(p) for f in changed for p in dependencies))
+        if project_scope == "1" or (project_scope == "conservative" and not complete) or matched:
             if not (root / path).is_file():
                 raise ValueError(f"approved contract removed: {path}")
             selected.append((path, root / impl))

@@ -44,6 +44,8 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
     const budget = AbortSignal.timeout(Math.max(1, Math.min(5000, timeout)));
     const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget, task.tools?.omp);
     if (!report) return item;
+    const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) })));
+    if (latest !== source) return { status: "NOT VERIFIED", reason: "Source changed during semantic probe" };
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
     if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;
     return observed;
@@ -170,7 +172,8 @@ async function checkContracts(task, paths, checks, run) {
         invariants: [contract.benchmark.oracle?.kind ?? "exact"] } });
   } else if (projectContracts(task, paths)) {
     performance = await run("approved contracts", [join(scripts, "dl-perf-gate"), "--changed"], true,
-      { ...process.env, DL_PERF_BASE: task.base, DL_PERF_PROJECT_SCOPE: task.baselineCapture || paths.some(p => !documentation(p)) ? "1" : "0" });
+      { ...process.env, DL_PERF_BASE: task.base, DL_PERF_PROJECT_SCOPE: task.baselineCapture || task.refactorFinal ? "1" :
+        paths.some(p => !documentation(p)) ? "conservative" : "0" });
     for (const report of checks.at(-1).data.contracts ?? []) {
       if (report.status !== "VERIFIED" || !report.scope) continue;
       const { contract, candidate_root, workload } = report.scope;

@@ -1,5 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp } from "node:fs/promises";
+import { withScratch } from "./scratch.mjs";
 import { join } from "node:path";
 import { execute } from "./process.mjs";
 import { digest, persist, read, save, scripts, snapshot, toolIdentity } from "./evidence.mjs";
@@ -40,15 +40,21 @@ export async function reusableReceipt(task, report, signal) {
 // the approved revision is reconstructed instead of relaxing the guard.
 export async function measureOriginalBaseline(task, signal) {
   const original = await read(join(task.directory, "baseline.json"));
-  const directory = await mkdtemp(join(tmpdir(), "deadlion-original-"));
-  const archive = directory + ".tar";
+  return withScratch(scratch => measureArchivedBaseline(task, original, scratch, signal));
+}
+
+async function measureArchivedBaseline(task, original, scratch, signal) {
+  const directory = await mkdtemp(join(scratch.directory, "checkout-"));
+  const archive = join(scratch.directory, "original.tar");
+  const opts = { signal, scratch, env: { ...process.env, TMPDIR: scratch.directory } };
   try {
     if (!original.base) throw new Error("the original revision is not committed");
     const packed = await execute(["git", "archive", "--format=tar", "-o", archive, original.base],
-      { cwd: task.root, timeout: 20000 });
-    if (packed.code) throw new Error("the original revision is unavailable");
-    const unpacked = await execute(["tar", "-xf", archive, "-C", directory], { timeout: 20000 });
-    if (unpacked.code) throw new Error("the original revision could not be reconstructed");
+      { ...opts, cwd: task.root, timeout: Math.min(operationTimeout(task), timeLeft(task)) });
+    if (packed.code) throw new Error("the original revision is unavailable: " + packed.stderr.slice(-1000));
+    const unpacked = await execute(["tar", "-xf", archive, "-C", directory],
+      { ...opts, timeout: Math.min(operationTimeout(task), timeLeft(task)) });
+    if (unpacked.code) throw new Error("the original revision could not be reconstructed: " + unpacked.stderr.slice(-1000));
     const tree = await snapshot(directory);
     const matches = Object.keys(original.files).length === Object.keys(tree.files).length &&
       Object.entries(original.files).every(([path, [, fingerprint]]) =>
@@ -59,7 +65,7 @@ export async function measureOriginalBaseline(task, signal) {
     try {
       result = await execute([join(scripts, "dl-perf-gate"), task.approved, "--isolated",
         "--candidate-dir", directory],
-      { cwd: task.root, signal, timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
+      { ...opts, cwd: task.root, timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
     } finally {
       chargeAnalysis(task, started);
       await persist(task);
@@ -80,8 +86,7 @@ export async function measureOriginalBaseline(task, signal) {
     await persist(task);
     return { status: "NOT VERIFIED", purpose: "original-revision baseline", reason: error.message };
   } finally {
-    await rm(directory, { recursive: true, force: true });
-    await rm(archive, { force: true });
+    // The parent scratch lease removes the archive and checkout only after all groups exit.
   }
 }
 
