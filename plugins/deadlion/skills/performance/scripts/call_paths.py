@@ -37,7 +37,7 @@ PUSH = re.compile(r"self\.(\w+)\.(?:push|push_str|insert|insert_str|append|exten
 READS = (
     re.compile(r"for\s+[\w\s,()&*]+?\s+in\s+&self\.(\w+)"),
     re.compile(r"self\.(\w+)\.clone\("),
-    re.compile(r"self\.(\w+)\.(?:iter|chars|bytes|values|keys)\s*\([^)]*\)\s*\.(?:collect|count|sum|fold|for_each|try_fold|all|any)\s*\("),
+    re.compile(r"self\.(\w+)\.(?:iter|chars|bytes|values|keys)\s*\([^)]*\)\s*\.(?:collect|count|sum|fold|for_each|try_fold|all|any)(?:::\s*<[^>]+>)?\s*\("),
     re.compile(r"for\s+[\w\s,()&*]+?\s+in\s+self\.(\w+)\.(?:iter|chars|bytes|values|keys)\s*\("),
 )
 SELF_CALL = re.compile(r"self\.(\w+)\(")
@@ -181,6 +181,34 @@ def findings(methods):
                 if collection in target["full_reads"] or borrowed:
                     report.append(finding(method, target, collection, "rebuild", "callback",
                                           witness + borrowed))
+                    break
+                if depth >= LIMITS["depth"]:
+                    if target["calls"]:
+                        truncated = True
+                    continue
+                for call in target["calls"]:
+                    targets = by_name.get(call, [])
+                    if len(targets) != 1:
+                        truncated = True
+                        continue
+                    queue.append((targets[0], witness + [targets[0]], depth + 1))
+    # A callback may read/clone the full field itself, then grow it through
+    # a delegated insertion. Find that direction of the call path as well.
+    for method in methods:
+        for collection in set(method["full_reads"]) - set(method["pushes"]):
+            queue = deque([(method, [method], 0)])
+            visited = set()
+            while queue:
+                target, witness, depth = queue.popleft()
+                key = (target["file"], target["start"])
+                if key in visited:
+                    continue
+                visited.add(key)
+                if len(visited) > LIMITS["nodes"]:
+                    truncated = True
+                    break
+                if collection in target["pushes"]:
+                    report.append(finding(method, target, collection, "rebuild", "callback", witness))
                     break
                 if depth >= LIMITS["depth"]:
                     if target["calls"]:

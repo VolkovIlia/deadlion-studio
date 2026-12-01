@@ -302,10 +302,10 @@ export function escalateAlgorithmic(task, checks, area) {
 
 const riskClasses = [
   { name: "state machine", obligations: ["terminal_state_absorption"],
-    trigger: /\bmatch\b|\bloop\s*\{|\bwhile\s+let\b|\brecv\s*\(/,
+    trigger: /\bmatch\b|\bloop\s*\{|\bwhile\s+let\b|\brecv\s*\(|\bself\.(?:state|phase)\s*=(?!=)/,
     parts: [/\benum\s+\w+/] },
   { name: "queue occupancy", obligations: ["queue_occupancy"],
-    trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\()/,
+    trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\(|\bfn\s+(?:pushed|popped|enqueue|dequeue)\b)/,
     parts: [/(?:high_water|occupancy|\.len\(\))/] },
   { name: "loss handling", obligations: ["loss_resync"],
     trigger: /(?:dropped|lost|overflow)/,
@@ -314,7 +314,7 @@ const riskClasses = [
     trigger: /\bfn\s+(?:retry|recover|cancel_pending)\b/,
     parts: [/(?:phase|cell_index|origin_us)/] },
   { name: "persistence continuity", obligations: ["persistence_revision_continuity"],
-    trigger: /(?:\.save\(|\.load\(|write_all\(|\.write\()/,
+    trigger: /(?:\.save\(|\.load\(|write_all\(|\.write\(|\bfn\s+(?:save|persist|load)\b)/,
     parts: [/(?:undo|restore)/] },
 ];
 
@@ -338,8 +338,9 @@ async function rustSummaries(task, paths, options) {
 // positive-path unit tests. Detection stays heuristic; the gate only requests the evidence.
 export async function invariantRisk(task, paths, options) {
   const texts = {};
-  for (const path of paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p))) {
-    const text = await readFile(join(task.root, path), "utf8").catch(() => "");
+  for (const absolute of await regular(task.root, paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p)))) {
+    const path = relative(task.root, absolute);
+    const text = await readFile(absolute, "utf8").catch(() => "");
     if (text) texts[path] = text;
   }
   if (!Object.keys(texts).length) return [];
@@ -540,10 +541,30 @@ function bindAlgorithmicChecks(task, checks, area) {
       resolve(task.root, path) === resolve(task.root, step.argv[1] ?? ""));
     const approved = task.approved && producer && (step.argv.length === 1 || contractPath &&
       (step.argv.length === 2 || JSON.stringify(step.argv.slice(2)) === JSON.stringify(["--isolated", "--candidate-dir", task.candidate])));
-    const coverage = algorithmicCoverage(approved ? measurement : undefined, step);
+    const candidate = approved ? measurement : producer && step.argv.length === 2 ?
+      projectAlgorithmicMeasurement(task,checks,step.argv[1]) : undefined;
+    const coverage = algorithmicCoverage(candidate, step);
     checks.push({name: "plan: " + step.name, status: coverage.resolution === "VERIFIED" ? "PASS" : "NOT VERIFIED",
       coverage, reason: coverage.resolution === "VERIFIED" ? undefined : "Require approved native contract, exact file scope and complete dimension sweep"});
   }
+}
+
+// Project contracts are frozen at task.base, just like a directly adopted
+// contract. Only the exact named contract's own executed receipt may discharge
+// its risk; the aggregate project's PASS is not a measurement.
+function projectAlgorithmicMeasurement(task, checks, path) {
+  const name = relative(task.root,resolve(task.root,path));
+  if (!/^\.performance\/.+\/contract\.json$/.test(name)) return;
+  const group = checks.find(check => check.name === "approved contracts" &&
+    check.status === "PASS" && check.data?.status === "VERIFIED" &&
+    check.data.approved_revision === task.base);
+  const report = group?.data?.contracts?.find(row => row.status === "VERIFIED" &&
+    row.scope?.contract === name);
+  if (!report) return;
+  const coverage = contractCoverage(report.scope,resolve(task.root,report.scope.candidate_root),
+    task.root,report.scope.workload);
+  if (coverage.exact !== true) return;
+  return {status:"PASS",data:report,coverage};
 }
 
 function neededInMilestone(task, check, area) {

@@ -145,8 +145,11 @@ impl Document {
     }
 }
 """)
-    # Same-function whole-text copying on a growing value is an observable
-    # witness even when no helper is named "recompute".
+    # Full-state cloning in a caller with mutation in a delegated helper.
+    report = analyse(tmp_path, ["document.rs"])
+    finding, = report["findings"]
+    assert (finding["symbol"], finding["collection"], finding["via"]) == ("apply", "text", "insert")
+    assert [row["symbol"] for row in finding["witness"]] == ["apply", "insert"]
     (tmp_path / "document.rs").write_text((tmp_path / "document.rs").read_text().replace(
         "self.insert(value);", "self.text.push_str(value);"))
     report = analyse(tmp_path, ["document.rs"])

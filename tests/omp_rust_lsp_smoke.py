@@ -63,12 +63,11 @@ def rust_verdict(root, server):
     assert recorded["status"] == "FAIL" and "E0308" in recorded["output"], recorded
     assert check["status"] == "FAIL", check
 
-    # A clean response is evidence only for the validated runtime contract.
+    # A summary-only clean result is not positive freshness evidence.
     report, checks = diagnostics(source, env, server,
         {0: write(FILE, CLEAN), 1: inspect, 2: ("deadlion_verify", {})}, "INCOMPLETE", None)
     check, = checks
-    runtime = json.loads((root / "state/deadlion" / report["task"] / "task.json").read_bytes())["tools"]["omp"]
-    assert check["status"] == ("PASS" if runtime == "omp/19.3.0" else "INCONCLUSIVE"), check
+    assert check["status"] in {"INCONCLUSIVE","NOT VERIFIED"}, check
 
     # An edit after the diagnostics snapshot invalidates the clean verdict.
     report, checks = diagnostics(source, env, server,
