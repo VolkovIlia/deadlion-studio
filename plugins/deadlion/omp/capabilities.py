@@ -45,36 +45,58 @@ def inventory(venv, root=None):
     return result
 
 
-def approval_inputs(policy):
+INTERPRETERS = {"python", "python3", "node", "bash", "sh", "ruby"}
+
+
+def config_roots(root=None):
+    root = Path(root or Path.cwd())
+    folders = [root / name for name in (".", ".omp", ".pi", ".claude")]
+    folders.extend(Path.home() / name for name in (".", ".omp/agent", ".pi/agent", ".claude"))
+    if profile := os.getenv("PI_CODING_AGENT_DIR"):
+        folders.append(Path(profile))
+    configs = {folder / name for folder in folders for name in LSP_CONFIG}
+    configs.update(root / name for name in ("compile_commands.json", "build/compile_commands.json"))
+    return sorted(configs)
+
+
+def config_inputs(root=None):
     inputs = {}
-    root = Path.cwd()
+    for path in config_roots(root):
+        if path.is_file():
+            with path.open("rb") as handle:
+                inputs[str(path)] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return inputs
+
+
+def command_paths(policy, root):
+    """Yield (path, protected) for every approved command, script and interpreter."""
     commands = [(policy.get("tests"), root), ((policy.get("profile") or {}).get("argv"), root)]
     commands.extend((step["argv"], root / step.get("cwd", ".")) for step in policy.get("checks", []))
     for argv, cwd in commands:
         if not argv:
             continue
         command = shutil.which(str(cwd / argv[0])) if "/" in argv[0] else shutil.which(argv[0])
-        paths = [Path(p) for p in argv[1:] if os.path.isabs(p) and not Path(p).is_relative_to(root)]
-        if len(argv) > 1 and Path(argv[0]).name in {"python", "python3", "node", "bash", "sh", "ruby"} and not argv[1].startswith("-"):
-            paths.append(cwd / argv[1])
+        for raw in argv[1:]:
+            path = Path(raw)
+            if path.is_absolute() and not path.is_relative_to(root) and path.is_file():
+                yield path, True
+        if len(argv) > 1 and Path(argv[0]).name in INTERPRETERS and not argv[1].startswith("-"):
+            yield cwd / argv[1], True
         if command:
-            paths.append(Path(command).absolute())
-        for path in paths:
-            if path.is_file():
-                inputs[str(path)] = identity(path)
+            resolved = Path(command).absolute()
+            yield resolved, not resolved.is_relative_to(root)
+
+
+def approval_inputs(policy, root=None):
+    root = Path(root or Path.cwd())
+    inputs = {}
+    for path, _protected in command_paths(policy, root):
+        if path.is_file():
+            inputs[str(path)] = identity(path)
     db = os.getenv("DL_COMPILE_COMMANDS")
     if db:
         inputs[db] = hashlib.sha256(Path(db).read_bytes()).hexdigest()
-    config_roots = [root / name for name in (".", ".omp", ".pi", ".claude")]
-    config_roots.extend(Path.home() / name for name in (".", ".omp/agent", ".pi/agent", ".claude"))
-    if profile := os.getenv("PI_CODING_AGENT_DIR"):
-        config_roots.append(Path(profile))
-    configs = {folder / name for folder in config_roots for name in LSP_CONFIG}
-    configs.update(root / name for name in ("compile_commands.json", "build/compile_commands.json"))
-    for path in sorted(configs):
-        if path.is_file():
-            with path.open("rb") as handle:
-                inputs[str(path)] = hashlib.file_digest(handle, "sha256").hexdigest()
+    inputs.update(config_inputs(root))
     for name in policy.get("verificationInputs", []):
         path = root / name
         if path.resolve() != path or not path.exists():
@@ -87,6 +109,26 @@ def approval_inputs(policy):
                 with item.open("rb") as handle:
                     inputs[str(item)] = hashlib.file_digest(handle, "sha256").hexdigest()
     return inputs
+
+
+def protected_inputs(policy, root=None):
+    """Inputs whose change invalidates the approved evidence itself, not just its tools."""
+    root = Path(root or Path.cwd())
+    protected = {}
+    for path, guarded in command_paths(policy, root):
+        if guarded and path.is_file():
+            protected[str(path)] = identity(path)
+    for name in policy.get("verificationInputs", []):
+        path = root / name
+        files = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for item in files:
+            if item.is_file():
+                protected[str(item)] = hashlib.sha256(item.read_bytes()).hexdigest()
+    for name in policy.get("protectedPaths", []):
+        path = root / name
+        if path.is_file():
+            protected[str(path)] = identity(path)
+    return protected
 
 
 def project_files():
@@ -196,5 +238,6 @@ if __name__ == "__main__":
     version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=2).stdout.strip() if binary else None
     policy = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
     print(json.dumps(dict(core=h.hexdigest(), integration=integration_digest(), inputs=approval_inputs(policy),
+                          configs=sorted(config_inputs()), protected=sorted(protected_inputs(policy)),
                           tools=inventory(policy.get("projectVenv", ".venv")),
                           omp=version)))

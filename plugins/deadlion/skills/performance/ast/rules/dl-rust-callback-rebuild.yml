@@ -10,5 +10,5 @@ rule:
         stopBy: end
     - has:
         kind: field_identifier
-        regex: "^(rebuild|recompute|recalculate|refresh|reindex|rescan|replay|regenerate)$"
+        regex: "^(rebuild|recompute|recalculate|refresh|reindex|rescan|replay|regenerate)(_[A-Za-z0-9_]+)?$"
         stopBy: end

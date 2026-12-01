@@ -54,7 +54,7 @@ async function evolve(task) {
 
 export function commands(pi, taskFor, fullCheck, transition) {
   pi.registerCommand?.("deadlion", {
-    description: "Engineering status, setup, doctor, analyze, verify, scale, evolve or report",
+    description: "Engineering status, setup, doctor, analyze, verify, scale, evolve, requalify, contract or report",
     handler: async (args, ctx) => {
       const command = args.trim() || "status";
       try {
@@ -68,7 +68,8 @@ export function commands(pi, taskFor, fullCheck, transition) {
 async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition }) {
   if (command === "setup" || command.startsWith("setup approve "))
     return setup(ctx.cwd, stateHome(), command.slice(14), save);
-  if (["new", "resume", "continue", "retry", "stop", "budget", "refactor"].includes(command) || /^(?:budget|refactor) /.test(command))
+  if (["new", "resume", "continue", "retry", "stop", "budget", "refactor"].includes(command) ||
+      /^(?:budget|refactor|requalify|contract) /.test(command))
     return transition(command, ctx);
   const task = await taskFor(ctx, "", false, true);
   if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools().includes("lsp"), task);
@@ -88,7 +89,7 @@ async function taskCommand(command, ctx, task, fullCheck) {
     case "report": return task.last?.receipt ?? task.directory;
     case "mode": return `${task.mode} · ${task.route?.intent ?? task.kind}`;
     case "status": return currentStatus(task);
-    default: throw new Error("Use setup, status, doctor, mode, analyze, verify, scale, evolve or report.");
+    default: throw new Error("Use setup, status, doctor, mode, analyze, verify, scale, evolve, requalify, contract or report.");
   }
 }
 
@@ -109,6 +110,8 @@ function currentStatus(task) {
     task.goal && `Goal ${task.goal.slice(0, 240)}`,
     task.refactor && `Milestone ${task.refactor.id} · ${task.refactor.step.title}`,
     `Verification ${task.last?.status ?? "pending"} · ${budgetStatus(task)}`,
+    task.last?.receiptScope && `Verification scope ${task.last.receiptScope.kind} · ` +
+      `${task.last.receiptScope.changedPaths?.length ?? 0} changed`,
     latest && `Recovery ${latest.cause} · ${latest.strategy}`,
     task.last?.failures?.[0]?.reason ?? task.blocker ?? task.designIssue ?? task.policy.setupIssue,
     task.last?.receipt,

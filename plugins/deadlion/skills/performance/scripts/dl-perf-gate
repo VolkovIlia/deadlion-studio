@@ -293,6 +293,12 @@ def run(path, candidate_dir, isolated=False):
         verdict = decision(evidence, contract["scaling"])
         if verdict:
             report["status"] = "PERFORMANCE REGRESSION" if verdict == 1 else evidence["status"]
+    if contract.get("claims"):
+        from scale_report import claim_status
+
+        report["claims"] = [dict(claim_id=claim["claim_id"],
+                                 status=claim_status(claim, report.get("scaling"), path.parent))
+                            for claim in contract["claims"]]
     report.update(contract=str(path), max_wall_ratio=ceiling)
     print(json.dumps(report))
     return {"VERIFIED": 0, "PERFORMANCE REGRESSION": 1, "ERROR": 1}.get(report["status"], 2)

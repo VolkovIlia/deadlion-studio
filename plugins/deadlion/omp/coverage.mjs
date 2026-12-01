@@ -4,6 +4,11 @@ export const documentation = path => /\.(md|rst|png|jpg|svg|ico)$/i.test(path) |
   /^(?:docs\/.*\.txt|(?:README|CHANGELOG|LICENSE|NOTICE)(?:\.txt)?)$/i.test(path);
 
 export const contains = (scope, path) => scope === "." || scope === path || path.startsWith(scope + "/");
+
+// Stable invariant obligations. Detection maps a risk class to one or more of these;
+// an approved plan check maps each obligation to the exact executed test identity.
+export const OBLIGATIONS = ["terminal_state_absorption", "queue_occupancy", "loss_resync",
+  "persistence_revision_continuity"];
 export const scopeList = paths => Array.isArray(paths) && paths.length > 0 && paths.every(p =>
   typeof p === "string" && p.length > 0 && !p.includes("\\") && !p.includes("\0") &&
   !p.startsWith("/") && !p.endsWith("/") &&
@@ -90,7 +95,9 @@ export function coverageFor(area, checks) {
     if (check.status !== "PASS" || !claim || !["functional", "oracle", "artifact"].includes(claim.type)) return [];
     return [{ ...claim, evidenceCheck: check }];
   });
-  return area.filter(row => !documentation(row.path)).map(row => {
+  // Approved contract evidence is policy, not mission code: it is frozen and
+  // bound by its own approval hash, so it never needs functional coverage.
+  return area.filter(row => !documentation(row.path) && !/^\.performance\//.test(row.path)).map(row => {
     const applicable = claims.filter(claim =>
       (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") ||
         /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&

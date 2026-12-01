@@ -1,8 +1,10 @@
 """Compare confirmation observations within each implementation and distribution."""
 
+import hashlib
 import itertools
 import math
 from collections import defaultdict
+from pathlib import Path
 from statistics import median
 from growth_models import analyze, median_interval
 from scale_contract import DEFAULT_MODELS
@@ -188,3 +190,20 @@ def comparisons(s, report):
                     record["crossover_bracket"] = [previous[dist][1], coord]
                 previous[dist] = (faster, coord)
             report["comparisons"].append(record)
+
+
+def claim_status(claim, evidence, directory=None):
+    """A claim is supported only by a completed sweep over its own dimensions."""
+    if evidence and evidence.get("status") == "MEASURED" and evidence.get("correctness") == "VERIFIED":
+        measured = set((evidence.get("settings") or {}).get("dimensions") or {})
+        workload = claim.get("workload")
+        if set(claim.get("dimensions") or []) <= measured and workload and directory:
+            path = Path(directory) / workload
+            if path.is_file():
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if (evidence.get("trusted_inputs") or {}).get(workload) == digest:
+                    return "EMPIRICALLY SUPPORTED"
+    derivation = claim.get("derivation")
+    if derivation and directory and (Path(directory) / derivation).is_file():
+        return "REVIEWED DERIVATION"
+    return "NOT VERIFIED"

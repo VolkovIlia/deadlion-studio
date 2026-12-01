@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
-import { scopeList } from "./coverage.mjs";
+import { scopeList, OBLIGATIONS } from "./coverage.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
 
@@ -138,7 +138,16 @@ async function selectPolicy(root, approvedPolicy) {
 }
 
 export async function approvalHash(task, options) {
-  return digest(JSON.stringify((await snapshot(join(task.directory, "approved"), options)).files));
+  const directory = task.approvalDirectory ?? join(task.directory, "approved");
+  return digest(JSON.stringify((await snapshot(directory, options)).files));
+}
+
+// A contract that arrives after implementation edits is frozen at a reviewed
+// revision and adopted by an explicit operator challenge, never silently.
+export function contractChallenge(task, proposal) {
+  return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, programBase: task.base,
+    previous: task.approvalHash ?? null, fixtureRevision: proposal.revision, path: proposal.path,
+    frozenHash: proposal.frozenHash, reason: proposal.reason }));
 }
 
 const pendingSaves = new WeakMap();
@@ -163,11 +172,12 @@ async function freezeWorkloads(task) {
   }
 }
 
-async function freezeContract(task) {
+export async function freezeContract(task, revision = task.base) {
   try {
-    const frozen = await freezeInputs(task, task.contract, task.directory);
+    const frozen = await freezeInputs(task, task.contract, task.directory, revision);
     task.approved = frozen.path;
     task.approvalHash = frozen.hash;
+    task.approvalDirectory = join(frozen.directory, "approved");
     if (!process.env.DL_PERF_CANDIDATE_DIR && !process.env.DL_PERF_CONTRACT) {
       const record = await read(task.approved);
       task.candidate = resolve(task.root, record.benchmark?.candidate_root ?? dirname(task.contract));
@@ -177,9 +187,10 @@ async function freezeContract(task) {
   } catch (error) { delete task.approved; task.contractIssue = error.message; }
 }
 
-async function freezeInputs(task, contract, directory) {
+export async function freezeInputs(task, contract, directory, fixtureRevision = task.base) {
   const helper = fileURLToPath(new URL("approved.py", import.meta.url));
-  const result = await execute(["python3", "-I", helper, task.root, contract, task.base || "", directory], { cwd: task.cwd });
+  const result = await execute(["python3", "-I", helper, task.root, contract, fixtureRevision || "", directory],
+    { cwd: task.cwd });
   if (result.code) throw new Error(result.stderr.trim().split("\n").at(-1));
   return { path: JSON.parse(result.stdout), directory, hash: await approvalHash({ directory }) };
 }
@@ -203,6 +214,7 @@ function validateCoveragePolicy(policy) {
   validateTestScope(policy);
   validateCheckScopes(policy);
   validateArtifactScopes(policy);
+  validateAlgorithmicChecks(policy);
   validateInvariantChecks(policy);
   validateSplitGroups(policy);
   validateUniqueChecks(policy);
@@ -228,6 +240,19 @@ function validateArtifactScopes(policy) {
     throw new Error("artifact checks require exact project-relative paths, a verifiable requirement and an executable command");
 }
 
+function validateAlgorithmicChecks(policy) {
+  for (const check of policy.checks ?? []) {
+    if (check.type !== "algorithmic") continue;
+    const findings = check.findings;
+    if (!scopeList(check.scope) || !Array.isArray(findings) || !findings.length ||
+        findings.some(name => typeof name !== "string" || !name.trim()) || new Set(findings).size !== findings.length ||
+        typeof check.dimension !== "string" || !check.dimension.trim() ||
+        !Array.isArray(check.argv) || !check.argv.length || check.argv.some(arg => typeof arg !== "string" || !arg) ||
+        /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))
+      throw new Error("algorithmic checks require a scope, unique findings, a growth dimension and an executable measurement");
+  }
+}
+
 function validateInvariantChecks(policy) {
   for (const check of policy.checks ?? []) {
     if (check.type !== "invariant") continue;
@@ -236,6 +261,13 @@ function validateInvariantChecks(policy) {
         names.some(name => typeof name !== "string" || !name.trim()) || new Set(names).size !== names.length ||
         /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))
       throw new Error("invariant checks require a scope, unique nonempty invariant names and an executable command");
+    if (check.obligations !== undefined) {
+      const entries = check.obligations && typeof check.obligations === "object" && !Array.isArray(check.obligations)
+        ? Object.entries(check.obligations) : null;
+      if (!entries || !entries.length || entries.some(([id, name]) =>
+        !OBLIGATIONS.includes(id) || typeof name !== "string" || !names.includes(name)))
+        throw new Error("invariant obligations must map known obligation IDs to approved invariant names");
+    }
   }
 }
 

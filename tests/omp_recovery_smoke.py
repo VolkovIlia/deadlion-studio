@@ -149,26 +149,24 @@ def campaign(root, server, replan=False, dirty=False, foreign=False):
     elif dirty:
         written = set()
 
-        def dirty_steps(_step, _request):
+        def legacy_steps(_step, _request):
             reservation = directory / "active.json"
             if not reservation.exists():
                 return
-            identifier = json.loads(reservation.read_bytes())["id"]
-            if identifier == "T1" and "candidate" not in written:
-                written.add("candidate")
-                return write("broken.txt", "unverified candidate\n")
-            if identifier == "T2" and "independent" not in written:
-                written.add("independent")
-                return write("good.txt", "good independent result\n")
+            active = json.loads(reservation.read_bytes())
+            if active["id"] != "T1" or "legacy" in written:
+                return
+            written.add("legacy")
+            shutil.rmtree(root / "state/deadlion" / active["task"] / "checkpoint-bytes", ignore_errors=True)
+            return write("broken.txt", "unverified candidate\n")
 
-        run(dirty_steps, "INCOMPLETE")
+        verdict = run(legacy_steps, "INCOMPLETE")
         current = json.loads((directory / "plan-state.json").read_bytes())
-        assert set(current["results"]) == {"T2"} and current["milestones"]["T1"] == "DEFERRED", current
-        assert "T3" not in current["results"]
-        assert not (directory / "active.json").exists()
-        assert len(list((directory / "candidates").glob("*.json"))) == 1
-        assert not (source / "broken.txt").exists()
-        assert (source / "good.txt").read_text() == "good independent result\n"
+        assert current["results"] == {} and current["milestones"] == {}, current
+        assert (directory / "active.json").is_file()
+        assert "Checkpoint bytes unavailable" in verdict["reason"], verdict
+        assert (source / "broken.txt").read_text() == "unverified candidate\n"
+        assert not (directory / "candidates").exists()
     elif foreign:
         written = set()
 
@@ -192,7 +190,7 @@ def campaign(root, server, replan=False, dirty=False, foreign=False):
         assert (source / "broken.txt").read_text() == "unverified candidate\n"
         assert (source / "foreign.txt").read_text() == "user data\n"
         assert "Ambiguous ownership" in verdict["reason"], verdict
-        assert not list((directory / "candidates").glob("*.json"))
+        assert not (directory / "candidates").exists()
     else:
         sent = False
 
@@ -210,6 +208,274 @@ def campaign(root, server, replan=False, dirty=False, foreign=False):
     assert initial["id"] == current["id"] and initial["baseline"] == current["baseline"]
     assert (directory / "global.json").read_bytes() == baseline
     assert (source / "operator-notes.txt").read_text() == "uncommitted user changes\n"
+
+
+def bundle_campaign(root, server):
+    source, env, session = prepare(root, server)
+    (source / "artifacts").mkdir()
+    (source / "artifacts/tracked.txt").write_text("original\n")
+    (source / "settings.conf").write_text("missing\n")
+    (source / "check_artifacts.py").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "if Path('settings.conf').read_text().strip() != 'ready':\n"
+        "    print('required capability unavailable: settings', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "assert Path('artifacts/text.txt').read_text() == 'candidate text\\n'\n"
+        "assert Path('artifacts/blob.bin').read_bytes() == bytes([0, 1, 2, 255])\n"
+        "assert Path('artifacts/tool.py').read_text() == \"#!/usr/bin/env python3\\nprint('candidate')\\n\"\n"
+        "assert Path('artifacts/tracked.txt').read_text() == 'modified\\n'\n")
+    fixture.git(source, "add", "artifacts", "settings.conf", "check_artifacts.py")
+    fixture.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "candidate fixture")
+    gate = {"name": "artifacts gate", "type": "functional", "scope": ["artifacts"],
+            "argv": ["python3", "check_artifacts.py"]}
+    settings = {"name": "settings ready", "type": "functional", "scope": ["settings.conf"],
+                "argv": ["python3", "-c",
+                         "from pathlib import Path; assert Path('settings.conf').read_text().strip() == 'ready'"]}
+    later = checks_for("later.txt", 1)
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps(
+        {"checks": [gate, settings, later], "protectedPaths": ["storage-contract.json"]}))
+    plan = "# Bundle\nGoal: Preserve exact candidate bytes\nStatus: approved\n\n"
+    plan += stage("T1", "artifacts", "Preserve the blocked component", "—", gate["name"]) + "\n"
+    plan += stage("T2", "settings.conf", "Provide the capability", "—", settings["name"]) + "\n"
+    plan += stage("T3", "later.txt", "Integrate dependencies", "T1, T2", later["name"])
+    (source / "plan.md").write_text(plan)
+    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
+    baseline = (directory / "global.json").read_bytes()
+    initial = json.loads((directory / "plan-state.json").read_bytes())
+    campaign_command(source, env, session, "/deadlion refactor run")
+
+    payload = {"artifacts/text.txt": b"candidate text\n",
+               "artifacts/blob.bin": bytes([0, 1, 2, 255]),
+               "artifacts/tool.py": b"#!/usr/bin/env python3\nprint('candidate')\n",
+               "artifacts/tracked.txt": b"modified\n"}
+    written = set()
+
+    def steps(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        identifier = json.loads(reservation.read_bytes())["id"]
+        if identifier == "T1" and "candidate" not in written:
+            written.add("candidate")
+            return "bash", {"command":
+                "mkdir -p artifacts && printf 'candidate text\\n' > artifacts/text.txt && "
+                "printf '\\000\\001\\002\\377' > artifacts/blob.bin && "
+                "printf \"#!/usr/bin/env python3\\nprint('candidate')\\n\" > artifacts/tool.py && chmod 755 artifacts/tool.py && "
+                "printf 'modified\\n' > artifacts/tracked.txt"}
+        if identifier == "T2" and "settings" not in written:
+            written.add("settings")
+            return write("settings.conf", "ready\n")
+
+    server.steps, server.context, server.calls = steps, [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "120",
+                             "Continue the approved engineering mission."],
+                            cwd=source, env=env, text=True, capture_output=True, timeout=130)
+    verdict = json.loads(result.stdout)
+    assert verdict["state"] == "INCOMPLETE", (verdict, result.stderr[-1500:])
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["milestones"]["T1"] == "DEFERRED" and set(current["results"]) == {"T2"}, current
+    assert current["id"] == initial["id"] and current["baseline"] == initial["baseline"]
+    bundle, = (directory / "candidates").iterdir()
+    manifest = json.loads((bundle / "manifest.json").read_bytes())
+    assert manifest["checkpoint"] == initial["checkpoint"]
+    blobs = {entry["path"]: (bundle / "blobs" / entry["sha256"]).read_bytes()
+             for entry in manifest["entries"] if entry["kind"] == "file"}
+    assert blobs == payload, sorted(blobs)
+    mode = next(entry["mode"] for entry in manifest["entries"] if entry["path"] == "artifacts/tool.py")
+    assert mode & 0o111 and mode & 0o777 == 0o755, oct(mode)
+    # The verified checkpoint, not the Git index, is what the deferral restored.
+    assert (source / "artifacts/tracked.txt").read_text() == "original\n"
+    for path in ("artifacts/text.txt", "artifacts/blob.bin", "artifacts/tool.py"):
+        assert not (source / path).exists(), path
+    assert (source / "settings.conf").read_text() == "ready\n"
+
+    inspected = json.loads(refactor_call(root, source, env, "reintegrate T1"))
+    assert inspected["applied"] is False and inspected["candidate"], inspected
+    assert [row["status"] for row in inspected["plan"]].count("APPLICABLE") == len(payload), inspected
+    assert not (source / "artifacts/text.txt").exists()
+    refactor_call(root, source, env, "apply T1")
+    for path, data in payload.items():
+        assert (source / path).read_bytes() == data, path
+    assert (source / "artifacts/tool.py").stat().st_mode & 0o777 == 0o755
+    refactor_call(root, source, env, "retry T1")
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["milestones"]["T1"] == "READY" and "T1" not in current.get("blockers", {}), current
+    campaign_command(source, env, session, "/deadlion refactor run")
+
+    def resumed(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        if json.loads(reservation.read_bytes())["id"] == "T3" and "later" not in written:
+            written.add("later")
+            return write("later.txt", "complete\n")
+
+    server.steps, server.context, server.calls = resumed, [], 0
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "120",
+                             "Continue the approved engineering mission."],
+                            cwd=source, env=env, text=True, capture_output=True, timeout=130)
+    verdict = json.loads(result.stdout)
+    assert verdict["state"] == "VERIFIED", (verdict, result.stderr[-1500:])
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2", "T3"}, current
+    assert (directory / "final-receipt.json").is_file()
+    for path, data in payload.items():
+        assert (source / path).read_bytes() == data, path
+    assert (directory / "global.json").read_bytes() == baseline
+
+
+def refactor_call(root, source, env, command):
+    helper = root / "refactor-call.mjs"
+    helper.write_text(
+        "import { refactorCommand } from " + json.dumps(str(PLUGIN / "omp/refactor.mjs")) + ";\n"
+        "console.log(await refactorCommand('refactor " + command + "', { cwd: process.argv[2] }));\n")
+    result = subprocess.run(["node", str(helper), str(source)], env=env, capture_output=True, text=True,
+                            timeout=60)
+    assert result.returncode == 0, result.stderr[-1400:]
+    return result.stdout.strip()
+
+
+def campaign_output(source, env, session, message):
+    result = subprocess.run(["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p", message],
+                            cwd=source, env=env, capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stderr[-1400:]
+    return result.stdout + result.stderr
+
+
+def campaign_command(source, env, session, message):
+    campaign_output(source, env, session, message)
+
+
+def contract_call(root, task_directory, env, command):
+    helper = root / "contract-call.mjs"
+    helper.write_text(
+        "import { EngineeringSession } from " + json.dumps(str(PLUGIN / "omp/performance.mjs")) + ";\n"
+        "import { read } from " + json.dumps(str(PLUGIN / "omp/evidence.mjs")) + ";\n"
+        "const task = await read(process.argv[2] + '/task.json');\n"
+        "const session = new EngineeringSession({});\n"
+        "console.log(await session.contract(task, process.argv[3]));\n")
+    result = subprocess.run(["node", str(helper), str(task_directory), command], env=env,
+                            capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stderr[-1400:]
+    return result.stdout.strip()
+
+
+def late_contract(root, server):
+    source, env, session = prepare(root, server)
+    fixture.git(source, "add", "-A")
+    fixture.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "approved baseline")
+    (source / "indexed.py").write_bytes((PLUGIN / "evals/indexed-membership/indexed.py").read_bytes())
+    fixture.git(source, "add", "indexed.py")
+    fixture.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "measured workload")
+    base = fixture.git(source, "rev-parse", "HEAD")
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps(
+        {"mode": "Performance", "checks": [checks_for("candidate", 1)]}))
+    verdict = root / "verdict.json"
+    options = {**env, "DL_VERDICT_FILE": str(verdict)}
+    command = ["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p"]
+
+    def run(actions, state):
+        server.steps, server.context, server.calls = actions, [], 0
+        result = subprocess.run([*command, "Implement the candidate."], cwd=source, env=options,
+                                capture_output=True, text=True, timeout=40)
+        report = json.loads(verdict.read_bytes())
+        assert result.returncode == 0 and report["state"] == state, (report, result.stderr[-1200:])
+        return report
+
+    first = run({0: write("candidate", "verified\n")}, "INCOMPLETE")
+    path = root / "state/deadlion" / first["task"]
+    original = json.loads((path / "task.json").read_bytes())
+    assert original["mode"] == "Performance" and "contract" not in original and "approved" not in original
+    receipts = {item.name: item.read_bytes() for item in path.glob("gate-*.json")}
+    assert receipts
+
+    late = source / ".performance/late"
+    late.mkdir(parents=True)
+    record = json.loads((PLUGIN / "evals/indexed-membership/contract.json").read_bytes())
+    record["budget"] = {"peak_rss_kib": 98304}
+    record["benchmark"] = {"baseline": ["python3", "scan.py"], "candidate": ["python3", "indexed.py"],
+                           "expected": "expected", "candidate_root": ".", "candidate_files": ["indexed.py"]}
+    (late / "contract.json").write_text(json.dumps(record))
+    for name in ("input", "expected", "scan.py"):
+        (late / name).write_bytes((PLUGIN / "evals/indexed-membership" / name).read_bytes())
+    fixture.git(source, "add", ".performance")
+    fixture.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "late contract revision")
+    revision = fixture.git(source, "rev-parse", "HEAD")
+
+    proposed = json.loads(contract_call(root, path, env, "propose .performance/late/contract.json " + revision))
+    assert proposed["revision"] == revision and proposed["challenge"]
+    unchanged = json.loads((path / "task.json").read_bytes())
+    assert unchanged["id"] == original["id"] and unchanged["base"] == original["base"] == base
+    assert unchanged["baselineHash"] == original["baselineHash"]
+    assert "approved" not in unchanged and unchanged["contractProposal"]["frozenHash"] == proposed["frozenHash"]
+    assert {item.name: item.read_bytes() for item in path.glob("gate-*.json")} == receipts
+
+    # The frozen copy, not the mutable fixture, is what approval binds.
+    (late / "input").write_text("mutated fixture\n")
+    tampered = Path(proposed["frozen"])
+    tampered.write_text(tampered.read_text().replace('"peak_rss_kib": 98304', '"peak_rss_kib": 983040'))
+    try:
+        contract_call(root, path, env, "approve " + proposed["challenge"])
+    except AssertionError as error:
+        assert "Frozen contract fixtures changed" in str(error), error
+    else:
+        raise AssertionError("a tampered frozen contract was approved")
+
+    late_again = json.loads(contract_call(root, path, env,
+                                          "propose .performance/late/contract.json " + revision))
+    try:
+        contract_call(root, path, env, "approve " + "0" * 64)
+    except AssertionError as error:
+        assert "stale or tampered" in str(error), error
+    else:
+        raise AssertionError("a wrong challenge approved the contract")
+    try:
+        contract_call(root, path, env, "propose .performance/late/contract.json deadbeef")
+    except AssertionError as error:
+        assert "revision unavailable" in str(error), error
+    else:
+        raise AssertionError("an unavailable revision was proposed")
+
+    (late / "input").write_bytes((PLUGIN / "evals/indexed-membership" / "input").read_bytes())
+    approved = contract_call(root, path, env, "approve " + late_again["challenge"])
+    assert approved == "Contract approved for " + original["id"], approved
+    adopted = json.loads((path / "task.json").read_bytes())
+    assert adopted["id"] == original["id"] and adopted["base"] == base
+    assert adopted["baselineHash"] == original["baselineHash"]
+    assert adopted["approvalHash"] == late_again["frozenHash"] and "baselineReceipt" not in adopted
+    assert {item.name: item.read_bytes() for item in path.glob("gate-*.json")} == receipts
+
+    baseline = subprocess.run([*command, "/deadlion verify"], cwd=source, env=options,
+                              capture_output=True, text=True, timeout=60)
+    assert baseline.returncode == 0, baseline.stderr[-1200:]
+    measured = json.loads((path / "task.json").read_bytes())
+    assert measured["baselineReceipt"], measured.get("designIssue")
+    assert measured["id"] == original["id"]
+
+    verified = subprocess.run([*command, "/deadlion verify"], cwd=source, env=options,
+                              capture_output=True, text=True, timeout=60)
+    assert verified.returncode == 0, verified.stderr[-1200:]
+    latest = max(path.glob("gate-*.json"), key=lambda item: item.stat().st_mtime_ns)
+    evidence = json.loads(latest.read_bytes())
+    assert evidence["status"] == "PASS", evidence
+    assert evidence["receiptScope"]["kind"] == "CHANGED_SCOPE"
+    assert evidence["baselineHash"] == original["baselineHash"]
+
+    # A fresh task on an unchanged checkout must never read as mission proof.
+    subprocess.run([*command, "/deadlion new"], cwd=source, env=options, capture_output=True, text=True, timeout=20)
+    fresh = run({}, "INCOMPLETE")
+    fresh_path = root / "state/deadlion" / fresh["task"]
+    assert fresh["task"] != original["id"]
+    fresh_task = json.loads((fresh_path / "task.json").read_bytes())
+    assert fresh_task["baselineHash"] != original["baselineHash"]
+    assert fresh["report"]["receiptScope"]["kind"] == "UNCHANGED_CHECKOUT"
+    fresh_receipt = max(fresh_path.glob("gate-*.json"), key=lambda item: item.stat().st_mtime_ns)
+    assert json.loads(fresh_receipt.read_bytes())["receiptScope"]["kind"] == "UNCHANGED_CHECKOUT"
 
 
 def budget_resume(root, server):
@@ -386,7 +652,8 @@ def verifier_upgrade(root, server):
                             text=True, capture_output=True, check=True, timeout=20)
     last = max(path.glob("gate-*.json"), key=lambda file: file.stat().st_mtime_ns)
     evidence = json.loads(last.read_bytes())
-    assert evidence["status"] == "NOT VERIFIED" and "verification inputs" in evidence["checks"][0]["reason"], result
+    assert evidence["status"] == "NOT VERIFIED" and \
+        "Protected verification input changed" in evidence["checks"][0]["reason"], result
     assert str(oracle) in evidence["checks"][0]["reason"] and "requalification" in evidence["checks"][0]["reason"]
     assert (path / "baseline.json").read_bytes() == baseline
 
@@ -474,6 +741,7 @@ if __name__ == "__main__":
                           ("replan", lambda root, server: campaign(root, server, True)),
                           ("dirty-checkpoint", lambda root, server: campaign(root, server, dirty=True)),
                           ("foreign-edit", lambda root, server: campaign(root, server, foreign=True)),
+                          ("candidate-bundle", bundle_campaign), ("late-contract", late_contract),
                           ("budget", budget_resume), ("native-goal", native_goal), ("import-recovery", import_recovery),
                           ("native-goal-scope-gap", lambda root, server: native_goal(root, server, True)),
                           ("native-goal-verifier-upgrade", lambda root, server: native_goal(root, server, verifier_changed=True)),

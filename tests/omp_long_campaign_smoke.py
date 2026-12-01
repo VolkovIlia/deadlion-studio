@@ -3,6 +3,7 @@ from http.server import HTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import queue
 import subprocess
 import tempfile
@@ -225,6 +226,89 @@ def capability_blocker(root, server):
     assert (directory / "final-receipt.json").is_file()
 
 
+def tool_blocker(root, server):
+    source, env, session = prepare(root, server)
+    binaries = root / "bin"
+    binaries.mkdir()
+    env["PATH"] = str(binaries) + os.pathsep + env["PATH"]
+    unrelated = binaries / "ast-grep"
+    unrelated.write_text("#!/bin/sh\nexit 0\n")
+    unrelated.chmod(0o755)
+    gate = {"name": "detekt gate", "type": "functional", "scope": ["candidate"], "argv": ["detekt", "--version"]}
+    other = checks_for("other.txt", 1)
+    Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": [gate, other]}))
+    plan = "# Tools\nGoal: Recover a missing verification tool\nStatus: approved\n\n"
+    plan += stage("T1", "candidate", "Verify the tool gate", "—", gate["name"]) + "\n"
+    plan += stage("T2", "other.txt", "Independent work", "—", other["name"])
+    (source / "plan.md").write_text(plan)
+    campaign_command(source, env, session, "/deadlion refactor start plan.md")
+    directory, = (p for p in (root / "state/deadlion/refactoring").iterdir() if p.is_dir())
+    original = json.loads((directory / "plan-state.json").read_bytes())
+    campaign_command(source, env, session, "/deadlion refactor run")
+    written = set()
+
+    def steps(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        identifier = json.loads(reservation.read_bytes())["id"]
+        if identifier == "T1" and "candidate" not in written:
+            written.add("candidate")
+            return write("candidate", "attempted\n")
+        if identifier == "T2" and "other" not in written:
+            written.add("other")
+            return write("other.txt", "independent\n")
+
+    def run(actions):
+        server.steps, server.context, server.calls = actions, [], 0
+        result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "120",
+                                 "Continue the approved engineering mission."],
+                                cwd=source, env=env, text=True, capture_output=True, timeout=130)
+        return json.loads(result.stdout), result.stderr[-1500:]
+
+    verdict, failure = run(steps)
+    assert verdict["state"] == "INCOMPLETE", (verdict, failure)
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["milestones"]["T1"] == "DEFERRED" and set(current["results"]) == {"T2"}, current
+    assert current["blockers"]["T1"]["tools"]["detekt"]["status"] == "unavailable", current["blockers"]
+    assert not list((directory / "reactivations").glob("*.json"))
+    deferral, = (json.loads(path.read_bytes()) for path in (directory / "deferrals").glob("*.json"))
+    assert deferral["tools"]["detekt"]["status"] == "unavailable"
+
+    shim = binaries / "detekt"
+    shim.write_text("#!/bin/sh\necho 'detekt 0.0.0'\n")
+    shim.chmod(0o755)
+    campaign_command(source, env, session, "/deadlion refactor run")
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["milestones"]["T1"] == "READY", current["milestones"]
+    reactivation, = (json.loads(path.read_bytes()) for path in (directory / "reactivations").glob("*.json"))
+    assert reactivation["changed"][0]["tools"] == ["detekt"], reactivation
+    assert reactivation["changed"][0]["paths"] == [], reactivation
+
+    def second(_step, _request):
+        reservation = directory / "active.json"
+        if not reservation.exists():
+            return
+        if json.loads(reservation.read_bytes())["id"] == "T1" and "verified" not in written:
+            written.add("verified")
+            return write("candidate", "verified\n")
+
+    verdict, failure = run(second)
+    assert verdict["state"] == "INCOMPLETE", (verdict, failure)
+    reason = verdict["report"]["failures"][0]["reason"]
+    assert "Verification inputs changed" in reason, reason
+    digest, = re.findall(r"requalify ([0-9a-f]{64})", reason)
+    campaign_command(source, env, session, "/deadlion requalify " + digest)
+    campaign_command(source, env, session, "/deadlion refactor verify")
+    current = json.loads((directory / "plan-state.json").read_bytes())
+    assert current["status"] == "COMPLETED" and set(current["results"]) == {"T1", "T2"}, current
+    assert current["id"] == original["id"] and current["baseline"] == original["baseline"]
+    assert (directory / "final-receipt.json").is_file()
+    final = json.loads((directory / "final-receipt.json").read_bytes())
+    assert final["status"] == "PASS", final
+    assert len(list((directory / "reactivations").glob("*.json"))) == 1
+
+
 def long_campaign(root, server, goal=False):
     source, env, session = prepare(root, server)
     checks = [checks_for(f"part-{n:02}.txt", 1) for n in range(1, 13)]
@@ -434,6 +518,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="deadlion-capability-blocker-") as directory:
             capability_blocker(Path(directory), server)
             print("PASSED reconsideration of a resolved capability blocker", flush=True)
+        with tempfile.TemporaryDirectory(prefix="deadlion-tool-blocker-") as directory:
+            tool_blocker(Path(directory), server)
+            print("PASSED reconsideration of a missing verification tool", flush=True)
         with tempfile.TemporaryDirectory(prefix="deadlion-unborn-") as directory:
             unborn_campaign(Path(directory), server)
             print("PASSED unborn campaign through first commit", flush=True)

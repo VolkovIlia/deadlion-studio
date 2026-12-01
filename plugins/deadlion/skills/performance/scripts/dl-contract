@@ -2,8 +2,50 @@
 """Validate the evidence fields of a performance-sensitive plan."""
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
+
+
+CLAIM_TEXT = ("claim_id", "query_semantics", "variant", "cost_unit", "preprocessing", "bound")
+
+
+def validate_claims(record):
+    claims = record.get("claims")
+    if claims is None:
+        return
+    if record["mode"] != "Research":
+        raise ValueError("claims require a Research contract")
+    if not isinstance(claims, list) or not claims:
+        raise ValueError("claims must be a nonempty list")
+    seen = set()
+    for claim in claims:
+        if not isinstance(claim, dict):
+            raise ValueError("each claim must be an object")
+        for key in CLAIM_TEXT:
+            if not isinstance(claim.get(key), str) or not claim[key].strip():
+                raise ValueError(f"claim {key} must be nonempty text")
+        if claim["claim_id"] in seen:
+            raise ValueError("duplicate claim_id: " + claim["claim_id"])
+        seen.add(claim["claim_id"])
+        dimensions = claim.get("dimensions")
+        if not isinstance(dimensions, list) or not dimensions or any(
+                not isinstance(name, str) or not name.strip() for name in dimensions):
+            raise ValueError("claim dimensions must be nonempty names")
+        if len(set(dimensions)) != len(dimensions):
+            raise ValueError("claim dimensions must be unique")
+        fixed = claim.get("fixed")
+        if not isinstance(fixed, dict) or not fixed or any(
+                type(value) not in (int, float) or not math.isfinite(value) for value in fixed.values()):
+            raise ValueError("claim fixed values must be finite numbers")
+        assumptions = claim.get("assumptions")
+        if not isinstance(assumptions, list) or not assumptions or any(
+                not isinstance(item, str) or not item.strip() for item in assumptions):
+            raise ValueError("claim assumptions must be nonempty statements")
+        for key in ("workload", "derivation"):
+            if key in claim and (not isinstance(claim[key], str) or not claim[key].strip() or
+                                 claim[key].startswith("/") or ".." in Path(claim[key]).parts):
+                raise ValueError(f"claim {key} must stay in the contract directory")
 
 
 def validate(record):
@@ -54,6 +96,7 @@ def validate(record):
     if "scaling" in record:
         from scaling import validate as validate_scaling
         validate_scaling(record["scaling"])
+    validate_claims(record)
     if "oracle" in record.get("benchmark", {}):
         from correctness import validate as validate_oracle
         validate_oracle(record["benchmark"]["oracle"])
