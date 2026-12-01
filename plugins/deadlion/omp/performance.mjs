@@ -154,8 +154,14 @@ export class EngineeringSession {
     }
     const task = await this.taskFor(ctx, "", false, true);
     if (command === "budget" || command.startsWith("budget ")) return this.changeBudget(task, key, command);
-    if (command.startsWith("requalify ")) return this.requalify(task, key, command.slice("requalify ".length).trim());
-    if (command.startsWith("contract ")) return this.contract(task, command.slice("contract ".length).trim());
+    if (command.startsWith("requalify ")) {
+      if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
+      return this.requalify(task, key, command.slice("requalify ".length).trim());
+    }
+    if (command.startsWith("contract ")) {
+      if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
+      return this.contract(task, command.slice("contract ".length).trim());
+    }
     if (command === "stop") {
       if (task && !terminal.has(task.state)) {
         task.state = "INCOMPLETE";
@@ -291,7 +297,8 @@ export class EngineeringSession {
     const current = ctx && this.active.get(this.session(ctx))?.signal;
     return current && signal ? AbortSignal.any([current, signal]) : current ?? signal;
   }
-  async fullCheck(task, signal, ctx) {
+  async fullCheck(task, signal, ctx, managed = false) {
+    if (!managed && currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
     this.verified.delete(task.id);
     if (ctx) task.enforcement = lifecycleContext(this.pi, ctx);
     signal = this.signal(ctx, signal);
@@ -573,14 +580,14 @@ export class EngineeringSession {
     const longGate = task.approved || Object.keys(baseline.files).some(p => /^\.performance\/.*\/contract\.json$/.test(p));
     if (ctx && !signal?.aborted && !exhausted(task) && (longGate ||
         task.last?.failures?.some(f => f.name === "verification interrupted"))) {
-      await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx), this.signal(ctx));
+      await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx, true), this.signal(ctx));
       return;
     }
     const report = await verify(task, signal, 20000, this.semanticProbe(task));
     if (ctx && !signal?.aborted && !exhausted(task) &&
         report.failures?.some(f => f.name === "verification interrupted")) {
       task.last = report;
-      await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx), this.signal(ctx));
+      await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx, true), this.signal(ctx));
       return;
     }
     return report;
