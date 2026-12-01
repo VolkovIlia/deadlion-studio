@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [engineering_smoke, engineering_evolution, autoresearch_smoke, refactoring_smoke, stability_smoke, recovery_smoke, long_campaign_smoke, lsp_matrix, rust_lsp_smoke, runtime_upgrade_smoke, moved_checkout_smoke]
+        scenario: [engineering_smoke, engineering_evolution, autoresearch_smoke, refactoring_smoke, stability_smoke, recovery_smoke, long_campaign_smoke, lsp_matrix, rust_lsp_smoke, storage_smoke, runtime_upgrade_smoke, moved_checkout_smoke]
         include:
           - version: 19.4.0
             sha256: 2f1c455f5c29d349608971fbb0f2b188e94868924fd447ef5107ac43209463f5
@@ -77,6 +77,9 @@ jobs:
           - {version: 19.3.0, scenario: rust_lsp_smoke}
           - {version: 19.2.1, scenario: rust_lsp_smoke}
           - {version: 19.2.0, scenario: rust_lsp_smoke}
+          - {version: 19.3.0, scenario: storage_smoke}
+          - {version: 19.2.1, scenario: storage_smoke}
+          - {version: 19.2.0, scenario: storage_smoke}
     steps:
       - uses: actions/checkout@v7.0.1
         with:

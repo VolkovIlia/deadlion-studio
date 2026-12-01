@@ -166,6 +166,18 @@ def child_evidence(process):
     return report
 
 
+def archive_failure(stage, code, stderr, fallback):
+    reason = stderr[-4000:] or fallback
+    result = {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
+              "stage": stage, "exitCode": code, "reason": reason, "stderr": stderr[-4000:]}
+    lower = reason.lower()
+    if "edquot" in lower or "disk quota exceeded" in lower:
+        result["errno"] = "EDQUOT"
+    elif "enospc" in lower or "no space left on device" in lower:
+        result["errno"] = "ENOSPC"
+    return result
+
+
 def storage_failure(stage, error):
     return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
             "stage": stage, "errno": errno.errorcode.get(error.errno, str(error.errno)),
@@ -179,16 +191,13 @@ def archive_revision(root, revision, tmp):
             stage = "archive_pack"
             packed = subprocess.run(["git", "archive", revision], cwd=root, stdout=archive, stderr=subprocess.PIPE)
             if packed.returncode:
-                return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
-                        "stage": stage, "exitCode": packed.returncode,
-                        "reason": packed.stderr.decode(errors="replace")[-4000:] or "archive creation failed"}
+                return archive_failure(stage, packed.returncode, packed.stderr.decode(errors="replace"),
+                                       "archive creation failed")
             stage = "archive_extract"
             archive.seek(0)
             unpack = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive, capture_output=True, text=True)
             if unpack.returncode:
-                return {"status": "NOT VERIFIED", "failureKind": "INFRASTRUCTURE",
-                        "stage": stage, "exitCode": unpack.returncode,
-                        "reason": unpack.stderr[-4000:] or "archive extraction failed"}
+                return archive_failure(stage, unpack.returncode, unpack.stderr, "archive extraction failed")
     except OSError as error:
         return storage_failure(stage, error)
 

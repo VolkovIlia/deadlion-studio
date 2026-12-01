@@ -83,14 +83,19 @@ def register_service(workdir):
     identifier=str(uuid.uuid4())
     name=service_name(token,identifier)
     path=directory/f"service-{identifier}.json"
-    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-    with os.fdopen(fd,"w") as stream:
-        json.dump(dict(token=token,boot=BOOT,identifier=identifier,unit=name,guard=guard),stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    parent=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
-    try: os.fsync(parent)
-    finally: os.close(parent)
+    temporary=directory/f".service-register-{identifier}"
+    try:
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,"w") as stream:
+            json.dump(dict(token=token,boot=BOOT,identifier=identifier,unit=name,guard=guard),stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+        parent=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+        try: os.fsync(parent)
+        finally: os.close(parent)
+    finally:
+        temporary.unlink(missing_ok=True)
     return name,path,[str(directory),token,identifier]
 
 

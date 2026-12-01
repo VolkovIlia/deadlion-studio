@@ -700,7 +700,11 @@ async function record(checks, options, name, argv, json, env = process.env, cwd)
   try { result = await execute(argv, { ...execution, env, cwd: cwd ?? execution.cwd }); }
   catch (error) {
     if (execution.signal?.aborted) throw error;
-    checks.push({ name, status: "NOT VERIFIED", data: { stdout: "", stderr: "" }, reason: error.message });
+    const infrastructure = ["EDQUOT","ENOSPC"].includes(error.code) ||
+      /EDQUOT|ENOSPC|disk quota exceeded|no space left on device|owned verifier scratch cleanup pending/i.test(error.message);
+    checks.push({ name, status: "NOT VERIFIED", data: { stdout: "", stderr: "",
+      ...(infrastructure && {failureKind:"INFRASTRUCTURE",stage:"scratch_supervision",errno:error.code}) },
+      reason: error.message });
     return "NOT VERIFIED";
   }
   const check = commandEvidence(name, result, json);
