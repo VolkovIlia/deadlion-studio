@@ -40,7 +40,8 @@ export async function reusableReceipt(task, report, signal, allowIncomplete = fa
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);
-    await revalidateContractReuse(task,evidence,await snapshot(task.cwd,options),tools,options);
+    if (evidence.checks.some(check => check.reusedEvidence))
+      await revalidateContractReuse(task,evidence,await snapshot(task.cwd,options),tools,options);
     return !signal?.aborted && evidence.verificationContext === verificationContext(task) &&
       evidence.toolIdentity === toolIdentity(tools);
   } catch {

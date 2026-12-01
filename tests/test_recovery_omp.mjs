@@ -532,3 +532,48 @@ test("an arbitrary approved missing executable reactivates only its eligible mil
   await reconsiderDeferred(directory,ctx.cwd);
   assert.deepEqual((await read(state(directory))).milestones,{T1:"READY",T2:"CANCELLED"});
 });
+
+
+test("legacy integration resumes after real home and custom profile configuration repairs", async t => {
+  const ctx = await structuralFixture(t);
+  const home = await mkdtemp(join(tmpdir(), "deadlion-profile-"));
+  const old = Object.fromEntries(["HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR"].map(key => [key, process.env[key]]));
+  t.after(async () => {
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+  const user = join(home, ".omp", "agent");
+  const config = join(home, "custom-config");
+  const profile = join(home, "custom-profile");
+  Object.assign(process.env, { HOME: home, PI_CONFIG_DIR: config, PI_CODING_AGENT_DIR: profile });
+  for (const dir of [user, join(config, "agent"), profile]) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "lsp.json"), '{"servers":{}}');
+  }
+  const task = await openTask(ctx, "Repair configuration without resetting the mission.");
+  const baseline = await read(join(task.directory, "baseline.json"));
+  const { id, baselineHash, analysisMs } = task;
+  task.tools.integration = "legacy-integration";
+  task.semantic = { "module.py": { status: "FAIL", sourceHash: "old" } };
+  await writeFile(join(user, "lsp.json"), '{"servers":{"one":{}}}');
+  await writeFile(join(config, "agent", "lsp.json"), '{"servers":{"two":{}}}');
+  await rm(join(profile, "lsp.json"));
+  const loaded = await verifyToolInputs(task, {});
+  assert.notEqual(loaded.integration, "legacy-integration");
+  assert.equal(task.tools.integration, "legacy-integration");
+  assert.equal(task.id, id);
+  assert.equal(task.baselineHash, baselineHash);
+  assert.equal(task.analysisMs, analysisMs);
+  assert.deepEqual(await read(join(task.directory, "baseline.json")), baseline);
+  assert.equal(task.semantic["module.py"].required, true);
+  assert.equal(task.semantic["module.py"].sourceHash, undefined);
+  assert.deepEqual(new Set(task.inputRevisions.at(-1).changedInputs), new Set([
+    join(user, "lsp.json"), join(config, "agent", "lsp.json"), join(profile, "lsp.json")
+  ]));
+  assert.equal(task.inputRevisions.at(-1).after.integration, loaded.integration);
+  await verifyToolInputs(task, {});
+  assert.equal(task.inputRevisions.length, 1);
+});

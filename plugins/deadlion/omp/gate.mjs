@@ -649,7 +649,7 @@ export async function verifyToolInputs(task, options) {
     if (protectedInputs.length)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
-    const configs = new Set(tools.configs ?? []);
+    const configs = new Set([...(task.tools.configs ?? []), ...(tools.configs ?? [])]);
     const benign = changedInputs.every(path => configs.has(path)) &&
       JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
     if (tools.core !== task.tools.core || !benign) {

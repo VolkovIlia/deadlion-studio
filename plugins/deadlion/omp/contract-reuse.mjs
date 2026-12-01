@@ -40,6 +40,7 @@ async function projectExclusions(task, options) {
   const names = await git("ls-tree","-rz","--name-only",task.base,"--",".performance");
   if (names.code) return [];
   const paths = names.stdout.split("\0").filter(path=>/^\.performance\/.+\/contract\.json$/.test(path));
+  if (!paths.length) return undefined;
   let common;
   for (const path of paths) {
     const value = await git("show",task.base+":"+path);
@@ -64,6 +65,7 @@ export async function contractIdentity(task, current, tools, name, argv, env, op
     exclusions = reviewedExclusions(contract,root,source);
   } else if (name === "approved contracts") exclusions = await projectExclusions(task,options);
   else return;
+  if (exclusions === undefined) return;
   return scopedContractIdentity(task,current,tools,name,argv,env,exclusions);
 }
 
