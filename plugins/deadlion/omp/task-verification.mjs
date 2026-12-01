@@ -12,7 +12,7 @@ import { advanceMission, continueAfterFailure, startMission } from "./mission.mj
 import { completeMilestone } from "./refactor.mjs";
 import { recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
-import { cancelOperation, collectOperation, operationStatus, startOperation } from "./operations.mjs";
+import { cancelOperation, collectOperation, currentOperation, operationStatus, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { outcome } from "./task-input.mjs";
 
@@ -41,9 +41,9 @@ export async function measureOriginalBaseline(task, signal) {
   try {
     if (!original.base) throw new Error("the original revision is not committed");
     const packed = await execute(["git", "archive", "--format=tar", "-o", archive, original.base],
-      { cwd: task.root, timeout: 20000 });
+      { cwd: task.root, signal, timeout: Math.min(20000, timeLeft(task)) });
     if (packed.code) throw new Error("the original revision is unavailable");
-    const unpacked = await execute(["tar", "-xf", archive, "-C", directory], { timeout: 20000 });
+    const unpacked = await execute(["tar", "-xf", archive, "-C", directory], { signal, timeout: Math.min(20000, timeLeft(task)) });
     if (unpacked.code) throw new Error("the original revision could not be reconstructed");
     const tree = await snapshot(directory);
     const matches = Object.keys(original.files).length === Object.keys(tree.files).length &&
@@ -70,6 +70,7 @@ export async function measureOriginalBaseline(task, signal) {
     await persist(task);
     return { status: data.status, receipt, purpose: "original-revision baseline", scaling: scalingSummary(data) };
   } catch (error) {
+    if (signal?.aborted) throw error;
     task.designIssue = "Comparative baseline unavailable at the original revision; " +
       "an absolute approved workload can verify current behavior only.";
     task.comparativeIssue = error.message;
@@ -114,7 +115,8 @@ export function registerVerifier(pi, controller) {
   pi.registerTool({
     name: "deadlion_verify", label: "Deadlion verification",
     description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a project-relative Markdown plan path (path, or plan as an alias). verify advances a passing milestone, defer selects independent work, replan adds prerequisites, characterize_imports prepares a native import test check, and operation starts, polls, collects or cancels an approved long measurement (op, id).",
-    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports"]).optional(),
+    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports", "operation"]).optional(),
+      op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
     async execute(_id, args, signal, _update, ctx) {
@@ -133,7 +135,8 @@ export function registerVerifier(pi, controller) {
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
-    case "operation": return operation(task, args);
+    case "operation": return operation(controller, task, ctx, args, missionSignal);
+    // Do not race a second verifier against the running job.
     case "campaign": return result({ next: await startMission(controller, task, ctx, campaignPlanPath(args), signal) });
     case "replan": return replan(controller, task, ctx, args, signal);
     case "defer": return defer(controller, task, ctx, signal);
@@ -143,6 +146,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
       return result(check);
     }
     default: {
+      if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
       if (args.action === "import_receipt") attachFunctionalReceipt(task, args.receipt);
       let report;
       try {
@@ -175,13 +179,18 @@ async function pending(task, reason) {
     guidance: "Local tool call interrupted. Keep the mission; resume using the approved long-operation route." });
 }
 
-async function operation(task, args) {
+async function operation(controller, task, ctx, args, missionSignal) {
   const op = args.op ?? "status";
-  if (op === "start") return result({ next: await startOperation(task) });
+  if (op === "start") return result({ status: "NOT VERIFIED", operation:
+    await startOperation(task, signal => controller.fullCheck(task, signal, ctx), missionSignal) });
   if (!args.id) throw new Error("Provide the operation identity");
   if (op === "status") return result(await operationStatus(task, args.id));
   if (op === "cancel") return result({ cancelled: await cancelOperation(task, args.id) });
-  return result(await collectOperation(task, args.id));
+  if (op !== "collect") throw new Error("Unknown operation action");
+  const report = await collectOperation(task, args.id);
+  if (report.status === "PASS" && task.refactor && task.autonomous)
+    return result({ ...report, next: await advanceVerified(controller, task, ctx, report, missionSignal) });
+  return result(report);
 }
 
 export function campaignPlanPath(args) {
