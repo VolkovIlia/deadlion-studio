@@ -83,7 +83,7 @@ test("protected verification inputs cannot be silently requalified", async t => 
   const task = await openTask(ctx, "Verify protected input.");
   await writeFile(join(ctx.cwd, "oracle.txt"), "changed\n");
   await assert.rejects(verifyToolInputs(task, {}), error =>
-    error.message.includes("oracle.txt") && error.message.includes("explicit approval"));
+    error.message.includes("oracle.txt") && error.message.includes("requalification is blocked"));
   assert.equal(task.inputRevisions, undefined);
 });
 
@@ -172,9 +172,9 @@ test("only a changed recorded blocker reactivates an eligible deferred milestone
   const task = { policy: { checks: [{ name: "suite", argv: ["python3", "-c", "read()", "settings.txt"] }] },
     last: { failures: [{ name: "plan: suite", reason: "No such file: settings.txt" }] } };
   let tree = await snapshot(ctx.cwd);
-  const inputs = blockerInputs(task, tree);
-  assert.deepEqual(inputs, { "settings.txt": null });
-  const blocker = { record: "deferrals/original.json", inputs };
+  const observed = blockerInputs(task, tree);
+  assert.deepEqual(observed, { inputs: { "settings.txt": null }, tools: {} });
+  const blocker = { record: "deferrals/original.json", ...observed };
   const current = { id: "campaign", root: ctx.cwd, status: "ACTIVE", checkpoint: digest(JSON.stringify(tree)), results: {},
     steps: { T1: { id: "T1", depends: [] }, T2: { id: "T2", depends: [] },
       T3: { id: "T3", depends: ["T1"] } },
@@ -202,10 +202,10 @@ test("missing check inputs are recorded relative to the check working directory"
   const task = { policy: { checks: [
     { name: "suite", cwd: "worker", argv: ["python3", "-c", "read()", "settings.txt"] },
   ] }, last: { failures: [{ name: "plan: suite", reason: "No such file: settings.txt" }] } };
-  assert.deepEqual(blockerInputs(task, { files: {} }), { "worker/settings.txt": null });
+  assert.deepEqual(blockerInputs(task, { files: {} }).inputs, { "worker/settings.txt": null });
   task.policy.checks[0].argv[3] = "../other.txt";
   task.last.failures[0].reason = "No such file: ../other.txt";
-  assert.deepEqual(blockerInputs(task, { files: {} }), {});
+  assert.deepEqual(blockerInputs(task, { files: {} }).inputs, {});
 });
 
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {

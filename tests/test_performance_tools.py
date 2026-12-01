@@ -207,3 +207,102 @@ def test_load_checks_every_response(tmp_path):
     assert 0 < latency["p50"] <= latency["p95"] <= latency["p99"]
     code, result = run_tool("dl-perf", *flags, "echo", "incorrect")
     assert code != 0 and result["status"] == "NOT VERIFIED"
+
+def test_gate_produces_measured_algorithmic_evidence(tmp_path):
+    source = TOOLS.parents[2] / "evals/indexed-membership"
+    contract = tmp_path / "contract.json"
+    for path in ("contract.json", "input", "expected", "scan.py", "indexed.py"):
+        (tmp_path / path).write_bytes((source / path).read_bytes())
+    contract = tmp_path / "contract.json"
+    code, report = run_tool("dl-perf-gate", contract)
+    assert (code, report["status"]) == (0, "VERIFIED"), report
+    assert report["input_sha256"] and report["median_ratio"] is not None
+
+def claim_record(**overrides):
+    record = {"mode": "Research", "problem": "Prefix and substring lookup cost", "input_dimensions": "n keys",
+              "scale": "n up to 1e6", "distribution": "Uniform ASCII", "constraints": "Deterministic",
+              "alternatives": [
+                  {"algorithm": "prefix", "time": "O(k) per probe", "space": "O(n) trie",
+                   "assumptions": "Bounded key length k"},
+                  {"algorithm": "substring", "time": "O(nk)", "space": "O(n) suffixes",
+                   "assumptions": "Suffix construction amortized"}],
+              "choice": "prefix", "invariant": "Probe count matches hits", "oracle": "Exact hit count",
+              "workload": "input", "build": "Same interpreter", "verify": "Run the gate",
+              "computational_model": "Trie traversal cost", "lower_bound": "Omega(k) per probe",
+              "budget": {"peak_rss_kib": 98304},
+              "benchmark": {"baseline": ["cat", "input"], "candidate": ["cat", "expected"],
+                            "expected": "expected"},
+              "claims": [{"claim_id": "prefix-probe", "query_semantics": "exact prefix membership",
+                          "variant": "prefix", "dimensions": ["n"], "cost_unit": "probe",
+                          "fixed": {"key_length": 8}, "assumptions": ["Bounded key length"],
+                          "preprocessing": "Build the trie once", "bound": "O(k) per probe",
+                          "workload": "input"}]}
+    record.update(overrides)
+    return record
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda claim: claim.pop("bound"),
+    lambda claim: claim.update(dimensions=[]),
+    lambda claim: claim.update(fixed={"key_length": float("inf")}),
+    lambda claim: claim.update(assumptions=[]),
+    lambda claim: claim.update(dimensions=["n", "n"]),
+    lambda claim: claim.update(workload="../escape"),
+])
+def test_malformed_claims_are_rejected(tmp_path, mutate):
+    record = claim_record()
+    mutate(record["claims"][0])
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps(record))
+    code, report = run_tool("dl-contract", contract)
+    assert (code, report["status"]) == (2, "NOT VERIFIED")
+
+
+def test_claims_require_a_research_contract(tmp_path):
+    record = claim_record(mode="Performance")
+    for key in ("computational_model", "lower_bound"):
+        record.pop(key)
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps(record))
+    code, report = run_tool("dl-contract", contract)
+    assert code == 2 and "Research" in report["reason"]
+
+
+def test_duplicate_claim_identities_are_rejected(tmp_path):
+    record = claim_record()
+    record["claims"].append(dict(record["claims"][0]))
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps(record))
+    code, report = run_tool("dl-contract", contract)
+    assert code == 2 and "duplicate claim_id" in report["reason"]
+
+
+def test_fixed_size_workload_never_certifies_a_claim(tmp_path):
+    source = TOOLS.parents[2] / "evals/indexed-membership"
+    record = claim_record(budget={"peak_rss_kib": 98304})
+    (tmp_path / "input").write_text("x\n")
+    (tmp_path / "expected").write_text("x\n")
+    record["benchmark"] = {"baseline": ["cat", "input"], "candidate": ["cat", "input"],
+                           "expected": "expected"}
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps(record))
+    code, report = run_tool("dl-perf-gate", contract)
+    assert code == 0 and report["status"] == "VERIFIED", report
+    assert report["claims"] == [{"claim_id": "prefix-probe", "status": "NOT VERIFIED"}]
+
+
+def test_held_out_sweep_supports_a_matching_claim(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    claim_status = runpy.run_path(str(TOOLS / "scale_report.py"))["claim_status"]
+    (tmp_path / "input").write_text("held-out\n")
+    claim = claim_record()["claims"][0]
+    evidence = {"status": "MEASURED", "correctness": "VERIFIED",
+                "settings": {"dimensions": {"n": [10, 100, 1000]}},
+                "trusted_inputs": {"input": __import__("hashlib").sha256(b"held-out\n").hexdigest()}}
+    assert claim_status(claim, evidence, tmp_path) == "EMPIRICALLY SUPPORTED"
+    assert claim_status(claim, None, tmp_path) == "NOT VERIFIED"
+    assert claim_status(claim, {**evidence, "status": "INCONCLUSIVE"}, tmp_path) == "NOT VERIFIED"
+    assert claim_status(claim, {**evidence, "settings": {"dimensions": {"m": [1]}}}, tmp_path) == "NOT VERIFIED"
+    assert claim_status(claim, {**evidence, "trusted_inputs": {"input": "0" * 64}}, tmp_path) == "NOT VERIFIED"
+    (tmp_path / "derivation.md").write_text("Operator derivation\n")
+    assert claim_status({**claim, "derivation": "derivation.md"}, None, tmp_path) == "REVIEWED DERIVATION"

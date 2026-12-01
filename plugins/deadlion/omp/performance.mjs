@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { commands } from "./commands.mjs";
-import { join } from "node:path";
-import { incremental, openTask, persist, read, restoreTask, resumeTask, save, stateHome } from "./evidence.mjs";
+import { mkdir, readFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import { approvalHash, contractChallenge, digest, freezeInputs, incremental, inventory, openTask, persist, read,
+  restoreTask, resumeTask, save, scripts, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
+import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
 import { design, permitsDesignTool } from "./design.mjs";
 import { semgrepResult } from "./semgrep.mjs";
-import { verify, verifyToolInputs } from "./gate.mjs";
+import { requalificationDigest, verify, verifyToolInputs } from "./gate.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
@@ -16,6 +19,7 @@ import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
+import { stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -134,10 +138,13 @@ export class EngineeringSession {
     }
     const task = await this.taskFor(ctx, "", false, true);
     if (command === "budget" || command.startsWith("budget ")) return this.changeBudget(task, key, command);
+    if (command.startsWith("requalify ")) return this.requalify(task, key, command.slice("requalify ".length).trim());
+    if (command.startsWith("contract ")) return this.contract(task, command.slice("contract ".length).trim());
     if (command === "stop") {
       if (task && !terminal.has(task.state)) {
         task.state = "INCOMPLETE";
         task.last = { status: "NOT VERIFIED", reason: "Stopped by the operator" };
+        await stopOperations(task).catch(() => {});
         this.release(ctx, task);
         ctx.abort?.();
         await outcome(task, ctx);
@@ -155,6 +162,92 @@ export class EngineeringSession {
     if (command !== "new" && !task) throw new Error("No engineering task to " + command);
     this.select(key, command);
     return `Next prompt will ${command === "new" ? "start a new task" : command + " the task"}.`;
+  }
+
+  // Operator-only: a contract that arrives after edits is frozen at a reviewed
+  // revision, then adopted by an explicit challenge the model cannot mint.
+  async contract(task, value) {
+    if (!task) throw new Error("No engineering task for a contract");
+    const [operation, ...words] = value.split(/\s+/);
+    if (operation === "propose") {
+      if (task.refactor || task.refactorFinal) throw new Error("Adopt a contract before starting a campaign");
+      if (!words[0]) throw new Error("Provide the contract path to propose");
+      const path = resolve(task.cwd, words[0]);
+      const revision = words[1] ?? task.base;
+      if (!revision) throw new Error("The original revision is unknown; name a reviewed commit");
+      const resolved = await execute(["git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
+        { cwd: task.root, timeout: 5000 });
+      if (resolved.code) throw new Error("approved contract revision unavailable");
+      const directory = join(task.directory, "contracts", randomUUID());
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const frozen = await freezeInputs(task, path, directory, resolved.stdout.trim());
+      const proposal = { path: relative(task.root, path), revision: resolved.stdout.trim(), directory,
+        frozen: frozen.path, frozenHash: frozen.hash, reason: "Late contract adoption" };
+      task.contractProposal = proposal;
+      await persist(task);
+      return JSON.stringify({ ...proposal, challenge: contractChallenge(task, proposal) });
+    }
+    if (operation === "approve") {
+      const proposal = task.contractProposal;
+      if (!proposal) throw new Error("No contract proposal to approve");
+      if (!words[0]) throw new Error("Provide the contract challenge to approve");
+      if (contractChallenge(task, proposal) !== words[0])
+        throw new Error("Contract challenge is stale or tampered");
+      if (await approvalHash({ directory: proposal.directory }) !== proposal.frozenHash)
+        throw new Error("Frozen contract fixtures changed");
+      const check = await execute([join(scripts, "dl-contract"), proposal.frozen], { cwd: task.root, timeout: 5000 });
+      if (check.code) throw new Error("dl-contract: " + String(check.stdout || check.stderr).slice(0, 350));
+      task.contract = proposal.path;
+      task.approved = proposal.frozen;
+      task.approvalHash = proposal.frozenHash;
+      task.approvalDirectory = join(proposal.directory, "approved");
+      delete task.contractProposal;
+      delete task.baselineReceipt;
+      delete task.designIssue;
+      await persist(task);
+      return "Contract approved for " + task.id;
+    }
+    throw new Error("Use contract propose <path> [revision] or contract approve <challenge>.");
+  }
+
+  // Operator-only: a reviewed tool or configuration change replaces the pinned
+  // inputs while the original baseline and every earlier receipt stay intact.
+  async requalify(task, key, challenge) {
+    if (!task) throw new Error("No engineering task to requalify");
+    if (this.active.has(key)) throw new Error("Stop the active turn before requalifying");
+    if (!challenge) throw new Error("Provide the requalification digest reported by the failed verification");
+    const observed = await inventory(task.root, task.policy);
+    const before = task.tools.inputs ?? {};
+    const after = observed.inputs ?? {};
+    const changedInputs = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter(path => JSON.stringify(before[path]) !== JSON.stringify(after[path]));
+    if (requalificationDigest(task, observed, changedInputs) !== challenge)
+      throw new Error("Requalification challenge is stale. Verify again for the current digest.");
+    const guarded = new Set(task.tools.protected ?? observed.protected ?? []);
+    const protectedInputs = changedInputs.filter(path => guarded.has(path));
+    if (protectedInputs.length)
+      throw new Error("Protected verification input changed: " + protectedInputs.join(", "));
+    if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
+      throw new Error("operator policy changed");
+    if (task.approved && task.approvalHash !== await approvalHash(task)) throw new Error("approved fixtures changed");
+    const baseline = await read(join(task.directory, "baseline.json"));
+    if (baseline.root !== task.root || digest(JSON.stringify(baseline)) !== task.baselineHash)
+      throw new Error("baseline receipt changed");
+    task.originalTools ??= task.tools;
+    task.inputRevisions = [...task.inputRevisions ?? [], { before: task.tools, after: observed, changedInputs,
+      cause: "operator requalification", at: Date.now() }];
+    task.tools = observed;
+    delete task.baselineReceipt;
+    if (observed.core !== task.originalTools.core || observed.integration !== task.originalTools.integration)
+      task.designIssue = await design(task);
+    this.verified.delete(task.id);
+    for (const item of Object.values(task.semantic ?? {})) {
+      if (item.status === "FAIL") item.required = true;
+      delete item.sourceHash;
+    }
+    delete task.semgrep;
+    await persist(task);
+    return `${task.id} · requalified ${changedInputs.length} verification inputs`;
   }
 
   async changeBudget(task, key, command) {
@@ -186,7 +279,8 @@ export class EngineeringSession {
     signal = this.signal(ctx, signal);
     const reason = exhausted(task);
     if (reason) throw new Error(reason);
-    const baseline = task.designIssue?.startsWith("Run deadlion_verify") && !task.baselineReceipt;
+    const baseline = !task.baselineReceipt && (task.designIssue?.startsWith("Run deadlion_verify") ||
+      task.approved && task.mode !== "Standard");
     if (baseline) return measureBaseline(task, signal);
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
     task.last = report;
@@ -342,6 +436,7 @@ export class EngineeringSession {
   }
 
   async pauseForBudget(task, ctx, reason) {
+    await stopOperations(task).catch(() => {});
     task.state = "INCOMPLETE";
     task.last = { status: "NOT VERIFIED", reason };
     try { await outcome(task, ctx); } finally { ctx.abort?.(); }
@@ -370,6 +465,7 @@ export class EngineeringSession {
     this.selections.delete(key);
     this.nativeGoals.delete(key);
     this.blockingContinuations.delete(key);
+    await stopOperations(task).catch(() => {});
     await parkMilestone(task);
     if (task && !terminal.has(task.state)) await persist(task);
   }

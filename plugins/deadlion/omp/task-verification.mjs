@@ -1,3 +1,5 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execute } from "./process.mjs";
 import { digest, persist, read, save, scripts, snapshot } from "./evidence.mjs";
@@ -10,6 +12,7 @@ import { advanceMission, continueAfterFailure, startMission } from "./mission.mj
 import { completeMilestone } from "./refactor.mjs";
 import { recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
+import { cancelOperation, collectOperation, operationStatus, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { outcome } from "./task-input.mjs";
 
@@ -29,12 +32,61 @@ export async function reusableReceipt(task, report, signal) {
   }
 }
 
+// A contract adopted after edits cannot be measured on the current checkout, so
+// the approved revision is reconstructed instead of relaxing the guard.
+export async function measureOriginalBaseline(task, signal) {
+  const original = await read(join(task.directory, "baseline.json"));
+  const directory = await mkdtemp(join(tmpdir(), "deadlion-original-"));
+  const archive = directory + ".tar";
+  try {
+    if (!original.base) throw new Error("the original revision is not committed");
+    const packed = await execute(["git", "archive", "--format=tar", "-o", archive, original.base],
+      { cwd: task.root, timeout: 20000 });
+    if (packed.code) throw new Error("the original revision is unavailable");
+    const unpacked = await execute(["tar", "-xf", archive, "-C", directory], { timeout: 20000 });
+    if (unpacked.code) throw new Error("the original revision could not be reconstructed");
+    const tree = await snapshot(directory);
+    const matches = Object.keys(original.files).length === Object.keys(tree.files).length &&
+      Object.entries(original.files).every(([path, [, fingerprint]]) =>
+        JSON.stringify(tree.files[path]?.[1]) === JSON.stringify(fingerprint));
+    if (!matches) throw new Error("the original revision does not reproduce the approved baseline");
+    const started = Date.now();
+    let result;
+    try {
+      result = await execute([join(scripts, "dl-perf-gate"), task.approved, "--isolated",
+        "--candidate-dir", directory],
+      { cwd: task.root, signal, timeout: Math.min(operationTimeout(task), timeLeft(task, started)) });
+    } finally {
+      chargeAnalysis(task, started);
+      await persist(task);
+    }
+    const data = JSON.parse(result.stdout);
+    const receipt = join(task.directory, "initial-measurement.json");
+    await save(receipt, data);
+    if (!["VERIFIED", "PERFORMANCE REGRESSION"].includes(data.status))
+      throw new Error("baseline: " + data.status);
+    task.baselineReceipt = receipt;
+    task.designIssue = await design(task);
+    await persist(task);
+    return { status: data.status, receipt, purpose: "original-revision baseline", scaling: scalingSummary(data) };
+  } catch (error) {
+    task.designIssue = "Comparative baseline unavailable at the original revision; " +
+      "an absolute approved workload can verify current behavior only.";
+    task.comparativeIssue = error.message;
+    await persist(task);
+    return { status: "NOT VERIFIED", purpose: "original-revision baseline", reason: error.message };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(archive, { force: true });
+  }
+}
+
 export async function measureBaseline(task, signal) {
   const original = await read(join(task.directory, "baseline.json"));
   await verifyToolInputs(task, { signal });
   const current = await snapshot(task.cwd);
   if (digest(JSON.stringify(original.files)) !== digest(JSON.stringify(current.files)))
-    throw new Error("baseline measurement needs the original working tree");
+    return measureOriginalBaseline(task, signal);
   const started = Date.now();
   let result;
   try {
@@ -61,7 +113,7 @@ export function registerVerifier(pi, controller) {
   const running = new WeakSet();
   pi.registerTool({
     name: "deadlion_verify", label: "Deadlion verification",
-    description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a project-relative Markdown plan path (path, or plan as an alias). verify advances a passing milestone, defer selects independent work, replan adds prerequisites, and characterize_imports prepares a native import test check.",
+    description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a project-relative Markdown plan path (path, or plan as an alias). verify advances a passing milestone, defer selects independent work, replan adds prerequisites, characterize_imports prepares a native import test check, and operation starts, polls, collects or cancels an approved long measurement (op, id).",
     parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports"]).optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
@@ -71,15 +123,17 @@ export function registerVerifier(pi, controller) {
       if (!task) throw new Error("There is no available Deadlion baseline. Continue with native OMP tools.");
       if (running.has(task)) throw new Error("An engineering check is already running for this task.");
       running.add(task);
-      try { return await runVerifier(controller, task, ctx, args ?? {}, signal); }
+      const missionSignal = controller.signal(ctx);
+      try { return await runVerifier(controller, task, ctx, args ?? {}, signal, missionSignal); }
       finally { running.delete(task); }
     },
   });
 }
 
-async function runVerifier(controller, task, ctx, args, signal) {
+async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
+    case "operation": return operation(task, args);
     case "campaign": return result({ next: await startMission(controller, task, ctx, campaignPlanPath(args), signal) });
     case "replan": return replan(controller, task, ctx, args, signal);
     case "defer": return defer(controller, task, ctx, signal);
@@ -90,7 +144,15 @@ async function runVerifier(controller, task, ctx, args, signal) {
     }
     default: {
       if (args.action === "import_receipt") attachFunctionalReceipt(task, args.receipt);
-      const report = await controller.fullCheck(task, signal, ctx);
+      let report;
+      try {
+        report = await controller.fullCheck(task, signal, ctx);
+      } catch (error) {
+        if (!signal?.aborted || missionSignal?.aborted) throw error;
+        return pending(task, error.message);
+      }
+      if (report.status === "CANCELLED" && !missionSignal?.aborted)
+        return pending(task, "Local tool call cancelled");
       const { status, receipt, scaling, failures, receiptNotes } = report;
       let next;
       if (status === "PASS" && task.refactor && task.autonomous) {
@@ -101,6 +163,25 @@ async function runVerifier(controller, task, ctx, args, signal) {
       return result({ status, receipt, scaling, guidance, failures: failures?.slice(0, 5), receiptNotes, next });
     }
   }
+}
+
+// A local tool-call interruption keeps the mission: the approved long-operation
+// route resumes it instead of reporting a verified or a lost result.
+async function pending(task, reason) {
+  task.lastOperation = { status: "NOT VERIFIED", state: "INTERRUPTED",
+    kind: task.baselineReceipt ? "verification" : "baseline", task: task.id, at: Date.now(), reason };
+  await persist(task);
+  return result({ status: "NOT VERIFIED", operation: task.lastOperation,
+    guidance: "Local tool call interrupted. Keep the mission; resume using the approved long-operation route." });
+}
+
+async function operation(task, args) {
+  const op = args.op ?? "status";
+  if (op === "start") return result({ next: await startOperation(task) });
+  if (!args.id) throw new Error("Provide the operation identity");
+  if (op === "status") return result(await operationStatus(task, args.id));
+  if (op === "cancel") return result({ cancelled: await cancelOperation(task, args.id) });
+  return result(await collectOperation(task, args.id));
 }
 
 export function campaignPlanPath(args) {

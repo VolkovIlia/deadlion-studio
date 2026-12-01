@@ -95,7 +95,9 @@ export function coverageFor(area, checks) {
     if (check.status !== "PASS" || !claim || !["functional", "oracle", "artifact"].includes(claim.type)) return [];
     return [{ ...claim, evidenceCheck: check }];
   });
-  return area.filter(row => !documentation(row.path)).map(row => {
+  // Approved contract evidence is policy, not mission code: it is frozen and
+  // bound by its own approval hash, so it never needs functional coverage.
+  return area.filter(row => !documentation(row.path) && !/^\.performance\//.test(row.path)).map(row => {
     const applicable = claims.filter(claim =>
       (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") ||
         /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&

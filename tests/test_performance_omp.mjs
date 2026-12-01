@@ -103,6 +103,16 @@ test("algorithmic finding escalates Standard mode and routes to executable check
   const remaining = algorithmicDisposition(two, "NOT APPLICABLE", covered);
   assert.deepEqual(remaining.map(check => check.name), ["algorithmic disposition b.rs:r:clone"]);
 
+  // A check that ran but produced no measurement discharges nothing.
+  const unmeasured = [{ status: "PASS", coverage: { type: "algorithmic", findings: ["a.rs:r:rebuild"],
+    paths: ["a.rs"], dimension: "n", resolution: "NOT VERIFIED" } }];
+  assert.deepEqual(algorithmicDisposition(two, "NOT APPLICABLE", unmeasured).map(check => check.name),
+    ["algorithmic disposition a.rs:r:rebuild", "algorithmic disposition b.rs:r:clone"]);
+  const failed = [{ status: "FAIL", coverage: { type: "algorithmic", findings: ["a.rs:r:rebuild"],
+    paths: ["a.rs"], dimension: "n", resolution: "VERIFIED" } }];
+  assert.deepEqual(algorithmicDisposition(two, "NOT APPLICABLE", failed).map(check => check.name),
+    ["algorithmic disposition a.rs:r:rebuild", "algorithmic disposition b.rs:r:clone"]);
+
   const cheap = { root: cwd, mode: "Standard", route: { mode: "Standard" } };
   const ignored = escalateAlgorithmic(cheap, [{ name: "dl-analyze", data: { diagnostics: [
     { file: join(cwd, "src/app.rs"), rule: "dl-rust-loop-clone", category: "performance", evidenceLevel: "HEURISTIC" },
@@ -120,7 +130,7 @@ test("stateful pipeline requires invariant evidence, not a positive-only test", 
     "enum State { A, B }\nfn run() { loop { match state { _ => {} } } }\n");
   const risk = await invariantRisk({ root: cwd }, ["src/engine.rs"]);
   assert.deepEqual(risk, [{ path: "src/engine.rs", classes: ["state machine"],
-    obligations: ["terminal_state_absorption"] }]);
+    obligations: ["terminal_state_absorption"], evidence: "heuristic" }]);
   assert.ok(invariantRequirement(risk, []));
   const positive = { status: "PASS", coverage: { type: "functional", paths: ["src/engine.rs"], invariants: [] } };
   assert.ok(invariantRequirement(risk, [positive]), "positive-only tests cannot clear the requirement");
@@ -146,6 +156,27 @@ test("stateful pipeline requires invariant evidence, not a positive-only test", 
   const missing = { status: "PASS" };
   bindInvariantEvidence(missing, step, { passed: 3, incomplete: false, passedNames: ["tests::happy_path"] });
   assert.equal(missing.status, "NOT VERIFIED");
+});
+
+test("cross-file state and queue risks are classified from bounded Rust summaries", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "dl-cross-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await mkdir(join(cwd, "src"));
+  await writeFile(join(cwd, "src/state.rs"), "enum Phase { Ready, Done }\n");
+  await writeFile(join(cwd, "src/engine.rs"),
+    "impl Engine {\n  fn advance(&mut self) {\n    match self.phase { Phase::Ready => {} Phase::Done => {} }\n  }\n}\n");
+  const state = await invariantRisk({ root: cwd }, ["src/state.rs", "src/engine.rs"]);
+  assert.deepEqual(state, [{ path: "src/engine.rs", classes: ["state machine"],
+    obligations: ["terminal_state_absorption"], evidence: "cross-file" }]);
+
+  await writeFile(join(cwd, "src/queue.rs"),
+    "impl Queue {\n  fn offer(&mut self) { self.try_send(1); }\n  fn take(&mut self) { self.try_recv(); }\n  fn used(&self) -> usize { self.high_water }\n}\n");
+  const queue = await invariantRisk({ root: cwd }, ["src/queue.rs"]);
+  assert.deepEqual(queue, [{ path: "src/queue.rs", classes: ["queue occupancy"],
+    obligations: ["queue_occupancy"], evidence: "heuristic" }]);
+
+  const unrelated = await invariantRisk({ root: cwd }, ["src/state.rs"]);
+  assert.deepEqual(unrelated, [], "an enum definition alone is not a state machine risk");
 });
 
 test("verification scope distinguishes unchanged checkout from changed mission", () => {

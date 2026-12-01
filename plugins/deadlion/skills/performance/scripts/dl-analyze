@@ -128,8 +128,30 @@ def arguments():
     parser.add_argument("--available", action="store_true", help="use the available isolated analyzers")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--cache-dir", type=Path, help="private directory for verified clean Ruff snapshots")
+    parser.add_argument("--no-call-paths", action="store_true", help="skip the bounded Rust call path analysis")
     parser.add_argument("paths", nargs="*", type=Path)
     return parser.parse_args()
+
+
+def call_path_findings(root, files):
+    helper = Path(__file__).resolve().with_name("call_paths.py")
+    result = subprocess.run([sys.executable, helper, str(root), *files], capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "call path analysis failed")
+    report = json.loads(result.stdout)
+    if report.get("status") != "CHECKED":
+        raise ValueError(report.get("reason") or report.get("status"))
+    rows = []
+    for item in report["findings"]:
+        rows.append(dict(source="call-paths", file=item["file"], line=item["line"], rule=item["rule"],
+                         severity="WARNING", confidence="heuristic", category="algorithmic",
+                         growth=item["growth"],
+                         range=dict(startLine=item["line"], startColumn=0, endLine=item["line"],
+                                    endColumn=0, unit="call path"),
+                         explanation="A callback pushes into " + item["collection"] + " and " + item["via"] +
+                                     " reads the whole collection per event.",
+                         confirm="Measure the rebuild cost on the target workload."))
+    return rows, bool(report.get("truncated"))
 
 
 def isolated_analyzers(files, args):
@@ -156,7 +178,16 @@ def isolated_analyzers(files, args):
         else:
             findings.extend(structural(native))
             checked.append("ast-grep")
-    return findings, checked, unavailable
+    rust = [p for p in files if p.suffix == ".rs"]
+    truncated = False
+    if rust and not args.no_call_paths:
+        if args.available and not shutil.which("ast-grep"):
+            unavailable.append("call-paths")
+        else:
+            rows, truncated = call_path_findings(Path.cwd(), rust)
+            findings.extend(rows)
+            checked.append("call-paths")
+    return findings, checked, unavailable, truncated
 
 
 def main():
@@ -177,7 +208,7 @@ def main():
     files = sorted(set(paths))
     if any(not p.is_file() or p.suffix not in SUFFIXES for p in files):
         raise ValueError("unsupported or missing input file")
-    findings, checked, unavailable = isolated_analyzers(files, args)
+    findings, checked, unavailable, truncated = isolated_analyzers(files, args)
     coverage = {}
     if args.infer_cost:
         from native_diagnostics import infer_cost
@@ -192,6 +223,8 @@ def main():
     report["checked_tools"] = checked
     if unavailable:
         report["unavailable_tools"] = unavailable
+    if truncated:
+        report["call_paths_truncated"] = True
     if args.infer_cost:
         report["scope"] += " and Infer Cost"
     if args.native:

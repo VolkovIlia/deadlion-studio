@@ -12,6 +12,7 @@ import { archiveCampaign, checkpoint, finalReceiptStatus, optional, ownerAlive, 
 import { chargeAnalysis, exhausted, executionSnapshot, migrateExecution, operationTimeout, timeLeft } from "./execution.mjs";
 import { revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { reconsiderDeferred } from "./deferred-inputs.mjs";
+import { classifyCandidatePaths, materialize, readBundle, saveCheckpointBytes } from "./candidate-bundle.mjs";
 
 import { planSource, revisePlan } from "./refactor-plan.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
@@ -121,8 +122,10 @@ export async function bindMilestone(ctx, id, task, signal) {
     if (await optional(reservation(directory))) throw new Error("A milestone is reserved. Resume or recover it.");
     Object.assign(task, latest.execution);
     const structure = await captureMilestoneStructure(task, latest, directory, signal);
-    if (digest(JSON.stringify(await snapshot(root))) !== latest.checkpoint)
+    const tree = await snapshot(root);
+    if (digest(JSON.stringify(tree)) !== latest.checkpoint)
       throw new Error("Working tree changed while binding the milestone");
+    await saveCheckpointBytes(task.directory, root, tree, step.scope);
     task.goal = latest.goal ?? task.goal;
     ensureStructuralBudget(task, signal);
     await save(join(task.directory, "structural-baseline.json"), structure);
@@ -161,12 +164,14 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
   if (active.task !== task.id || active.owner?.pid !== process.pid || current.id !== milestone.campaign ||
       current.status !== "ACTIVE" || spec.planHash !== milestone.planHash || current.checkpoint !== task.baselineHash)
     throw new Error("Refactoring baseline, plan or active milestone changed");
-  const outside = paths.filter(path => !milestone.step.scope.some(scope => contains(scope, path)));
+  const reapplied = current.reapplied?.[milestone.id];
+  const changed = paths.length ? paths : reapplied?.checkpoint === current.checkpoint ? reapplied.paths : paths;
+  const outside = changed.filter(path => !milestone.step.scope.some(scope => contains(scope, path)));
   if (outside.length) checks.push({ name: "milestone scope", status: "NOT VERIFIED", reason: outside.slice(0, 5).join(", ") });
-  if (!paths.length) checks.push({ name: "milestone changes", status: "NOT VERIFIED", reason: "No changes from the milestone checkpoint" });
+  if (!changed.length) checks.push({ name: "milestone changes", status: "NOT VERIFIED", reason: "No changes from the milestone checkpoint" });
   const original = await read(join(task.directory, "structural-baseline.json"));
   await verifyRatchet(original, task, paths, checks, options, tree);
-  verifyConstraints(milestone.step, task, paths, checks);
+  verifyConstraints(milestone.step, task, changed, checks);
 }
 
 async function verifyRatchet(original, task, paths, checks, options, tree) {
@@ -226,6 +231,7 @@ async function commitMilestone(task, report) {
     source: report.source, paths: report.paths };
   current.checkpoint = report.source;
   current.checkpointPath = "checkpoint-" + id + ".json";
+  if (current.reapplied) delete current.reapplied[id];
   current.execution = executionSnapshot(task);
   await save(join(directory, current.checkpointPath), tree);
   await save(state(directory), current);
@@ -257,28 +263,76 @@ async function reconcileCheckpoint(ctx) {
   });
 }
 
-async function reintegrateCandidates(ctx, value) {
-  const { root, current } = await activeRefactor(ctx.cwd);
+async function candidateBundle(ctx, value) {
+  const { root, directory, current } = await activeRefactor(ctx.cwd);
   if (!current) throw new Error("No active refactoring");
-  const entries = Object.entries(current.candidates ?? {})
-    .flatMap(([id, bundles]) => bundles.map(path => [id, path]));
-  if (!entries.length) return "No preserved candidates.";
-  if (!value) return entries.map(([id, path]) => `${id} ${path}`).join("\n");
+  const entries = Object.entries(current.candidates ?? {}).flatMap(([id, bundles]) => bundles.map(path => [id, path]));
+  if (!value) return { root, directory, current, entries };
   const match = entries.find(([id, path]) => path === value || basename(path).startsWith(value) || id === value);
   if (!match) throw new Error("Unknown preserved candidate");
   const [id, path] = match;
-  const record = await read(path);
+  const { manifest, blobs } = await readBundle(path);
+  if (!manifest.base || digest(JSON.stringify(manifest.base)) !== manifest.checkpoint)
+    throw new Error("Preserved candidate does not record its verified base");
   const step = current.steps[id];
   if (!step) throw new Error("Preserved candidate references an unknown milestone");
-  const outside = record.paths.filter(item => !step.scope.some(scope => contains(scope, item)));
+  const outside = manifest.paths.filter(item => !step.scope.some(scope => contains(scope, item)));
   if (outside.length)
-    return `Candidate ${basename(path)} is outside milestone ${id} scope: ${outside.join(", ")}. Do not apply.`;
+    throw new Error("Preserved candidate is outside milestone " + id + " scope: " + outside.join(", "));
   const tree = await snapshot(root);
-  const conflicts = record.paths.filter(item =>
-    JSON.stringify(record.tree.files[item] ?? null) !== JSON.stringify(tree.files[item] ?? null));
-  return `Candidate ${basename(path)} for ${id}: scope verified (${record.paths.join(", ")}). ` +
-    `Conflicts against the current checkout: ${conflicts.length ? conflicts.join(", ") : "none"}. ` +
-    "Re-apply the recorded patch and rerun the milestone; the campaign re-verifies scope, correctness and cumulative requirements. No candidate was applied.";
+  return { root, directory, current, id, path, manifest, blobs, tree,
+    plan: classifyCandidatePaths(manifest.base, manifest.candidate, tree, manifest.paths) };
+}
+
+async function reintegrateCandidates(ctx, value) {
+  const resolved = await candidateBundle(ctx, value);
+  if (resolved.entries)
+    return resolved.entries.map(([id, path]) => `${id} ${path}`).join("\n") || "No preserved candidates.";
+  return JSON.stringify({ candidate: basename(resolved.path), milestone: resolved.id,
+    plan: resolved.plan, applied: false });
+}
+
+async function applyCandidate(ctx, value) {
+  const { root, directory, current, id, manifest, blobs, plan } = await candidateBundle(ctx, value);
+  if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
+  if (digest(JSON.stringify(await snapshot(root))) !== current.checkpoint)
+    throw new Error("Checkout changed since the checkpoint; reconcile first");
+  const conflicts = plan.filter(row => row.status === "CONFLICT").map(row => row.path);
+  if (conflicts.length) throw new Error("Candidate conflicts with the checkpoint: " + conflicts.join(", "));
+  const applicable = new Set(plan.filter(row => row.status === "APPLICABLE").map(row => row.path));
+  await materialize(root, manifest.entries.filter(entry => applicable.has(entry.path)), blobs);
+  return `Candidate applied. Run /deadlion refactor retry ${id} then verify.`;
+}
+
+async function retryCandidate(ctx, value) {
+  const { directory, current } = await activeRefactor(ctx.cwd);
+  if (!current) throw new Error("No active refactoring");
+  const id = Object.hasOwn(current.steps ?? {}, value) ? value :
+    Object.entries(current.candidates ?? {}).find(([, bundles]) =>
+      bundles.some(path => basename(path).startsWith(value)))?.[0];
+  if (!id) throw new Error("Unknown milestone or preserved candidate");
+  return withCampaignLock(directory, async () => {
+    const latest = await read(state(directory));
+    if (latest.milestones?.[id] !== "DEFERRED") throw new Error("Milestone " + id + " is not deferred");
+    if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
+    const bundle = (latest.candidates?.[id] ?? []).at(-1);
+    const tree = await snapshot(current.root);
+    const record = bundle && await readBundle(bundle).catch(() => undefined);
+    // A re-applied candidate becomes the campaign state the milestone must prove.
+    const applied = record && classifyCandidatePaths(record.manifest.base, record.manifest.candidate, tree,
+      record.manifest.paths).every(row => row.status === "ALREADY_PRESENT");
+    if (applied) {
+      latest.checkpoint = digest(JSON.stringify(tree));
+      latest.checkpointPath = "checkpoint-candidate-" + id + ".json";
+      latest.reapplied ??= {};
+      latest.reapplied[id] = { paths: record.manifest.paths, checkpoint: latest.checkpoint };
+      await save(join(directory, latest.checkpointPath), tree);
+    }
+    delete latest.blockers?.[id];
+    latest.milestones[id] = "READY";
+    await save(state(directory), latest);
+    return "Milestone " + id + " queued for a fresh attempt.";
+  });
 }
 
 export async function refactorStatus(ctx, report = false, validate, signal) {
@@ -398,8 +452,10 @@ export async function refactorCommand(command, ctx, verify, select, validate, si
   if (operation === "verify") return finalizeCampaign(ctx, verify, validate, signal);
   if (operation === "reconcile") return reconcileCheckpoint(ctx);
   if (operation === "reintegrate") return reintegrateCandidates(ctx, value);
+  if (operation === "apply") return applyCandidate(ctx, value);
+  if (operation === "retry") return retryCandidate(ctx, value);
   if (["plan", "status", "report"].includes(operation)) return refactorStatus(ctx, operation === "report", validate, signal);
-  return manageCampaign(ctx, operation, value, select);
+  return manageCampaign(ctx, operation, value, select, signal);
 }
 
 async function finalizeCampaign(ctx, verify, validate, signal) {
@@ -427,7 +483,7 @@ export async function saveCampaignFinal(task, report) {
   await save(state(directory), current);
 }
 
-async function manageCampaign(ctx, operation, value, select) {
+async function manageCampaign(ctx, operation, value, select, signal) {
   const workspace = await activeRefactor(ctx.cwd);
   const { directory, current } = workspace;
   if (operation === "history") {
@@ -439,27 +495,30 @@ async function manageCampaign(ctx, operation, value, select) {
   if (operation === "recover" || operation === "cancel" && value !== "campaign")
     return recoverReservation(workspace, operation, ctx, select);
   if (operation === "revise") return revisePlan(workspace, value);
-  return withCampaignLock(directory, async () => {
+  const transition = await withCampaignLock(directory, async () => {
     const latest = await read(state(directory));
     const active = await optional(reservation(directory));
     if (await ownerAlive(active?.owner)) throw new Error("Stop the active verification first");
     if (operation === "archive") {
       if (active) throw new Error("Resolve the milestone reservation before archiving");
-      return archiveCampaign({ directory, current: latest });
+      return { message: await archiveCampaign({ directory, current: latest }) };
     }
     const status = campaignTransition(latest, active, operation, value);
     if (operation === "resume" && active && active.session === ctx.sessionManager?.getSessionId())
       select("recover " + active.task);
     await save(state(directory), { ...latest, id: latest.id ?? randomUUID(), status });
-    return "Campaign " + status;
+    return { status };
   });
+  if (transition.status && operation === "resume")
+    await reconsiderDeferred(directory, workspace.root, signal);
+  return transition.message ?? "Campaign " + transition.status;
 }
 
 function campaignTransition(current, active, operation, value) {
   if (operation === "pause" && current.status === "ACTIVE") return "PAUSED";
   if (operation === "resume" && current.status === "PAUSED") return "ACTIVE";
   if (operation === "cancel" && value === "campaign" && !active && current.status !== "ARCHIVED") return "CANCELLED";
-  throw new Error("Allowed operations are pause, resume, recover, cancel, revise, verify, reconcile, reintegrate, archive, history and report.");
+  throw new Error("Allowed operations are pause, resume, recover, cancel, revise, verify, reconcile, reintegrate, apply, retry, archive, history and report.");
 }
 
 function measurementChecks(evidence) {

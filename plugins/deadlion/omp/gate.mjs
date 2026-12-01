@@ -1,6 +1,7 @@
 import { join, basename, dirname, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
@@ -271,31 +272,58 @@ export function escalateAlgorithmic(task, checks, area) {
 
 const riskClasses = [
   { name: "state machine", obligations: ["terminal_state_absorption"],
-    test: text => /\benum\s+\w+/.test(text) && /\bmatch\b/.test(text) &&
-      /(?:\bloop\s*\{|\brecv\s*\(|\bwhile\s+let\b)/.test(text) },
+    trigger: /\bmatch\b|\bloop\s*\{|\bwhile\s+let\b|\brecv\s*\(/,
+    parts: [/\benum\s+\w+/] },
   { name: "queue occupancy", obligations: ["queue_occupancy"],
-    test: text => /(?:\.push\(|\.enqueue\(|\btry_send\s*\()/.test(text) &&
-      /(?:\.pop\(|\.dequeue\(|\btry_recv\s*\()/.test(text) &&
-      /(?:high_water|occupancy|\.len\(\))/.test(text) },
+    trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\()/,
+    parts: [/(?:high_water|occupancy|\.len\(\))/] },
   { name: "loss handling", obligations: ["loss_resync"],
-    test: text => /(?:dropped|lost|overflow|try_send|try_recv)/.test(text) &&
-      /(?:resync|recover|restore)/.test(text) },
+    trigger: /(?:dropped|lost|overflow|try_send|try_recv)/,
+    parts: [/(?:resync|recover|restore)/] },
   { name: "persistence continuity", obligations: ["persistence_revision_continuity"],
-    test: text => /(?:\.save\(|\.load\(|write_all\(|\.write\()/.test(text) &&
-      /(?:undo|restore)/.test(text) },
+    trigger: /(?:\.save\(|\.load\(|write_all\(|\.write\()/,
+    parts: [/(?:undo|restore)/] },
 ];
+
+// Bounded Rust call summaries: the state definition, queue bound or persistence
+// pair may live in another changed file, so a same-file regex under-reports risk.
+async function rustSummaries(task, paths, options) {
+  const rust = paths.filter(path => path.endsWith(".rs"));
+  if (!rust.length) return undefined;
+  const helper = fileURLToPath(new URL("../skills/performance/scripts/call_paths.py", import.meta.url));
+  try {
+    const result = await execute(["python3", helper, "--summaries", ".", ...rust],
+      { cwd: task.root, timeout: 5000, ...options });
+    if (result.code) return undefined;
+    return JSON.parse(result.stdout);
+  } catch {
+    return undefined;
+  }
+}
 
 // Stateful and loss-sensitive changes need targeted invariant evidence, not just
 // positive-path unit tests. Detection stays heuristic; the gate only requests the evidence.
-export async function invariantRisk(task, paths) {
-  const risk = [];
+export async function invariantRisk(task, paths, options) {
+  const texts = {};
   for (const path of paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p))) {
     const text = await readFile(join(task.root, path), "utf8").catch(() => "");
-    if (!text) continue;
-    const matched = riskClasses.filter(item => item.test(text));
-    if (!matched.length) continue;
-    risk.push({ path, classes: matched.map(item => item.name),
-      obligations: [...new Set(matched.flatMap(item => item.obligations))] });
+    if (text) texts[path] = text;
+  }
+  if (!Object.keys(texts).length) return [];
+  const summaries = await rustSummaries(task, paths, options);
+  const rows = summaries?.summaries ?? [];
+  const risk = [];
+  for (const [path, text] of Object.entries(texts)) {
+    const summary = rows.filter(row => row.file === path);
+    const pushes = summary.some(row => row.pushes.length);
+    const classes = riskClasses.filter(item => (item.trigger.test(text) || item.name === "queue occupancy" && pushes) &&
+      item.parts.every(pattern => pattern.test(text) ||
+        Object.entries(texts).some(([other, body]) => other !== path && pattern.test(body))));
+    if (!classes.length) continue;
+    const local = classes.every(item => item.parts.every(pattern => pattern.test(text)));
+    risk.push({ path, classes: classes.map(item => item.name),
+      obligations: [...new Set(classes.flatMap(item => item.obligations))],
+      evidence: local ? "heuristic" : "cross-file" });
   }
   return risk;
 }
@@ -362,7 +390,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
     gap = functionalGap(area, checks);
   }
   if (gap) checks.push(gap);
-  const risk = await invariantRisk(task, paths);
+  const risk = await invariantRisk(task, paths, options());
   const invariants = invariantRequirement(risk, checks);
   if (invariants) checks.push(invariants);
   checks.push(...algorithmicDisposition(task, performance, checks));
@@ -419,11 +447,21 @@ async function approvedCommands(task, checks, run, area) {
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
       execution: { exitCode: result.data.code } };
+    else if (step.type === "algorithmic") result.coverage = algorithmicCoverage(result, step);
     else result.coverage = { type: step.type ?? "policy", paths: step.scope ?? [], argv: step.argv };
   }
   const composed = composeTestEvidence(task.policy, checks);
   checks.push(...composed);
   bindComposedPolicyTests(task.policy, checks, composed);
+}
+
+// An algorithmic finding is discharged only by a measurement the approved
+// producer actually returned, never by the fact that a command exited zero.
+function algorithmicCoverage(result, step) {
+  const measured = result.status === "PASS" && result.data?.status === "VERIFIED" &&
+    Boolean(result.data.scaling || result.data.relative || result.data.input_sha256);
+  return { type: "algorithmic", paths: step.scope, findings: step.findings,
+    dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
 }
 
 function neededInMilestone(task, check, area) {
@@ -524,29 +562,40 @@ function commandEvidence(name, result, json) {
   return { name, status, data, reason: result.code ? String(data.reason || result.stderr || data.status || result.stdout).slice(-400) : undefined };
 }
 
+export function requalificationDigest(task, observed, changedInputs) {
+  return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, previous: task.tools,
+    observed, changedInputs: [...changedInputs].sort() }));
+}
+
 export async function verifyToolInputs(task, options) {
   const tools = await inventory(task.root, task.policy, options);
+  if (tools.integration !== await runningIntegration) {
+    const error = new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
+    error.restartRequired = true;
+    throw error;
+  }
   if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
     const differences = inputDifferences(task.tools, tools);
     const beforeInputs = task.tools.inputs ?? {};
     const afterInputs = tools.inputs ?? {};
     const changedInputs = [...new Set([...Object.keys(beforeInputs), ...Object.keys(afterInputs)])]
       .filter(path => JSON.stringify(beforeInputs[path]) !== JSON.stringify(afterInputs[path]));
-    const benignConfig = path => /(?:^|\/)\.omp\/lsp\.(?:json|ya?ml)$/.test(path) ||
-      /(?:^|\/)\.pi\/lsp\.(?:json|ya?ml)$/.test(path) ||
-      /(?:^|\/)(?:compile_commands\.json|build\/compile_commands\.json)$/.test(path);
-    const protectedInputs = changedInputs.filter(path => !benignConfig(path));
+    // Protection is pinned with the task: a newly available tool was never part of
+    // the approved evidence, while a changed oracle was.
+    const guarded = new Set(task.tools.protected ?? tools.protected ?? []);
+    const protectedInputs = changedInputs.filter(path => guarded.has(path));
     if (protectedInputs.length)
-      throw new Error("Pinned verification inputs changed: " + protectedInputs.join(", ") +
-        ". Protected verification input or oracle changes require explicit approval; requalification is blocked.");
-    if (tools.integration !== task.tools.integration) {
-      const error = new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
-      error.restartRequired = true;
+      throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
+        ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
+    const configs = new Set(tools.configs ?? []);
+    const benign = changedInputs.every(path => configs.has(path));
+    if (tools.core !== task.tools.core || tools.omp !== task.tools.omp || !benign) {
+      const challenge = requalificationDigest(task, tools, changedInputs);
+      const error = new Error("Verification inputs changed (" + differences.join("; ") +
+        "). Run /deadlion requalify " + challenge + " after reviewing.");
+      error.requalification = challenge;
       throw error;
     }
-    if (tools.core !== task.tools.core || tools.omp !== task.tools.omp)
-      throw new Error("Pinned verification inputs changed: " + differences.join("; ") +
-        ". Core or OMP changes require explicit requalification; the original baseline and receipts remain intact.");
     task.inputRevisions = [...task.inputRevisions ?? [], {
       before: task.tools,
       after: tools,
@@ -566,11 +615,6 @@ export async function verifyToolInputs(task, options) {
     throw new Error("Project setup or approved test scope changed. Review /deadlion setup and start a new task.");
   if (task.policy.semgrepConfig && task.semgrepConfigHash !== digest(await readFile(task.policy.semgrepConfig)))
     throw new Error("Semgrep configuration changed");
-  if (tools.integration !== await runningIntegration) {
-    const error = new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
-    error.restartRequired = true;
-    throw error;
-  }
   return tools;
 }
 
@@ -605,9 +649,10 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   const receiptScope = { kind: verificationKind(task, source, paths),
     mission: task.refactor?.campaign ?? task.missionId ?? task.id, task: task.id,
     baselineHash: task.baselineHash, changedPaths: paths };
+  const claims = checks.flatMap(check => check.data?.claims ?? []);
   const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
     route: task.route, policy: task.policy, toolIdentity: tools && digest(JSON.stringify(tools)), source, workspaceHash, paths, checks, status,
-    inputRevisions: task.inputRevisions ?? [], receiptScope,
+    inputRevisions: task.inputRevisions ?? [], claims, receiptScope,
     integration: { baseline: task.tools.integration, verified: tools?.integration },
     coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),
     elapsedMs: Date.now() - started };
@@ -615,7 +660,7 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
   await save(receipt, evidence);
   await publishFunctionalReceipt(task, evidence, receipt, receiptHash);
   const scaling = checks.flatMap(c => (c.data?.contracts ?? [c.data]).map(scalingSummary).filter(Boolean)).slice(0, 2);
-  return { receipt, receiptHash, status, paths, source, scaling, receiptScope,
+  return { receipt, receiptHash, status, paths, source, scaling, claims, receiptScope,
     confirmed: checks.filter(c => c.status === "PASS").map(c => c.name), deficits: checkDeficits(failures),
     receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,

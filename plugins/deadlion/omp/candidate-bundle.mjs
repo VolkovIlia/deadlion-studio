@@ -1,0 +1,138 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { chmod, mkdir, open as openFile, readFile, readlink, realpath, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix } from "node:path";
+import { contains } from "./coverage.mjs";
+import { digest } from "./evidence.mjs";
+
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sha256 = data => createHash("sha256").update(data).digest("hex");
+
+// A bundle is the only record of candidate bytes: snapshots keep modes and digests,
+// never content, so a candidate must be captured before the checkout is restored.
+export function classifyCandidatePaths(base, candidate, current, paths) {
+  return paths.map(path => ({
+    path,
+    status: same(candidate.files[path], base.files[path]) ? "UNCHANGED" :
+      same(current.files[path], candidate.files[path]) ? "ALREADY_PRESENT" :
+      same(current.files[path], base.files[path]) ? "APPLICABLE" : "CONFLICT",
+  }));
+}
+
+function checked(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  if (!path || path === "." || path === ".." || isAbsolute(path) || path.includes("\\") ||
+      segments.includes(".git") || segments.includes("..") || posix.normalize(path) !== path)
+    throw new Error("Unsafe candidate path: " + path);
+  return path;
+}
+
+export async function captureEntries(root, tree, paths, maxBytes = 64 << 20) {
+  const entries = [];
+  const blobs = new Map();
+  let total = 0;
+  for (const raw of paths) {
+    const path = checked(raw);
+    const expected = tree.files[path]?.[1];
+    if (expected == null) {
+      entries.push({ path, kind: "deleted" });
+      continue;
+    }
+    const full = join(root, path);
+    if (expected[0] === "link") {
+      const target = await readlink(full).catch(() => undefined);
+      if (!target) throw new Error("Candidate changed during capture: " + path);
+      entries.push({ path, kind: "symlink", target });
+      continue;
+    }
+    if (typeof expected[0] !== "number") throw new Error("Unsupported candidate file type: " + path);
+    const handle = await openFile(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let bytes;
+    try {
+      const before = await handle.stat();
+      if (!before.isFile() || before.nlink !== 1 || before.mode !== expected[0] ||
+          before.size > maxBytes - total)
+        throw new Error("Candidate changed during capture: " + path);
+      bytes = await handle.readFile();
+      const after = await handle.stat();
+      if (before.size !== after.size || before.mode !== after.mode || before.ctimeMs !== after.ctimeMs)
+        throw new Error("Candidate changed during capture: " + path);
+    } finally {
+      await handle.close();
+    }
+    const observed = sha256(bytes);
+    if (observed !== expected[1]) throw new Error("Candidate changed during capture: " + path);
+    total += bytes.length;
+    blobs.set(observed, bytes);
+    entries.push({ path, kind: "file", mode: expected[0], sha256: observed });
+  }
+  return { entries, blobs };
+}
+
+export async function saveBundle(bundleDir, manifest, blobs) {
+  const directory = join(bundleDir, "blobs");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  for (const [hash, bytes] of blobs) await writeFile(join(directory, hash), bytes, { mode: 0o600 });
+  await writeFile(join(bundleDir, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 });
+}
+
+export async function readBundle(bundleDir) {
+  const manifest = JSON.parse(await readFile(join(bundleDir, "manifest.json"), "utf8"));
+  if (manifest.schema !== 1 || !Array.isArray(manifest.entries))
+    throw new Error("Candidate bundle is incomplete: " + bundleDir);
+  const blobs = new Map();
+  for (const entry of manifest.entries) {
+    checked(entry.path);
+    if (entry.kind === "symlink") {
+      if (typeof entry.target !== "string" || !entry.target)
+        throw new Error("Candidate bundle is corrupt: " + entry.path);
+    } else if (entry.kind === "file") {
+      const bytes = await readFile(join(bundleDir, "blobs", String(entry.sha256))).catch(() => {
+        throw new Error("Candidate bundle is corrupt: " + entry.path);
+      });
+      if (sha256(bytes) !== entry.sha256) throw new Error("Candidate bundle is corrupt: " + entry.path);
+      blobs.set(entry.sha256, bytes);
+    } else if (entry.kind !== "deleted") {
+      throw new Error("Candidate bundle is corrupt: " + entry.path);
+    }
+  }
+  return { manifest, blobs };
+}
+
+export async function materialize(root, entries, blobs) {
+  for (const entry of entries) {
+    const full = join(root, checked(entry.path));
+    const parent = dirname(full);
+    if (await realpath(parent).catch(() => null) !== parent) throw new Error("Symlink parent: " + entry.path);
+    if (entry.kind === "deleted") {
+      await unlink(full).catch(error => { if (error.code !== "ENOENT") throw error; });
+    } else if (entry.kind === "symlink") {
+      await unlink(full).catch(error => { if (error.code !== "ENOENT") throw error; });
+      await symlink(entry.target, full);
+    } else {
+      const bytes = blobs.get(entry.sha256);
+      if (!bytes) throw new Error("Candidate bundle is corrupt: " + entry.path);
+      await mkdir(parent, { recursive: true });
+      await writeFile(full, bytes, { mode: entry.mode });
+      await chmod(full, entry.mode & 0o7777);
+    }
+  }
+}
+
+// Checkpoint bytes are captured while the verified tree is intact, so a later
+// dirty deferral can restore that exact state instead of the Git index.
+export async function saveCheckpointBytes(taskDirectory, root, tree, scope) {
+  const paths = Object.keys(tree.files).filter(path => scope.some(entry => contains(entry, path)));
+  const { entries, blobs } = await captureEntries(root, tree, paths);
+  await saveBundle(join(taskDirectory, "checkpoint-bytes"),
+    { schema: 1, checkpoint: digest(JSON.stringify(tree)), tree, scope, paths, entries }, blobs);
+}
+
+export async function loadCheckpointBytes(taskDirectory, checkpoint) {
+  const bundle = await readBundle(join(taskDirectory, "checkpoint-bytes")).catch(() => {
+    throw new Error("Checkpoint bytes unavailable; manual recovery only.");
+  });
+  if (bundle.manifest.checkpoint !== checkpoint || !bundle.manifest.tree)
+    throw new Error("Checkpoint bytes unavailable; manual recovery only.");
+  return { tree: bundle.manifest.tree, entries: bundle.manifest.entries, blobs: bundle.blobs };
+}
