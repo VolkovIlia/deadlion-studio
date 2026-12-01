@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 
 LIMITS = {"depth": 4, "nodes": 64, "seconds": 60}
@@ -20,7 +21,9 @@ language: Rust
 rule:
   any:
     - pattern: fn $NAME(&mut self, $$$ARGS) { $$$BODY }
-    - pattern: fn $NAME(&mut self) { $$$BODY }
+    - pattern: fn $NAME(&mut self) { $$BODY }
+    - pattern: fn $NAME(&self, $$ARGS) { $$BODY }
+    - pattern: fn $NAME(&self) { $$BODY }
 ---
 id: dl-call
 language: Rust
@@ -33,6 +36,8 @@ READS = (
     re.compile(r"for\s+[\w\s,()&*]+?\s+in\s+&self\.(\w+)"),
     re.compile(r"self\.(\w+)\.clone\("),
     re.compile(r"self\.(\w+)\.iter\("),
+    # A full collection borrowed by another helper is a candidate for measurement.
+    re.compile(r"\b\w+\(\s*&self\.(\w+)\b"),
 )
 SELF_CALL = re.compile(r"self\.(\w+)\(")
 
@@ -95,10 +100,10 @@ def findings(methods):
     report, truncated = [], False
     for method in methods:
         for collection in method["pushes"]:
-            queue = [(call, 0) for call in method["calls"]]
+            queue = deque((call, 0) for call in method["calls"])
             visited, nodes, matched = set(), 0, False
             while queue and not matched:
-                name, depth = queue.pop(0)
+                name, depth = queue.popleft()
                 if (name, depth) in visited:
                     continue
                 visited.add((name, depth))
@@ -108,6 +113,9 @@ def findings(methods):
                     break
                 targets = by_name.get(name)
                 if not targets:
+                    continue
+                if len(targets) != 1:
+                    truncated = True
                     continue
                 for target in targets:
                     if target is method:
