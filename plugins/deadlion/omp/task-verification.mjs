@@ -19,10 +19,13 @@ import { outcome } from "./task-input.mjs";
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
 
 export async function reusableReceipt(task, report, signal) {
-  if (!report || task.refactor || task.policy.semgrepConfig || signal?.aborted) return false;
+  if (!report || (task.refactor && report.status === "PASS") || task.policy.semgrepConfig || signal?.aborted) return false;
   try {
     const evidence = await read(report.receipt);
-    if (report.receiptHash !== digest(JSON.stringify(evidence)) || report.source !== await hashTree(task)) return false;
+    if (report.receiptHash !== digest(JSON.stringify(evidence)) || evidence.task !== task.id ||
+        evidence.baselineHash !== task.baselineHash || evidence.status !== report.status ||
+        JSON.stringify(evidence.policy) !== JSON.stringify(task.policy) ||
+        evidence.source !== report.source || report.source !== await hashTree(task, { signal })) return false;
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);
@@ -45,7 +48,7 @@ export async function measureOriginalBaseline(task, signal) {
     if (packed.code) throw new Error("the original revision is unavailable");
     const unpacked = await execute(["tar", "-xf", archive, "-C", directory], { signal, timeout: Math.min(20000, timeLeft(task)) });
     if (unpacked.code) throw new Error("the original revision could not be reconstructed");
-    const tree = await snapshot(directory);
+    const tree = await snapshot(directory, { signal });
     const matches = Object.keys(original.files).length === Object.keys(tree.files).length &&
       Object.entries(original.files).every(([path, [, fingerprint]]) =>
         JSON.stringify(tree.files[path]?.[1]) === JSON.stringify(fingerprint));
@@ -61,6 +64,7 @@ export async function measureOriginalBaseline(task, signal) {
       await persist(task);
     }
     const data = JSON.parse(result.stdout);
+    await verifyToolInputs(task, { signal });
     const receipt = join(task.directory, "initial-measurement.json");
     await save(receipt, data);
     if (!["VERIFIED", "PERFORMANCE REGRESSION"].includes(data.status))
@@ -134,9 +138,10 @@ export function registerVerifier(pi, controller) {
 
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
+  if (args.action !== "operation" && currentOperation(task))
+    throw new Error("Collect or cancel the existing verification operation first");
   switch (args.action) {
     case "operation": return operation(controller, task, ctx, args, missionSignal);
-    // Do not race a second verifier against the running job.
     case "campaign": return result({ next: await startMission(controller, task, ctx, campaignPlanPath(args), signal) });
     case "replan": return replan(controller, task, ctx, args, signal);
     case "defer": return defer(controller, task, ctx, signal);
@@ -146,7 +151,6 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
       return result(check);
     }
     default: {
-      if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
       if (args.action === "import_receipt") attachFunctionalReceipt(task, args.receipt);
       let report;
       try {
@@ -182,10 +186,16 @@ async function pending(task, reason) {
 async function operation(controller, task, ctx, args, missionSignal) {
   const op = args.op ?? "status";
   if (op === "start") return result({ status: "NOT VERIFIED", operation:
-    await startOperation(task, signal => controller.fullCheck(task, signal, ctx), missionSignal) });
+    await startOperation(task, signal => controller.fullCheck(task, signal, ctx, true), missionSignal) });
   if (!args.id) throw new Error("Provide the operation identity");
   if (op === "status") return result(await operationStatus(task, args.id));
-  if (op === "cancel") return result({ cancelled: await cancelOperation(task, args.id) });
+  if (op === "cancel") {
+    const cancelled = await cancelOperation(task, args.id);
+    task.state = "INCOMPLETE";
+    task.last = { status: "NOT VERIFIED", reason: "Verification operation cancelled" };
+    await persist(task);
+    return result({ status: "NOT VERIFIED", cancelled });
+  }
   if (op !== "collect") throw new Error("Unknown operation action");
   const report = await collectOperation(task, args.id);
   if (report.status === "PASS" && task.refactor && task.autonomous)
