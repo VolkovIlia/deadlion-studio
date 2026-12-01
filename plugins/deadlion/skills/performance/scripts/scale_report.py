@@ -202,8 +202,10 @@ def claim_status(claim, evidence, directory=None):
             if path.is_file():
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 if (evidence.get("trusted_inputs") or {}).get(workload) == digest:
-                    return "EMPIRICALLY SUPPORTED"
-    derivation = claim.get("derivation")
-    if derivation and directory and (Path(directory) / derivation).is_file():
-        return "REVIEWED DERIVATION"
+                    # A matching workload is evidence of execution, not of its asserted bound.
+                    rows = [r for r in evidence.get("rows", []) if r.get("phase") != "exploration"]
+                    if rows and all(len({r.get("dimensions", {}).get(d) for r in rows}) > 1
+                                    for d in claim["dimensions"]):
+                        return "WORKLOAD MEASURED"
+    # A derivation file is not proof of mathematical review. Keep it pending.
     return "NOT VERIFIED"
