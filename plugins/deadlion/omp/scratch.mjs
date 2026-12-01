@@ -64,7 +64,8 @@ export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME
     try { await parent.sync(); } finally { await parent.close(); }
   } catch (error) {
     // No worker has been launched yet.
-    await rm(published ? directory : staging,{recursive:true,force:true});
+    try { await rm(published ? directory : staging,{recursive:true,force:true}); }
+    catch(cleanup) { error.message+="; scratch allocation cleanup: "+cleanup.message; }
     throw error;
   }
   const scratch = {directory, wrap(argv) {

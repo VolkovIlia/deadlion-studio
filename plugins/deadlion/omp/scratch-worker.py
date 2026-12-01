@@ -190,6 +190,7 @@ def run(directory, token, argv, launcher):
             raise ValueError("scratch owner disappeared before evaluator start")
         if not parent_alive(launcher):
             raise ValueError("scratch launcher disappeared before evaluator start")
+        services = service_module()
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(36, 1, 0, 0, 0) != 0:
             raise OSError(ctypes.get_errno(), "cannot adopt evaluator descendants")
@@ -218,7 +219,7 @@ def run(directory, token, argv, launcher):
             descendants = drain_children()
             # Services created by the native candidate runner are not direct
             # children: stop their exact recorded transient unit identities.
-            service_module().stop_services(directory, token, BOOT)
+            services.stop_services(directory, token, BOOT)
             if descendants and code == 0:
                 code = 2
                 print("verifier scratch: evaluator left live descendants", file=sys.stderr)
@@ -305,7 +306,7 @@ def reap(root, caller_pid, caller_start, own):
                 shutil.rmtree(directory)
             finally:
                 os.close(fd)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             # Unknown or legacy directories are never deleted speculatively.
             continue
     return 0

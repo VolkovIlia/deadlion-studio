@@ -82,7 +82,7 @@ test("timeout and SIGKILL of the evaluator drain detached descendants",async t=>
     const row=await readFile("/proc/"+pid+"/stat","utf8").catch(()=>null);
     return row&&!["Z","X","x"].includes(row.slice(row.lastIndexOf(")")+2).split(" ")[0]);
   };
-  for(const mode of ["timeout","evaluator-kill"]){
+  for(const mode of ["timeout","evaluator-term","evaluator-kill"]){
     await assert.rejects(withScratch(async scratch=>{
       const program=[
         "import os,subprocess,sys,time,pathlib",
@@ -101,6 +101,7 @@ test("timeout and SIGKILL of the evaluator drain detached descendants",async t=>
       }
       assert.ok(ids);
       if(mode==="evaluator-kill")process.kill(ids[0],"SIGKILL");
+      if(mode==="evaluator-term")process.kill(ids[0],"SIGTERM");
       try {
         const result=await promise;
         if(result.code!==0)throw Error("evaluator exited "+result.code);
