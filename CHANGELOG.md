@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.13] - 2026-12-01
+
+- Support APCA `Lc` contrast directives in `dl-contrast` next to WCAG ratios, publish the APCA reference and require Lc 60 for text pairs in the design and verification targets.
+- Make `ui-verify` emulate the dark media query and skip invisible text in the APCA scan.
+
 ## [4.6.12] - 2026-12-01
 
 - Keep an existing task valid across OMP upgrades: the runtime version and binary are no longer pinned verification inputs, lifecycle enforcement is decided by the detected APIs instead of a version allowlist, and receipts, donor reuse and campaign comparison bind analyzers, oracles and the Deadlion Core only. Tasks persisted with the old pin continue without requalification, and `tests/omp_runtime_upgrade_smoke.py` reproduces an upgrade through real OMP.
@@ -149,7 +154,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.12...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.13...HEAD
+[4.6.13]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.13
 [4.6.12]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.12
 [4.6.11]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.11
 [4.6.9]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.9
