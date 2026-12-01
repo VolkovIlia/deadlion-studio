@@ -19,7 +19,7 @@ import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
 import { hashTree, measureBaseline, registerVerifier, reusableReceipt } from "./task-verification.mjs";
-import { stopOperations } from "./operations.mjs";
+import { collectOperation, currentOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -85,6 +85,9 @@ export class EngineeringSession {
     const nativeGoal = this.nativeGoals.get(this.session(ctx));
     const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
       await movedCheckout(task) : { revision: "", external: [] };
+    if (moved.external.length && task && !milestone && selection !== "new" && task.state !== "VERIFIED") {
+      throw new Error("Checkout moved during an unfinished mission. Review the changes; use /deadlion continue to retain the original baseline or /deadlion new for separate work.");
+    }
     if (needsNewTask(task, { milestone, selection: input.selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
         throw new Error("Stop or finish the active refactoring milestone before starting another task");
@@ -132,6 +135,7 @@ export class EngineeringSession {
     this.active.delete(key);
     owners.delete(key);
     if (!task) return;
+    void stopOperations(task).catch(() => {});
     this.lastScan.delete(task.id);
     this.verified.delete(task.id);
     this.seen.delete(task.id);
@@ -166,6 +170,7 @@ export class EngineeringSession {
     }
     if (command === "retry") {
       if (!task) throw new Error("No engineering task to retry");
+      if (currentOperation(task)) throw new Error("Collect or cancel the existing verification operation first");
       const report = await this.fullCheck(task, undefined, ctx);
       task.last = report;
       await persist(task);
@@ -265,7 +270,7 @@ export class EngineeringSession {
   async changeBudget(task, key, command) {
     if (!task) throw new Error("No engineering task to budget");
     if (command === "budget") return budgetStatus(task);
-    if (this.active.has(key)) throw new Error("Stop the active turn before changing its budget");
+    if (this.active.has(key) || currentOperation(task)) throw new Error("Stop the active turn before changing its budget");
     const updated = { ...task, budgetChanges: [...task.budgetChanges ?? []] };
     const change = updateBudget(updated, command.slice(7));
     await saveMissionBudget(updated, change);
@@ -298,7 +303,10 @@ export class EngineeringSession {
     const report = await verify(task, signal, Infinity, this.semanticProbe(task));
     task.last = report;
     task.receipts.push(report.receipt);
-    if (report.status === "PASS") this.verified.set(task.id, report);
+    if (!signal?.aborted && report.source && !report.failures?.some(f => f.name === "verification interrupted")) {
+      task.fullGate = report;
+      if (report.status === "PASS") this.verified.set(task.id, report);
+    }
     await persist(task);
     return report;
   }
@@ -360,6 +368,8 @@ export class EngineeringSession {
     try { task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx); }
     catch (error) { return { additionalContext: "Deadlion verification unavailable: " + error.message }; }
     if (!task) return;
+    if (currentOperation(task) && !["deadlion_verify", "read", "grep", "find", "ls"].includes(event.toolName))
+      return { block: true, reason: "Collect or cancel the pending engineering verification before changing the checkout." };
     const reason = exhausted(task);
     if (reason) return { block: true, reason };
     if (task.refactor) {
@@ -380,6 +390,7 @@ export class EngineeringSession {
 
   async before_subagent_spawn(event, ctx) {
     const task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx, "", false, true);
+    if (currentOperation(task)) return { block: true, reason: "Collect or cancel the pending verification first." };
     if (!task?.refactor) return;
     const scopes = task.refactor.step.owners;
     if (!delegates.has(task)) delegates.set(task, new Set());
@@ -465,6 +476,7 @@ export class EngineeringSession {
     const task = await this.tasks.get(this.session(ctx));
     const last = event.messages?.filter(m => m.role === "assistant").at(-1);
     if (!task || terminal.has(task.state) || !["aborted","error"].includes(last?.stopReason)) return;
+    await stopOperations(task).catch(() => {});
     task.state = last.stopReason === "aborted" ? "CANCELLED" : "INCOMPLETE";
     await outcome(task, ctx);
   }
@@ -496,8 +508,19 @@ export class EngineeringSession {
       task = await this.taskFor(ctx, "", false, !!ctx.sessionManager);
       if (!task) throw new Error("session has no recorded task baseline");
       if (interrupted(task, event)) return await outcome(task, ctx);
-      task.last = await this.finalEvidence(task, this.signal(ctx, event.signal));
-      task.receipts.push(task.last.receipt);
+      const signal = this.signal(ctx, event.signal);
+      const report = await this.finalEvidence(task, signal, ctx);
+      if (!report || report.purpose) {
+        const job = currentOperation(task);
+        task.state = "RECOVERING";
+        await persist(task);
+        return { decision: "block", reason: job
+          ? "Full engineering gate pending. Call deadlion_verify action=operation op=status id=" + job.id +
+            " then op=collect when complete. Do not edit the checkout or start another measurement."
+          : "Baseline measured. Run deadlion_verify again for the full gate." };
+      }
+      task.last = report;
+      if (!task.receipts.includes(report.receipt)) task.receipts.push(report.receipt);
       if (interrupted(task, event)) return await outcome(task, ctx);
       if (task.last.status === "PASS") return await this.acceptVerification(task, ctx, this.signal(ctx, event.signal));
       return await this.correction(task, event, ctx);
@@ -539,11 +562,28 @@ export class EngineeringSession {
     }
   }
 
-  async finalEvidence(task, signal) {
-    const previous = this.verified.get(task.id);
+  async finalEvidence(task, signal, ctx) {
+    const job = currentOperation(task);
+    if (job?.status === "PENDING") return;
+    if (job) return collectOperation(task, job.id);
+    const previous = this.verified.get(task.id) ?? task.fullGate;
     this.verified.delete(task.id);
     if (!exhausted(task) && await reusableReceipt(task, previous, signal)) return previous;
-    return verify(task, signal, 20000, this.semanticProbe(task));
+    const baseline = await read(join(task.directory, "baseline.json"));
+    const longGate = task.approved || Object.keys(baseline.files).some(p => /^\.performance\/.*\/contract\.json$/.test(p));
+    if (ctx && !signal?.aborted && !exhausted(task) && (longGate ||
+        task.last?.failures?.some(f => f.name === "verification interrupted"))) {
+      await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx), this.signal(ctx));
+      return;
+    }
+    const report = await verify(task, signal, 20000, this.semanticProbe(task));
+    if (ctx && !signal?.aborted && !exhausted(task) &&
+        report.failures?.some(f => f.name === "verification interrupted")) {
+      task.last = report;
+      await startOperation(task, jobSignal => this.fullCheck(task, jobSignal, ctx), this.signal(ctx));
+      return;
+    }
+    return report;
   }
 
   async collectSemantic(task, event, ctx) {
