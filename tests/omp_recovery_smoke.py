@@ -234,7 +234,8 @@ def bundle_campaign(root, server):
                          "from pathlib import Path; assert Path('settings.conf').read_text().strip() == 'ready'"]}
     later = checks_for("later.txt", 1)
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps(
-        {"checks": [gate, settings, later], "protectedPaths": ["storage-contract.json"]}))
+        {"checks": [gate, settings, later], "protectedPaths": ["storage-contract.json"],
+         "isolatedCheckout": str(source)}))
     plan = "# Bundle\nGoal: Preserve exact candidate bytes\nStatus: approved\n\n"
     plan += stage("T1", "artifacts", "Preserve the blocked component", "—", gate["name"]) + "\n"
     plan += stage("T2", "settings.conf", "Provide the capability", "—", settings["name"]) + "\n"

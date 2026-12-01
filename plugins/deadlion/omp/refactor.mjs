@@ -293,6 +293,8 @@ async function reintegrateCandidates(ctx, value) {
 }
 
 async function applyCandidate(ctx, value) {
+  const workspace = await activeRefactor(ctx.cwd);
+  return withCampaignLock(workspace.directory, async () => {
   const { root, directory, current, id, manifest, blobs, plan } = await candidateBundle(ctx, value);
   if (await optional(reservation(directory))) throw new Error("Resolve the active milestone reservation first");
   if (digest(JSON.stringify(await snapshot(root))) !== current.checkpoint)
@@ -302,6 +304,7 @@ async function applyCandidate(ctx, value) {
   const applicable = new Set(plan.filter(row => row.status === "APPLICABLE").map(row => row.path));
   await materialize(root, manifest.entries.filter(entry => applicable.has(entry.path)), blobs);
   return `Candidate applied. Run /deadlion refactor retry ${id} then verify.`;
+  });
 }
 
 async function retryCandidate(ctx, value) {
@@ -322,6 +325,9 @@ async function retryCandidate(ctx, value) {
     const applied = record && classifyCandidatePaths(record.manifest.base, record.manifest.candidate, tree,
       record.manifest.paths).every(row => row.status === "ALREADY_PRESENT");
     if (applied) {
+      const prior = await checkpoint(directory, latest);
+      if (changes(prior, tree).some(path => !record.manifest.paths.includes(path)))
+        throw new Error("Unrelated edits prevent candidate retry; verified checkpoint retained");
       latest.checkpoint = digest(JSON.stringify(tree));
       latest.checkpointPath = "checkpoint-candidate-" + id + ".json";
       latest.reapplied ??= {};

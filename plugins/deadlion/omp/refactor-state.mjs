@@ -219,12 +219,19 @@ export async function deferMilestone(task, reason, ctx) {
       await readBundle(bundle).catch(error => {
         throw new Error("Candidate bundle is not restorable: " + error.message + "; worktree untouched");
       });
+      current.candidates ??= {};
+      (current.candidates[id] ??= []).push(bundle);
+      await save(state(directory), current);
+      if (task.policy.isolatedCheckout !== task.root)
+        throw new Error("Candidate preserved at " + bundle + "; shared checkout requires an operator-owned isolatedCheckout policy before automatic rollback");
+      if (owned.some(path => JSON.stringify(base.tree.files[path]?.[0] ?? null) !== JSON.stringify(tree.files[path]?.[0] ?? null)))
+        throw new Error("Candidate preserved; staged/index changes require operator recovery");
+      if (digest(JSON.stringify(await snapshot(task.root))) !== digest(JSON.stringify(tree)))
+        throw new Error("Candidate preserved; checkout changed before restore");
       await materialize(task.root, owned.map(path =>
         base.entries.find(entry => entry.path === path) ?? { path, kind: "deleted" }), base.blobs);
       if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
         throw new Error("Could not restore the verified checkpoint; candidate preserved at " + bundle);
-      current.candidates ??= {};
-      (current.candidates[id] ??= []).push(bundle);
     }
     current.milestones ??= {};
     current.milestones[id] = "DEFERRED";
@@ -237,10 +244,10 @@ export async function deferMilestone(task, reason, ctx) {
     const observed = await inventory(task.root, task.policy, {});
     const blocker = blockerInputs(task, tree, evidence, observed.tools);
     current.blockers ??= {};
-    current.blockers[id] = { record, inputs: blocker.inputs, tools: blocker.tools };
+    current.blockers[id] = { record, ...blocker };
     await save(join(directory, record), {
       milestone: id, task: task.id, reason, receipt: task.last?.receipt, checkpoint: current.checkpoint,
-      inputs: blocker.inputs, tools: blocker.tools,
+      ...blocker,
     });
     await save(state(directory), current);
     await unlink(reservation(directory));

@@ -212,6 +212,8 @@ export async function freezeInputs(task, contract, directory, fixtureRevision = 
 }
 
 export function validatePolicy(policy, modes, files) {
+  if (policy.isolatedCheckout !== undefined && (typeof policy.isolatedCheckout !== "string" || !policy.isolatedCheckout.startsWith("/")))
+    throw new Error("isolatedCheckout must name the operator-owned absolute checkout path");
   if (policy.mode && !modes.includes(policy.mode)) throw new Error("invalid engineering mode");
   const argv = a => Array.isArray(a) && a.length && a.every(s => typeof s === "string" && s.length);
   if (policy.tests && !argv(policy.tests)) throw new Error("tests must be argv");
