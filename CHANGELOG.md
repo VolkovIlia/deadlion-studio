@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.14] - 2026-12-01
+
+- Report a plugin update that replaced the installed verifier directory as a restart requirement instead of an unreadable Python script error, so the same task continues after `omp --resume`.
+
 ## [4.6.13] - 2026-12-01
 
 - Support APCA `Lc` contrast directives in `dl-contrast` next to WCAG ratios, publish the APCA reference and require Lc 60 for text pairs in the design and verification targets.
@@ -154,7 +158,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.13...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.14...HEAD
+[4.6.14]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.14
 [4.6.13]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.13
 [4.6.12]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.12
 [4.6.11]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.11
