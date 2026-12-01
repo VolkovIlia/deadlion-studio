@@ -68,10 +68,10 @@ export async function movedCheckout(task, options = {}) {
   const revision = head.code === 0 ? head.stdout.trim() : '';
   if (!revision || revision === task.base) return { revision, external: [] };
   const diff = await git('diff', '--name-only', task.base, revision);
-  if (diff.code !== 0) return { revision, external: [] };
+  if (diff.code !== 0) return { revision, external: ['<unresolved Git delta>'] };
   // A commit of the same previously verified worktree bytes changes HEAD/index,
   // but does not require a replacement engineering baseline.
-  if (task.lastVerifiedBytes && task.lastVerifiedBytes === checkoutBytes(await snapshot(task.cwd, options)))
+  if (task.lastVerifiedBytes && task.lastVerifiedBytes === checkoutBytes(await snapshot(task.cwd ?? task.root, options)))
     return { revision, external: [] };
   return { revision, external: diff.stdout.split('\n').filter(Boolean) };
 }
