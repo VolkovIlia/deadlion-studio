@@ -6,7 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- Refuse a dirty-tree milestone deferral until candidate bytes and exact checkpoint identity are preserved, so a failed candidate is never deleted. [Issue #31](https://github.com/VolkovIlia/deadlion-studio/issues/31) [Issue #32](https://github.com/VolkovIlia/deadlion-studio/issues/32)
+## [4.6.11] - 2026-12-01
+
+- Capture exact candidate bytes (text, binary, modes, symlinks, deletions) at milestone bind and restore the verified checkpoint from that bundle instead of the Git index; a corrupt or foreign bundle fails closed, and `refactor apply`/`retry` re-verify the preserved candidate. [Issue #31](https://github.com/VolkovIlia/deadlion-studio/issues/31) [Issue #32](https://github.com/VolkovIlia/deadlion-studio/issues/32) [Issue #10](https://github.com/VolkovIlia/deadlion-studio/issues/10)
+- Record unavailable verification tools as a deferred milestone's blocker identity and reactivate it when that tool appears, without treating unrelated tool changes as progress. [Issue #9](https://github.com/VolkovIlia/deadlion-studio/issues/9)
+- Discharge an algorithmic finding only by a measured `algorithmic` check whose producer returned a verified measurement, and add a bounded cross-function Rust rebuild analysis to `dl-analyze`. [Issue #14](https://github.com/VolkovIlia/deadlion-studio/issues/14) [Issue #15](https://github.com/VolkovIlia/deadlion-studio/issues/15)
+- Classify state-machine, queue-occupancy, loss and persistence obligations across changed Rust files instead of one file at a time. [Issue #16](https://github.com/VolkovIlia/deadlion-studio/issues/16)
+- Require an operator `/deadlion requalify <challenge>` for reviewed core or tool changes, refuse protected oracle changes, and repair LSP configuration without a new task. [Issue #33](https://github.com/VolkovIlia/deadlion-studio/issues/33)
+- Adopt a contract that arrives after implementation edits by freezing it at a reviewed revision, approving it with an operator challenge, and measuring the approved baseline at the original revision. [Issue #35](https://github.com/VolkovIlia/deadlion-studio/issues/35)
+- Keep an interrupted long verification resumable: the tool reports `INTERRUPTED` instead of a verdict, and an approved operation can be started, polled, collected or cancelled. [Issue #36](https://github.com/VolkovIlia/deadlion-studio/issues/36)
+- Certify a Research claim only from a held-out scaling sweep over its own dimensions; fixed-size runs and missing derivations stay `NOT VERIFIED`. [Issue #38](https://github.com/VolkovIlia/deadlion-studio/issues/38)
 - Bind algorithmic findings and stateful invariants per risk and obligation, and record the typed verification scope (changed, baseline or unchanged checkout) on every receipt. [Issue #14](https://github.com/VolkovIlia/deadlion-studio/issues/14) [Issue #16](https://github.com/VolkovIlia/deadlion-studio/issues/16) [Issue #37](https://github.com/VolkovIlia/deadlion-studio/issues/37)
 - Detect Rust rebuild helpers with suffixes such as `recompute_score`, and re-evaluate deferred stages when the campaign is run. [Issue #15](https://github.com/VolkovIlia/deadlion-studio/issues/15) [Issue #9](https://github.com/VolkovIlia/deadlion-studio/issues/9)
 - Accept a clean Rust diagnostics result only for the validated OMP 19.3.0 single-file contract; client readiness no longer synthesizes complete diagnostics. [Issue #34](https://github.com/VolkovIlia/deadlion-studio/issues/34)
@@ -135,7 +144,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.9...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.11...HEAD
+[4.6.11]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.11
 [4.6.9]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.9
 [4.6.8]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.8
 [4.6.7]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.7
