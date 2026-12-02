@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.18] - 2026-12-02
+
+### Mandatory algorithmic complexity review
+
+- Route detected exponential and combinatorial growth risks to a blocking algorithmic verification obligation, independent of passing functional tests.
+- Detect Python additive branching recursion, loop-amplified recursion, coupled dimensions, consumed exponential ranges and selected combinatorial iterators across fast, deep, cache and Ruff-unavailable analysis paths.
+- Detect direct Rust branching recursion and exponential bit-mask or integer-power loop bounds; require the structural analyzer for changed Rust sources.
+- Require exact operator-reviewed bounded-workload evidence, including a complete independent confirmation sweep, absolute work ceiling and growth limit. A finite measurement is not proof of asymptotic complexity or enforcement of a deployment input cap.
+- Recover by replacing the expensive algorithm or obtaining explicit approved evidence, without bypassing the normal functional and invariant gates.
+
+Includes [PR #55](https://github.com/VolkovIlia/deadlion-studio/pull/55). The PR and merged main CI each passed 44/44 jobs. Release publication requires CI of the exact release commit. Broader interprocedural and multi-language witnesses are tracked separately in #56/#57 and are not included in this release.
+
 ## [4.6.17] - 2026-12-02
 
 ### Verification and recovery
