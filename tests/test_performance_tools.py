@@ -382,3 +382,44 @@ def test_storage_failure_preserves_errno_and_stage(tmp_path, monkeypatch, number
     assert report["stage"] == stage
     assert report["errno"] == errno.errorcode[number]
     assert __import__("os").strerror(number) in report["reason"]
+
+
+@pytest.mark.parametrize("leg", ["baseline", "candidate"])
+def test_missing_benchmark_leg_is_preparation_failure(tmp_path, leg):
+    import sys
+    for name in ("input", "expected"):
+        (tmp_path / name).write_text("good\n")
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    present = candidate if leg == "baseline" else tmp_path
+    (present / "bench.py").write_text("print('good')\n")
+    result = subprocess.run([sys.executable, TOOLS / "dl-perf", "--baseline", "python3 bench.py",
+        "--candidate", "python3 bench.py", "--input", "input", "--expected", "expected",
+        "--build", "metadata only", "--tolerance", ".05", "--candidate-dir", str(candidate),
+        "--isolated", "--file-lists", '[["bench.py"],["bench.py"]]'],
+        cwd=tmp_path, capture_output=True, text=True)
+    report = json.loads(result.stdout)
+    assert result.returncode == 2 and report["status"] == "NOT VERIFIED", report
+    assert report["failureKind"] == "BENCHMARK_INPUT" and report["leg"] == leg, report
+    assert report["stage"] == "prepare" and report["wall_ns"] == [], report
+    assert "bench.py" in report["reason"]
+
+
+def test_archived_baseline_failure_preserves_leg_and_no_samples(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from changed_contracts import evaluate_contracts
+    archived = tmp_path / "archive"
+    root = tmp_path / "repo"
+    contract = archived / ".performance" / "fixture" / "contract.json"
+    contract.parent.mkdir(parents=True)
+    root.mkdir()
+    contract.write_text(json.dumps({"benchmark":{"candidate_files":["catalog_bench"]},"workload":"input"}))
+    def fail(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 2, json.dumps({"status":"NOT VERIFIED",
+            "failureKind":"BENCHMARK_INPUT","stage":"prepare","leg":"baseline",
+            "reason":"expected regular relative input file: catalog_bench","wall_ns":[]}), "")
+    monkeypatch.setattr(subprocess, "run", fail)
+    result = evaluate_contracts(root, "revision", [(".performance/fixture/contract.json",root)], archived)
+    assert result["failureKind"] == "BENCHMARK_INPUT" and result["leg"] == "baseline"
+    assert result["wall_ns"] == [] and result["status"] == "NOT VERIFIED"
+    assert "approved git archive" in result["reason"] and "metadata" in result["reason"]

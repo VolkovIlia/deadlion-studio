@@ -11,7 +11,8 @@ import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
-import { verifyMilestone } from "./refactor.mjs";
+import { verifyMilestone, prepareMilestoneSchedule } from "./refactor.mjs";
+import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
@@ -34,12 +35,13 @@ async function checkSemantics(task, files, source, checks, options, probe) {
     // Older receipts may contain Rust PASS from a summary-only OK response.
     // They are not positive evidence under the current freshness contract.
     if (p.endsWith(".rs") && ["PASS", "WARNING"].includes(item?.status) &&
-        !boundRustReport(item,task.cwd,file))
-      item = { ...item, status: "INCONCLUSIVE", reason: "Legacy Rust diagnostic summary lacks document-version and workspace completion evidence" };
+        !boundRustReport(item,task.cwd,file,task.tools?.omp))
+      item = { ...item, status: "INCONCLUSIVE", sourceHash: undefined,
+        reason: "Rust diagnostic evidence is not bound to the current native API, runtime and checkout" };
     const required = task.policy.requireLsp || item?.required || item?.status === "FAIL";
     const active = probe && !required && await activeForFile(task.cwd, file).catch(() => false);
     if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL" ||
-        p.endsWith(".rs") && !boundRustReport(item,task.cwd,file)))
+        p.endsWith(".rs") && !boundRustReport(item,task.cwd,file,task.tools?.omp)))
       item = await probeSemantic(task, { file, p, item, source, probe, ...options() });
     if (item?.sourceHash === source) checks.push({ name: "lsp " + p, ...item,
       status: semanticStatus(item, required), coverage: { type: "semantic", paths: [p] } });
@@ -59,7 +61,7 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
     const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) })));
     if (latest !== source) return { status: "NOT VERIFIED", reason: "Source changed during semantic probe" };
     if (p.endsWith(".rs") && ["PASS","WARNING"].includes(report.status) &&
-        !boundRustReport(report,task.cwd,file))
+        !boundRustReport(report,task.cwd,file,task.tools?.omp))
       return mergeDiagnostic(item,{...report,status:"INCONCLUSIVE",sourceHash:source,
         reason:"Rust diagnostic freshness evidence missing"});
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
@@ -276,14 +278,14 @@ export async function verify(task, signal, budget = 20000, probe) {
     paths = source === task.baselineHash ? [] : changes(baseline, current);
     area = paths.length ? changedArea(paths, { ...baseline.files, ...current.files }) : [];
     observeRoute(task, paths, area);
-    const readOnly = !paths.length && task.route?.readOnly && !task.refactor;
+    const readOnly = !paths.length && task.route?.readOnly && !task.refactor && !task.refactorFinal && !task.baselineCapture;
     if (!readOnly) {
       await reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools });
       if (!checks.some(check => check.status === "BLOCKED")) {
         const sameSource = source === digest(JSON.stringify(await snapshot(task.cwd, options())));
         if (!sameSource) checks.push({ name: "workspace changed during verification", status: "NOT VERIFIED" });
         const finalTools = await verifyToolInputs(task, options());
-        const sameTools = toolIdentity(tools) === toolIdentity(finalTools);
+        const sameTools = toolIdentity(tools) === toolIdentity(finalTools) && tools.omp === finalTools.omp;
         if (!sameTools) checks.push({name: "verification inputs changed during check", status: "NOT VERIFIED"});
         stableInputs = sameSource && sameTools;
       }
@@ -437,6 +439,7 @@ export function invariantRequirement(risk, checks) {
 async function reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools }) {
   const files = await regular(task.root, paths);
   const sources = files.filter(supported);
+  await prepareMilestoneSchedule(task);
   await checkScope(task, baseline, current, paths, files, options, checks, run);
   if (checks.some(check => check.status === "BLOCKED")) return;
   await checkSemantics(task, files, source, checks, options, probe);
@@ -465,7 +468,8 @@ async function reviewChanges(task, { baseline, current, paths, area, source, che
 async function checkRequirements(task, area, { source, workspaceHash, checks, run, options, current, tools }) {
   const paths = area.map(row => row.path);
   const code = paths.filter(p => !documentation(p));
-  if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
+  if (!task.refactorFinal && !task.baselineCapture && !code.length &&
+      (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
   applyRustCompilerEvidence(checks);
   const performance = await checkContracts(task, paths, checks, run, current, tools, options);
@@ -687,7 +691,9 @@ function projectAlgorithmicMeasurement(task, checks, path) {
   return {status:"PASS",data:report,coverage};
 }
 
-function neededInMilestone(task, check, area) {
+export function neededInMilestone(task, check, area) {
+  if (!checkEligible(task, check)) return false;
+  if (task.refactorFinal) return true;
   const stage = task.refactor?.step;
   if (!stage || !check.scope || stage.checks.includes("plan: " + check.name)) return true;
   const targets = [...stage.scope, ...area.flatMap(row => row.interface ? row.affectedComponents : [row.path])];
@@ -853,10 +859,17 @@ export async function verifyToolInputs(task, options) {
     delete task.baselineReceipt;
     await persist(task);
   } else if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
-    // Only the runtime identity moved (an OMP upgrade, or metadata recorded by an
-    // older verifier). Refresh it without requalification: the runtime is not a
-    // verification input, and the baseline and earlier receipts stay intact.
+    // A runtime upgrade is not an oracle/toolchain change. Preserve the task,
+    // baseline and historical receipts, but re-observe live semantic evidence.
+    const runtimeChanged = tools.omp !== task.tools.omp;
     task.tools = { ...tools, integration: task.tools.integration };
+    if (runtimeChanged) {
+      for (const item of Object.values(task.semantic ?? {})) {
+        if (item.status === "FAIL") item.required = true;
+        delete item.sourceHash;
+      }
+      delete task.fullGate;
+    }
     await persist(task);
   }
   if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
@@ -919,7 +932,9 @@ async function receiptFor(task, checks, area, source, workspaceHash, started, to
     receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,
       reason:String(c.reason ?? c.output ?? c.data?.reason ?? "").slice(0, 360),
-      ...(c.data?.failureKind && {failureKind:c.data.failureKind, stage:c.data.stage, errno:c.data.errno}) })) };
+      ...(c.data?.failureKind && {failureKind:c.data.failureKind, stage:c.data.stage,
+        errno:c.data.errno, leg:c.data.leg}),
+      ...(c.data?.status === "PERFORMANCE REGRESSION" && {measuredRegression:true}) })) };
 }
 
 function checkDeficits(failures) {

@@ -235,10 +235,18 @@ def evaluate_contracts(root, revision, selected, tmp):
         }
         reports.append(result)
         if r.returncode or result["status"] != "VERIFIED":
+            reason = result.get("reason")
+            if result.get("failureKind") == "BENCHMARK_INPUT" and result.get("leg") == "baseline":
+                reason = (reason or "Baseline preparation failed") + (
+                    ". The implicit baseline is the approved git archive; supply the executable "
+                    "through an approved frozen artifact/contract path. The build string is metadata, not an authorized build command.")
+                result["reason"] = reason
             return dict(
                 status=result["status"],
-                reason=result.get("reason"),
+                reason=reason,
                 approved_revision=revision,
                 contracts=reports,
+                **{key: result[key] for key in ("failureKind", "stage", "leg", "errno", "wall_ns")
+                   if key in result},
             )
     return dict(status="VERIFIED", approved_revision=revision, contracts=reports)

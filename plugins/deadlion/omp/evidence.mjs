@@ -23,7 +23,8 @@ export function verificationContext(task) {
   return digest(JSON.stringify({ baseline: task.baselineHash, policy: task.policy, approved: task.approvalHash,
     candidate: task.candidate, contract: task.contract, semantic: task.semantic ?? {}, experiment: task.experiment,
     mode:task.mode, baselineReceipt:task.baselineReceipt, designIssue:task.designIssue,
-    plan:task.refactor?.planHash, refactorFinal:task.refactorFinal, baselineCapture:task.baselineCapture,
+    plan:task.refactor?.planHash, eligibleChecks:task.refactor?.eligibleChecks,
+    refactorFinal:task.refactorFinal, baselineCapture:task.baselineCapture,
     mission: task.refactor?.campaign ?? task.missionId ?? task.id, milestone: task.refactor?.id }));
 }
 // A discovered project policy is data, never implicit executable authority.
@@ -256,6 +257,7 @@ export function validatePolicy(policy, modes, files) {
 function validateCoveragePolicy(policy) {
   validateTestScope(policy);
   validateCheckScopes(policy);
+  validateCheckSchedules(policy);
   validateArtifactScopes(policy);
   validateRustCompilerChecks(policy);
   validateAlgorithmicChecks(policy);
@@ -275,6 +277,15 @@ function validateCheckScopes(policy) {
     throw new Error("check scope requires normalized project-relative paths");
   if (policy.checks?.some(check => check.cwd !== undefined && !scopeList([check.cwd])))
     throw new Error("check cwd requires a normalized project-relative path");
+}
+
+function validateCheckSchedules(policy) {
+  for (const check of policy.checks ?? []) {
+    if (check.eligibleFrom === undefined) continue;
+    if (!["functional", "invariant"].includes(check.type) || !scopeList(check.scope) ||
+        typeof check.eligibleFrom !== "string" || !/^[A-Z][0-9]+$/.test(check.eligibleFrom))
+      throw new Error("eligibleFrom requires a functional or invariant check, scoped paths and a milestone ID");
+  }
 }
 
 function validateArtifactScopes(policy) {
@@ -366,7 +377,8 @@ function validateSplitPair(name, checks) {
   if (checks.length !== 2 || !base || !audit ||
       JSON.stringify([...base.expectedSkipped].sort()) !== JSON.stringify([...audit.verifiesSkipped].sort()) ||
       JSON.stringify([...base.scope].sort()) !== JSON.stringify([...audit.scope].sort()) ||
-      (base.cwd ?? ".") !== (audit.cwd ?? ".") || !sameCargoAudit(base.argv, audit.argv))
+      (base.cwd ?? ".") !== (audit.cwd ?? ".") || base.eligibleFrom !== audit.eligibleFrom ||
+      !sameCargoAudit(base.argv, audit.argv))
     throw new Error("split test group " + name + " requires matching Cargo targets and working directory with an --ignored audit");
 }
 

@@ -74,7 +74,7 @@ export async function reusableReceipt(task, report, signal, allowIncomplete = fa
     if (evidence.checks.some(check => check.reusedEvidence))
       await revalidateContractReuse(task,evidence,await snapshot(task.cwd,options),tools,options);
     return !signal?.aborted && evidence.verificationContext === verificationContext(task) &&
-      evidence.toolIdentity === toolIdentity(tools);
+      evidence.toolIdentity === toolIdentity(tools) && evidence.runtime === tools.omp;
   } catch {
     return false;
   }

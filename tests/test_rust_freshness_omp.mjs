@@ -28,16 +28,16 @@ async function setup(t) {
       return {kind:state.kind,items:state.items};
     }
   }};
-  return {root,file,client,state,api,run:()=>nativeRustDiagnostics(root,file,undefined,"omp/19.4.0",api)};
+  return {root,file,client,state,api,run:(runtime="omp/19.4.0")=>nativeRustDiagnostics(root,file,undefined,runtime,api)};
 }
 
 test("native full pull binds exact document version and workspace; summary is insufficient",async t=>{
   const x=await setup(t);
   const clean=await x.run();
   assert.equal(clean.status,"PASS",clean.reason);
-  assert.ok(boundRustReport(clean,x.root,x.file));
-  assert.equal(boundRustReport({...clean,freshness:undefined},x.root,x.file),false);
-  assert.equal(boundRustReport(clean,x.root+"/other",x.file),false);
+  assert.ok(boundRustReport(clean,x.root,x.file,"omp/19.4.0"));
+  assert.equal(boundRustReport({...clean,freshness:undefined},x.root,x.file,"omp/19.4.0"),false);
+  assert.equal(boundRustReport(clean,x.root+"/other",x.file,"omp/19.4.0"),false);
   x.state.items=[{severity:1,code:"E0308",message:"mismatched types",range:{start:{line:0,character:0},end:{line:0,character:1}}}];
   const error=await x.run();
   assert.equal(error.status,"FAIL");
@@ -72,4 +72,39 @@ test("observed Rust Debug AbsPath workspace format is parsed without substring t
   assert.equal(rustWorkspaceLoaded(header+'[AbsPath("/tmp/fixture-other/Cargo.toml")]'+tail,"/tmp/fixture"),false);
   assert.equal(rustWorkspaceLoaded(header+'[AbsPath("/tmp/fixture/Cargo.toml")]'+tail.replace("Crate: fixture(Crate(Id(480)))","Does not belong to any crate"),"/tmp/fixture"),false);
   assert.equal(rustWorkspaceLoaded(header+'[Other("/tmp/fixture/Cargo.toml")]'+tail,"/tmp/fixture"),false);
+});
+
+test("unknown future version uses the same capability and freshness contract",async t=>{
+  const x=await setup(t);
+  const report=await x.run("omp/99.0.0");
+  assert.equal(report.status,"PASS",report.reason);
+  assert.equal(report.freshness.runtime,"omp/99.0.0");
+  assert.ok(boundRustReport(report,x.root,x.file,"omp/99.0.0"));
+  assert.equal(boundRustReport(report,x.root,x.file,"omp/99.0.1"),false);
+  assert.equal(boundRustReport({...report,freshness:{...report.freshness,schema:1}},x.root,x.file,"omp/99.0.0"),false);
+});
+
+test("incompatible new host is not silently treated as clean",async t=>{
+  const x=await setup(t);
+  delete x.api.client.sendRequest;
+  const report=await x.run("omp/99.0.0");
+  assert.equal(report.status,"INCONCLUSIVE");
+  assert.equal(report.apiUnavailable,true);
+  assert.match(report.reason,/client.sendRequest/);
+  assert.equal((await x.run("unknown")).status,"INCONCLUSIVE");
+});
+
+test("a host with a missing request counter or nonadvancing identity fails closed",async t=>{
+  const x=await setup(t);
+  delete x.client.requestId;
+  assert.equal((await x.run("omp/99.0.0")).status,"INCONCLUSIVE");
+  x.client.requestId=1;
+  const send=x.api.client.sendRequest;
+  x.api.client.sendRequest=async(...args)=>{
+    const id=x.client.requestId;
+    const value=await send(...args);
+    x.client.requestId=id;
+    return value;
+  };
+  assert.equal((await x.run("omp/99.0.0")).status,"INCONCLUSIVE");
 });

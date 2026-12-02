@@ -664,7 +664,7 @@ def main():
         analyzer_failures(source, env, server, policy)
         design_scenario(source, env, server, policy)
         operation_scenario(source, env, server, policy)
-        if subprocess.check_output(["omp","--version"],text=True).strip()=="omp/19.4.0":
+        if os.environ.get("DL_TEST_EXTENDED_OMP") == "1":
             long_contract_recovery(source,env,server,policy)
         required_and_simple(source, env, server, policy)
         research_scenario(source, env, server, policy)

@@ -10,7 +10,19 @@ const inside = (root,file) => {
   const name=relative(root,file);
   return Boolean(name && name!==".." && !name.startsWith("../") && !isAbsolute(name));
 };
-const requiredRuntime = "omp/19.4.0";
+const adapter = "native-rust-document-pull-v2";
+const runtimeIdentity = value => typeof value === "string" && /^omp\/\S+$/.test(value);
+
+export function nativeRustCapabilities(api) {
+  const required = {
+    client: ["getOrCreateClient", "isRustAnalyzerClient", "foreignCheckout",
+      "reconcileOpenFilesFromDisk", "syncContent", "waitForProjectLoaded",
+      "supportsDocumentDiagnostics", "sendRequest"],
+    config: ["getServersForFile", "getConfig"],
+  };
+  return Object.entries(required).flatMap(([group, names]) =>
+    names.filter(name => typeof api?.[group]?.[name] !== "function").map(name => group + "." + name));
+}
 
 export function rustWorkspaceLoaded(status,root) {
   if(typeof status!=="string" || !/^Workspaces:/m.test(status) ||
@@ -38,10 +50,11 @@ export function completeRustPull(report) {
       item.range?.start && item.range?.end);
 }
 
-export function boundRustReport(report,workspace,file) {
+export function boundRustReport(report,workspace,file,runtime) {
   const proof=report?.freshness;
   return report?.source==="omp:rust-analyzer-pull" && report.server==="rust-analyzer" &&
-    proof?.schema===1 && proof.runtime===requiredRuntime &&
+    proof?.schema===2 && proof.adapter===adapter && runtimeIdentity(runtime) &&
+    proof.runtime===runtime &&
     proof.workspace===workspace && proof.uri===pathToFileURL(file).href &&
     Number.isSafeInteger(proof.documentVersion) && proof.documentVersion>0 &&
     /^[a-f0-9]{64}$/.test(proof.textHash??"") && proof.reportKind==="full" &&
@@ -54,16 +67,20 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
   const base={source:"omp:rust-analyzer-pull",file,server:"rust-analyzer",status:"INCONCLUSIVE"};
   let stage="runtime";
   try {
-    if(runtime!==requiredRuntime)throw new Error("Native Rust pull freshness is not qualified for this OMP version");
+    if(!runtimeIdentity(runtime))throw new Error("Active OMP runtime identity unavailable");
     const workspace=await realpath(cwd), document=await realpath(resolve(cwd,file));
     if(!inside(workspace,document) || document!==resolve(cwd,file))
       throw new Error("Rust document is outside the canonical session workspace");
     const text=await readFile(document,"utf8");
     stage="native-client-import";
-    const {client:host,config}=api??{
+    const native=api??{
       client:await import("@oh-my-pi/pi-coding-agent/lsp/client"),
       config:await import("@oh-my-pi/pi-coding-agent/lsp/config")
     };
+    stage="native-client-api";
+    const missing=nativeRustCapabilities(native);
+    if(missing.length)throw new Error("Missing native API: "+missing.join(", "));
+    const {client:host,config}=native;
     stage="server-selection";
     const servers=config.getServersForFile(config.getConfig(workspace),document);
     if(servers.length!==1 || servers[0][0]!=="rust-analyzer" ||
@@ -75,6 +92,11 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
         await host.foreignCheckout(client,document))
       throw new Error("Rust server workspace does not match the requested checkout");
     if(client.status!=="ready")throw new Error("Rust server is not ready");
+    stage="native-client-state";
+    if(typeof client.openFiles?.get!=="function" ||
+        !Number.isSafeInteger(client.activeProgressTokens?.size) ||
+        !Number.isSafeInteger(client.requestId) || client.requestId<0)
+      throw new Error("Native document version, progress or request identity API unavailable");
     stage="document-sync";
     await host.reconcileOpenFilesFromDisk(client,signal);
     // Always send the current text and a new document version; do not reuse a
@@ -125,6 +147,9 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
       }
     }
     if(!completeRustPull(response))throw new Error("Rust diagnostic request did not return a full report");
+    if(!Number.isSafeInteger(requestId) || requestId<0 ||
+        !Number.isSafeInteger(client.requestId) || client.requestId<=requestId)
+      throw new Error("Native diagnostic request identity did not advance");
     await verifyDocument();
     signal?.throwIfAborted();
     if(client.openFiles.get(uri)?.version!==version || client.activeProgressTokens?.size!==0 ||
@@ -134,10 +159,11 @@ export async function nativeRustDiagnostics(cwd,file,signal,runtime,api) {
     const output=response.items.map(item=>String(item.code??"")+" "+item.message).join("\n");
     return {...base,status:errors.length?"FAIL":response.items.length?"WARNING":"PASS",
       output:errors.length?errors.length+" errors\n"+output:output||"OK",
-      freshness:{schema:1,runtime,workspace,uri,documentVersion:version,textHash:hash(text),
+      freshness:{schema:2,adapter,runtime,workspace,uri,documentVersion:version,textHash:hash(text),
         reportKind:"full",crateLoaded:true,documentTextConfirmed:true,progressIdle:true,
         requestId,diagnosticCount:response.items.length}};
   } catch(error) {
-    return {...base,reason:"Rust native diagnostic completion not verified ("+stage+"): "+error.message};
+    return {...base,apiUnavailable:["runtime","native-client-import","native-client-api","native-client-state"].includes(stage),
+      reason:"Rust native diagnostic completion not verified ("+stage+"): "+error.message};
   }
 }

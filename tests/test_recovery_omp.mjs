@@ -46,7 +46,7 @@ async function structuralFixture(t) {
 test("unknown OMP versions use active lifecycle evidence without inheriting untested capabilities", () => {
   const unknownVersion = compatibility("omp/19.3.0");
   assert.equal(unknownVersion.lifecycle, "NOT VERIFIED");
-  assert.equal(compatibility("omp/19.3.0", true).lifecycle, "VERIFIED");
+  assert.equal(compatibility("omp/19.3.0", true).lifecycle, "API PRESENT");
   assert.equal(compatibility("omp/19.3.0", true).core, "NOT VERIFIED");
   assert.equal(compatibility("omp/19.3.0", true).rpc, "NOT VERIFIED");
   assert.equal(compatibility("omp/19.2.1", false).lifecycle, "NOT VERIFIED");
@@ -587,4 +587,20 @@ test("legacy integration resumes after real home and custom profile configuratio
   assert.equal(task.inputRevisions.at(-1).after.integration, loaded.integration);
   await verifyToolInputs(task, {});
   assert.equal(task.inputRevisions.length, 1);
+});
+
+test("missing benchmark input does not imply a measured performance regression",()=>{
+  for (const leg of ["baseline","candidate"]) {
+    const failure={name:"approved contracts",status:"NOT VERIFIED",failureKind:"BENCHMARK_INPUT",
+      stage:"prepare",leg,reason:"expected regular relative input file: catalog_bench"};
+    const result=recoveryDecision({}, {failures:[failure]}, {dispatch:false});
+    assert.equal(result.cause,"BENCHMARK_SETUP");
+    assert.equal(result.strategy,"INVESTIGATE");
+  }
+  assert.equal(recoveryDecision({}, {failures:[{name:"approved contracts",status:"NOT VERIFIED",
+    reason:"expected regular relative input file: catalog_bench"}]}, {dispatch:false}).cause,"BENCHMARK_SETUP");
+  const measured=recoveryDecision({}, {failures:[{name:"approved contracts",status:"FAIL",
+    measuredRegression:true,reason:"candidate ratio exceeded approved limit"}]}, {dispatch:false});
+  assert.equal(measured.cause,"PERFORMANCE_REGRESSION");
+  assert.equal(measured.strategy,"RECONSIDER");
 });

@@ -263,12 +263,21 @@ def run(path, candidate_dir, isolated=False):
                 report["status"] = "INCONCLUSIVE"
     else:
         from correctness import checked_run, inputs
+        from candidate_runner import capsule
 
         cwd = candidate_dir or path.parent
         cmd = spec["candidate"]
+        try:
+            files = inputs(cwd, cmd, spec.get("candidate_files"))
+            capsule(cwd, files)
+        except (ValueError, OSError) as error:
+            print(json.dumps(dict(status="NOT VERIFIED", failureKind="BENCHMARK_INPUT",
+                                  stage="prepare", leg="candidate", wall_ns=[],
+                                  reason=f"candidate benchmark preparation failed: {error}")))
+            return 2
         checked_run(
             cwd,
-            inputs(cwd, cmd, spec.get("candidate_files")),
+            files,
             cmd,
             (path.parent / contract["workload"]).read_bytes(),
             (path.parent / spec["expected"]).read_bytes(),
