@@ -136,7 +136,10 @@ def post_edit():
     findings = list(inspect(["--", path]) if path.suffix == ".py" else structural([path]))
     if path.suffix == ".py":
         from complexity_graph import single_findings
-        findings.extend(single_findings(path, path.read_text()))
+        from recurrence import add_witnesses
+        source = path.read_text()
+        findings.extend(single_findings(path, source))
+        add_witnesses(path, source, findings)
     if findings:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                          "additionalContext": json.dumps(findings)}}))
@@ -235,7 +238,10 @@ def main():
         source = sys.stdin.read()
         findings = list(inspect(["--stdin-filename", str(args.stdin_name), "-"], source=source))
         findings.extend(single_findings(args.stdin_name, source))
-        print(json.dumps(dict(status="CHECKED", scope="Ruff PERF and fast Python AST", files=1, diagnostics=findings)))
+        from recurrence import add_witnesses
+        models = add_witnesses(args.stdin_name, source, findings)
+        print(json.dumps(dict(status="CHECKED", scope="Ruff PERF and fast Python AST", files=1,
+                              diagnostics=findings, complexity_models=models)))
         return
     if bool(args.paths) == bool(args.all or args.changed):
         parser.error("select paths, --changed, or --all")
@@ -248,6 +254,13 @@ def main():
     if any(not p.is_file() or p.suffix not in SUFFIXES for p in files):
         raise ValueError("unsupported or missing input file")
     findings, checked, unavailable, truncated, graph_truncated = isolated_analyzers(files, args)
+    from recurrence import add_witnesses
+    models = []
+    for file in files:
+        if file.suffix == ".py":
+            models.extend(add_witnesses(file, file.read_text(), findings))
+    if any(file.suffix == ".py" for file in files):
+        checked.append("python-symbolic")
     coverage = {}
     if args.infer_cost:
         from native_diagnostics import infer_cost
@@ -258,7 +271,7 @@ def main():
     from diagnostic_report import aggregate
     findings = aggregate(findings)
     report = dict(status="CHECKED" if files else "NOT APPLICABLE", scope="Ruff PERF and Deadlion AST rules",
-                  files=len(files), diagnostics=findings)
+                  files=len(files), diagnostics=findings, complexity_models=models)
     report["checked_tools"] = checked
     if unavailable:
         report["unavailable_tools"] = unavailable
@@ -276,6 +289,9 @@ def main():
         print(f"{report['status']} ({len(files)} files)")
         for item in findings:
             print("{file}:{line} {rule} {severity} [{confidence}] {explanation} {confirm}".format(**item))
+        for model in models:
+            print(f"{model['file']}:{model['line']} {model['symbol']} {model['status']}: " +
+                  (model.get("recurrence", model.get("reason", "")) + " " + model.get("order", "")).strip())
 
 
 if __name__ == "__main__":

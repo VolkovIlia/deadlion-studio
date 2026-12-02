@@ -152,6 +152,9 @@ async function nativeReview(task, sources, options) {
   if (others.length) {
     const more = await analyze(others, options, true, false, deep);
     report.diagnostics.push(...more.diagnostics);
+    report.complexity_models = [...report.complexity_models ?? [], ...more.complexity_models ?? []];
+    if (more.python_complexity_context_truncated) report.python_complexity_context_truncated = true;
+    if (more.call_paths_truncated) report.call_paths_truncated = true;
     report.checked_tools.push(...more.checked_tools);
     Object.assign(report.native_tools, more.native_tools);
     report.files += more.files;

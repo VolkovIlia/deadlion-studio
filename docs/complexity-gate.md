@@ -67,3 +67,9 @@ runtime enforcement of maxInput. If deployment requires a hard cap, implement th
 cap and independently verify boundary behavior; the operator must review those
 assumptions. General proof and stronger cross-language call-graph coverage require
 further work.
+
+## Symbolic work recurrences (Python)
+
+The native analyzer additionally emits `complexity_models` for direct recursive functions, including explicit UNSUPPORTED records. A restricted AST extractor requires one integer input, a returning constant threshold base case, uncached direct recursion, scalar operations and complete range(n) loops. It builds positive recurrences with additive or floor-dividing subproblem sizes, polynomial multiplicities and polynomial local toll. The solver uses exact rational comparisons for Master/Akra-Bazzi cases; additive branching and factorial models have explicit derivations. Mixed shrinking models retain a mandatory superpolynomial-risk obligation without claiming an exact order. For example, n-fold calls to f(n-1) give Theta(n!), and two calls to f(n//2) with a linear toll give Theta(n log n).
+
+These are conditional solutions of a normalized work model, not proven Python execution time, bit complexity, memory use or termination of arbitrary code. Unsupported constructs are reported and never used as positive evidence. Only high-growth models create or enrich mandatory risk witnesses. Existing structural checks remain independent; a cheap symbolic model cannot waive a separate risk or functional check. The model scan runs in normal, deep, cache, Ruff-unavailable and stdin paths. It does not execute candidate code. General CFG, cross-language symbolic extraction, proof of memoized-state cardinality and multi-axis/runtime-cap verification remain future obligations.
