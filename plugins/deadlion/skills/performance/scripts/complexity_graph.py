@@ -206,7 +206,7 @@ def argument_map(fn, call, method):
     return result
 
 
-def edges_for(root, sources, rows, lookup, modules):
+def edges_for(root, sources, rows, lookup, modules, coverage=None):
     graph = {}
     edges = defaultdict(list)
     work = edge_count = 0
@@ -228,8 +228,14 @@ def edges_for(root, sources, rows, lookup, modules):
         for call in (n for n in nodes if isinstance(n, ast.Call)):
             callee, method = resolved_call(owner, fn, call, local, bindings, imported, lookup, modules)
             if callee is None:
+                if coverage is not None:
+                    coverage["unresolvedCalls"] += 1
                 continue
+            if coverage is not None:
+                coverage["resolvedCalls"] += 1
             actual = argument_map(rows[callee], call, method)
+            if coverage is not None and not actual and parameters(rows[callee]):
+                coverage["unsupportedArgumentMaps"] += 1
             work += len(actual) * len(params)
             if work > MAX_WORK:
                 raise ValueError("Python complexity call graph exceeds analysis work limit")
@@ -250,9 +256,11 @@ def edges_for(root, sources, rows, lookup, modules):
     return graph, edges
 
 
-def scan(root, requested, sources):
+def scan(root, requested, sources, coverage=None):
     rows, lookup, modules = function_table(root, sources)
-    graph, edges = edges_for(root, sources, rows, lookup, modules)
+    graph, edges = edges_for(root, sources, rows, lookup, modules, coverage)
+    if coverage is not None:
+        coverage.update(functions=len(rows), vertices=len(graph), edges=sum(map(len, graph.values())))
     work = 0
     for group in components(graph):
         members = set(group)
@@ -291,9 +299,18 @@ def scan(root, requested, sources):
             yield row
 
 
-def project_findings(root, requested):
+def project_report(root, requested):
     root, requested, sources, truncated = context(root, requested)
-    return list(scan(root, requested, sources)), truncated
+    coverage = dict(resolvedCalls=0, unresolvedCalls=0, unsupportedArgumentMaps=0,
+                    contextFiles=len(sources), contextTruncated=truncated,
+                    scope="explicit project bindings and supported parameter transitions only")
+    findings = list(scan(root, requested, sources, coverage))
+    return findings, truncated, coverage
+
+
+def project_findings(root, requested):
+    findings, truncated, _ = project_report(root, requested)
+    return findings, truncated
 
 
 def single_findings(path, source):
