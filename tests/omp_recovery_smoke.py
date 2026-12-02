@@ -469,6 +469,25 @@ def late_contract(root, server):
     assert adopted["approvalHash"] == late_again["frozenHash"] and "baselineReceipt" not in adopted
     assert {item.name: item.read_bytes() for item in path.glob("gate-*.json")} == receipts
 
+    # Contract approval authorizes frozen inputs, not every commit in HEAD.
+    # A direct verifier command must still refuse an unreviewed checkout.
+    blocked = subprocess.run([*command, "/deadlion verify"], cwd=source, env=options,
+                             capture_output=True, text=True, timeout=60)
+    assert blocked.returncode == 0, blocked.stderr[-1200:]
+    unreviewed = json.loads((path / "task.json").read_bytes())
+    assert "baselineReceipt" not in unreviewed, unreviewed
+    assert "reviewedCheckout" not in unreviewed, unreviewed
+    assert unreviewed["baselineHash"] == original["baselineHash"]
+    assert {item.name: item.read_bytes() for item in path.glob("gate-*.json")} == receipts
+
+    # Review the actual checkout separately; preserve the original baseline.
+    resumed = subprocess.run([*command, "/deadlion resume"], cwd=source, env=options,
+                             capture_output=True, text=True, timeout=30)
+    assert resumed.returncode == 0, resumed.stderr[-1200:]
+    reviewed = json.loads((path / "task.json").read_bytes())
+    assert reviewed["reviewedCheckout"]["revision"] == revision, reviewed
+    assert reviewed["base"] == base and reviewed["baselineHash"] == original["baselineHash"]
+
     baseline = subprocess.run([*command, "/deadlion verify"], cwd=source, env=options,
                               capture_output=True, text=True, timeout=60)
     assert baseline.returncode == 0, baseline.stderr[-1200:]
