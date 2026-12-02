@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.21] - 2026-12-03
+
 - OMP resumes the owning campaign after a deferred attempt. A waiting campaign preserves the checkpoint and reports the blocker instead of reopening the cancelled task.
 - Verifier changes that require operator consent now pause repair. Status and doctor distinguish the loaded integration, installation on disk and pinned inputs.
 - Setup displays a reviewable command and scope proposal. Campaign preflight identifies missing checks before edits, and verification results distinguish baseline, unchanged and changed-scope receipts.
@@ -269,7 +271,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.14...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.21...HEAD
+[4.6.21]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.21
 [4.6.14]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.14
 [4.6.13]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.13
 [4.6.12]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.12
