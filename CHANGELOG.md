@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.19] - 2026-12-02
+
+### Algorithmic verification
+
+- Add bounded Python parameter-flow call-graph analysis, including resolved inter-file imports, aliases and mutual recursion, and mandatory structural witnesses in Rust, C/C++, Go, Java/Kotlin and JavaScript/TypeScript.
+- Extract and solve restricted symbolic Python work recurrences, including additive, divide-and-conquer, factorial and quasipolynomial models. Mixed shrinking recurrences require investigation; unsupported models are reported explicitly. Operator-selected strict Python paths require complete bounded context and supported direct-recursion models.
+- Keep functional and invariant evidence independent of complexity conclusions. Conditional unit-cost models are not universal complexity, memory or bit-cost proofs. Remaining broader analysis is tracked in #56.
+
+### Campaign scheduling and benchmark recovery
+
+- Fix #58: initially approved functional/invariant checks may declare `eligibleFrom` for their first campaign milestone. Validate eligibility and dependencies before implementation, defer later checks during earlier stages, and require the complete approved suite at final acceptance. Preserve functional coverage requirements and unscheduled policy behavior.
+- Fix #59: report missing benchmark baseline/candidate inputs as structured preparation failures, with no fabricated performance regression or timing samples. Preserve the approved artifact/contract path, oracle and actual measured regression checks; never execute unapproved build metadata.
+
+### oh-my-pi compatibility
+
+- Detect required native APIs rather than allowlisting OMP versions; require fresh, workspace-bound Rust diagnostics and invalidate stale semantic evidence on host upgrades without changing the mission baseline or historical receipts.
+- Discover and pin the latest official stable oh-my-pi release and SHA-256 asset digest automatically. Run all live scenarios against it and retain historical regression controls. Daily scheduled CI checks compatibility without a manual version update.
+
+Includes PRs #57 and #60. The combined PR and branch each passed 57/57 CI jobs, including all 12 live oh-my-pi 19.4.1 scenarios; approved performance evidence passed independently. Publication still requires CI of the exact release commit.
+
 ## [4.6.18] - 2026-12-02
 
 ### Mandatory algorithmic complexity review
