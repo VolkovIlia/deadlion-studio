@@ -1,0 +1,14 @@
+id: c-unary-function
+language: C
+arguments: [Name, Param]
+rule:
+  all:
+    - kind: function_definition
+    - has:
+        field: declarator
+        pattern:
+          context: void $F($T $N) {}
+          selector: function_declarator
+constraints:
+  F: {matches: Name}
+  N: {matches: Param}

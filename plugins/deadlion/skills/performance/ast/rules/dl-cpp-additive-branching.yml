@@ -8,16 +8,11 @@ rule:
         - pattern: "$F($N - $A) + $F($N - $B)"
         - pattern: "$F($N + $A) + $F($N + $B)"
     - inside:
-        all:
-          - kind: function_definition
-          - has:
-              field: declarator
-              all:
-                - kind: function_declarator
-                - has:
-                    field: declarator
-                    pattern: $F
-        stopBy: end
+        matches: {cpp-unary-function: {Name: {pattern: $F}, Param: {pattern: $N}}}
+        stopBy:
+          any:
+            - kind: function_definition
+            - kind: lambda_expression
 constraints:
   N:
     regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'

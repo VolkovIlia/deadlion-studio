@@ -23,7 +23,8 @@ export function validateCheckSchedule(policy, steps) {
   const byName = new Map(scheduled.map(check => ["plan: " + check.name, check]));
   for (const check of scheduled) {
     if (!Object.hasOwn(steps, check.eligibleFrom))
-      throw new Error("Check " + check.name + " has unknown eligibleFrom milestone " + check.eligibleFrom);
+      throw Object.assign(new Error("Check " + check.name + " has unknown eligibleFrom milestone " + check.eligibleFrom),
+        { milestone: check.eligibleFrom, scope: check.scope });
   }
   for (const step of Object.values(steps)) {
     const required = step.checks.filter(name => byName.has(name));
@@ -32,15 +33,18 @@ export function validateCheckSchedule(policy, steps) {
     for (const name of required) {
       const first = byName.get(name).eligibleFrom;
       if (!prerequisites.has(first))
-        throw new Error("Milestone " + step.id + " requires " + name +
-          " before eligibleFrom " + first + "; add the approved prerequisite or fix the schedule");
+        throw Object.assign(new Error("Milestone " + step.id + " requires " + name +
+          " before eligibleFrom " + first + "; add the approved prerequisite or fix the schedule"),
+          { milestone: step.id, scope: step.scope });
     }
   }
 }
 
 export function eligibleScheduledNames(policy, steps, id, results = {}) {
+  const scheduled = scheduledChecks(policy);
+  if (!scheduled.length) return [];
   const prerequisites = prerequisiteSet(steps, id);
-  return scheduledChecks(policy).filter(check => prerequisites.has(check.eligibleFrom) ||
+  return scheduled.filter(check => prerequisites.has(check.eligibleFrom) ||
     Object.hasOwn(results, check.eligibleFrom)).map(check => check.name).sort();
 }
 

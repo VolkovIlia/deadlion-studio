@@ -5,8 +5,290 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import performance from '../plugins/deadlion/omp/performance.mjs';
-import { digest, save, snapshot } from '../plugins/deadlion/omp/evidence.mjs';
+import { digest, read, save, snapshot } from '../plugins/deadlion/omp/evidence.mjs';
 import { acknowledgeCheckout, checkoutBytes, movedCheckout, observeVerifiedCommit, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
+import { bytes, campaign, connected, defer, historical, host, interruptedRestore, liveOwner, milestone, taskDirectories } from './campaign-replay-fixture.mjs';
+import { completeMilestone } from '../plugins/deadlion/omp/refactor.mjs';
+import { planSource } from '../plugins/deadlion/omp/refactor-plan.mjs';
+import { optional, reservation, state } from '../plugins/deadlion/omp/refactor-state.mjs';
+
+test('released attempt replays as a waiting campaign, never a writable engineering task', async t => {
+  const f = await campaign(t);
+  const failure = await defer(f);
+  const evidence = await historical(f);
+  const directories = await taskDirectories();
+  const { execution } = await optional(state(f.directory));
+  assert.equal(execution.usage.input, 13);
+  for (const client of [f, host(f.cwd, f.branch)]) {
+    const { controller, ctx } = client;
+    const response = await client.prompt();
+    assert.match(response, /WAITING\s*·\s*NOT VERIFIED/);
+    assert.ok(response.includes(f.current.id));
+    assert.ok(response.includes(failure.failures[0].reason));
+    assert.match(response, /\bT2\b[^\n]*\bT1\b/);
+    assert.match(response, /\/deadlion refactor retry T1/);
+    assert.equal(response.match(/\/deadlion\b/g)?.length, 1, 'give one next operator action');
+    assert.doesNotMatch(response, /ENOENT|Continue authorized work using native OMP tools/);
+    assert.equal(await controller.tool_call({ toolName: 'read', input: { path: 'T1.md' } }, ctx), undefined);
+    for (const toolName of ['write', 'edit', 'bash', 'deadlion_verify', 'task'])
+      assert.equal((await controller.tool_call({ toolName, input: { path: 'T1.md' } }, ctx))?.block, true, toolName);
+    assert.equal((await controller.before_subagent_spawn({ agent: 'implementer' }, ctx))?.block, true);
+    await controller.tool_result({ toolName: 'bash', input: {}, content: [] }, ctx);
+    await controller.turn_end({ message: { usage: { input: 200, totalTokens: 200 } } }, ctx);
+    await controller.agent_end({ messages: [{ role: 'assistant', stopReason: 'aborted' }] }, ctx);
+    assert.equal(await controller.session_stop({}, ctx), undefined);
+    await controller.session_shutdown({}, ctx);
+    assert.deepEqual(await historical(f), evidence);
+    assert.deepEqual(await taskDirectories(), directories);
+    assert.deepEqual((await optional(state(f.directory))).execution, execution);
+    assert.equal(await optional(reservation(f.directory)), undefined);
+  }
+});
+
+async function verifyNote(client, id) {
+  const { controller, ctx } = client;
+  const task = await controller.taskFor(ctx);
+  assert.equal(task.refactor.id, id);
+  const path = id + '.md';
+  const allowed = await controller.tool_call({ toolName: 'write', input: { path } }, ctx);
+  assert.notEqual(allowed?.block, true, allowed?.reason);
+  await writeFile(join(ctx.cwd, path), `# ${id}\nVerified revision.\n`);
+  const result = await controller.fullCheck(task, undefined, ctx);
+  assert.equal(result.status, 'PASS', JSON.stringify(result.failures));
+  const receipt = await read(result.receipt);
+  assert.equal(receipt.receiptScope.kind, 'CHANGED_SCOPE');
+  assert.ok(receipt.checks.some(check => check.status === 'PASS' && check.coverage?.paths?.includes(path)));
+  await completeMilestone(task, result); // Crash boundary: accepted checkpoint, no next branch entry.
+  return result;
+}
+
+test('a released rev1 attempt advances a revised campaign to independent T3, never dependent T2', async t => {
+  const f = await campaign(t, { start: 'run' });
+  await defer(f);
+  const evidence = await historical(f);
+  await writeFile(join(f.cwd, 'plan.md'), f.plan + milestone('T3'));
+  const spec = await planSource(f.cwd, 'plan.md');
+  await f.controller.transition(`refactor revise ${spec.planHash} Add independent note`, f.ctx);
+  const client = host(f.cwd, f.branch);
+  assert.match(await client.prompt(), /Milestone T3/i);
+  const active = await read(reservation(f.directory));
+  assert.equal(active.id, 'T3');
+  assert.notEqual(active.task, f.attempt.id);
+  const task = await client.controller.taskFor(client.ctx);
+  assert.deepEqual(task.usage, f.attempt.usage);
+  assert.equal(task.tokenLimit, 1000);
+  const result = await verifyNote(client, 'T3');
+  assert.match(await host(f.cwd, f.branch).prompt(), /WAITING\s*·\s*NOT VERIFIED/);
+  const current = await read(state(f.directory));
+  assert.equal(current.revision, 2);
+  assert.equal(current.milestones.T1, 'DEFERRED');
+  assert.deepEqual(Object.keys(current.results), ['T3']);
+  assert.equal(current.results.T3.receiptHash, result.receiptHash);
+  assert.equal(current.baseline, f.current.baseline);
+  assert.deepEqual(await historical(f), evidence);
+});
+
+test('accepted last milestone replays into final verification against the original bytes', async t => {
+  const f = await campaign(t, { single: true });
+  const result = await verifyNote(f, 'T1');
+  const history = await historical(f);
+  const client = host(f.cwd, f.branch);
+  await client.prompt();
+  const final = await client.controller.taskFor(client.ctx);
+  assert.equal(final?.refactorFinal, f.directory);
+  assert.equal(final.baselineHash, f.current.baseline);
+  await client.controller.session_stop({}, client.ctx);
+  const current = await read(state(f.directory));
+  assert.equal(current.status, 'COMPLETED');
+  assert.equal(current.results.T1.receiptHash, result.receiptHash);
+  const finalReport = await read(join(f.directory, 'final-receipt.json'));
+  assert.equal(finalReport.status, 'PASS');
+  assert.equal(finalReport.source, result.source);
+  assert.notEqual(finalReport.receipt, result.receipt);
+  assert.deepEqual(await historical(f), history);
+});
+
+async function suspended(client, f, reason) {
+  const evidence = await historical(f);
+  const dirs = await taskDirectories();
+  const response = await client.prompt();
+  assert.match(response, reason);
+  assert.doesNotMatch(response, /ENOENT|Continue authorized work using native OMP tools/);
+  const { controller, ctx } = client;
+  assert.equal((await controller.tool_call({ toolName: 'write', input: { path: 'T1.md' } }, ctx))?.block, true);
+  await controller.session_stop({}, ctx);
+  await controller.session_shutdown({}, ctx);
+  assert.deepEqual(await historical(f), evidence);
+  assert.deepEqual(await taskDirectories(), dirs);
+  return response;
+}
+
+test('missing live reservation without a result or deferral is corruption, not handoff', async t => {
+  const f = await campaign(t, { independent: true });
+  await rm(reservation(f.directory));
+  const response = await suspended(host(f.cwd, f.branch), f, /integrity|inconsistent|corrupt|missing.*reservation|reservation.*missing/i);
+  assert.doesNotMatch(response, /retry T1|Milestone T3\./);
+  assert.equal(await optional(reservation(f.directory)), undefined);
+  assert.deepEqual((await read(state(f.directory))).results, {});
+});
+
+test('a live foreign process is not displaced even by the owning OMP session history', async t => {
+  const f = await campaign(t, { independent: true });
+  await liveOwner(t, f);
+  const live = await bytes(reservation(f.directory));
+  for (const session of ['stranger', f.ctx.sessionManager.getSessionId()]) {
+    await suspended(host(f.cwd, [...f.branch], session), f, /owner|owning|owns|another.*process|another.*session/i);
+    assert.equal(await bytes(reservation(f.directory)), live);
+  }
+});
+
+test('only the owning session resumes the matching reserved task and its dirty working bytes', async t => {
+  const f = await campaign(t);
+  await f.controller.session_shutdown({}, f.ctx);
+  await writeFile(join(f.cwd, 'T1.md'), '# T1\nUnverified in-progress work.\n');
+  const before = await bytes(reservation(f.directory));
+  await suspended(host(f.cwd, [...f.branch], 'stranger'), f, /owner|owning|owns|another.*session/i);
+  assert.equal(await bytes(reservation(f.directory)), before);
+  const client = host(f.cwd, f.branch);
+  assert.match(await client.prompt(), /Milestone T1/i);
+  const task = await client.controller.taskFor(client.ctx);
+  assert.equal(task.id, f.attempt.id);
+  assert.equal(task.baselineHash, f.attempt.baselineHash);
+  assert.deepEqual(task.usage, f.attempt.usage);
+  assert.equal((await read(reservation(f.directory))).owner.pid, process.pid);
+  assert.equal(await bytes(join(f.cwd, 'T1.md')), '# T1\nUnverified in-progress work.\n');
+  await client.controller.session_shutdown({}, client.ctx);
+});
+
+test('interrupted restoration refuses third-party bytes without retiring the journal or advancing', async t => {
+  const f = await campaign(t, { independent: true });
+  await interruptedRestore(f);
+  const before = await snapshot(f.cwd);
+  const journal = await bytes(state(f.directory));
+  const active = await bytes(reservation(f.directory));
+  await suspended(host(f.cwd, f.branch), f, /restor|unexpected checkout edit/i);
+  assert.deepEqual(await snapshot(f.cwd), before);
+  assert.equal(await bytes(state(f.directory)), journal);
+  assert.equal(await bytes(reservation(f.directory)), active);
+});
+
+test('a changed plan and 240 diverged paths are inventoried, not reconciled or retried', async t => {
+  const f = await campaign(t, { independent: true });
+  await defer(f);
+  for (let i = 1; i < 240; i++)
+    await writeFile(join(f.cwd, `external-${String(i).padStart(3, '0')}.txt`), `operator bytes ${i}\n`);
+  await writeFile(join(f.cwd, 'plan.md'), f.plan.replace('Clarify T3.md', 'Supersede the approved change'));
+  const before = await snapshot(f.cwd);
+  const checkpoint = await bytes(state(f.directory));
+  const response = await suspended(host(f.cwd, f.branch), f, /plan/i);
+  assert.match(response, /checkpoint/i);
+  assert.match(response, /external-\d+\.txt/);
+  assert.match(response, /\b240\b/); // includes the edited plan
+  assert.doesNotMatch(response, /\/deadlion refactor retry T1/);
+  assert.deepEqual(await snapshot(f.cwd), before);
+  assert.equal(await bytes(state(f.directory)), checkpoint);
+  assert.equal(await optional(reservation(f.directory)), undefined);
+});
+
+async function legacyReplay(f) {
+  // Shape of plan-state.json and task branch entries before durable authority
+  // or blocker metadata existed. Keep the real baseline, receipt and budget.
+  const file = state(f.directory);
+  const current = await read(file);
+  const legacyFields = ['path', 'steps', 'text', 'planHash', 'id', 'goal', 'status', 'revision', 'root',
+    'execution', 'baseline', 'checkpoint', 'checkpointPath', 'results', 'milestones'];
+  await save(file, Object.fromEntries(legacyFields.filter(k => Object.hasOwn(current, k)).map(k => [k, current[k]])));
+  const taskFile = join(f.attempt.directory, 'task.json');
+  const task = await read(taskFile);
+  delete task.refactor.session;
+  delete task.refactor.revision;
+  await save(taskFile, task);
+  return host(f.cwd, [{ type: 'custom', customType: 'deadlion.engineering.task',
+    data: { id: task.id, directory: task.directory } }]);
+}
+
+test('legacy DEFERRED without blocker metadata requires an explicit retry, never a checkbox', async t => {
+  const f = await campaign(t);
+  await defer(f);
+  const client = await legacyReplay(f);
+  const evidence = await historical(f);
+  const response = await suspended(client, f, /WAITING\s*·\s*NOT VERIFIED/);
+  assert.match(response, /\/deadlion refactor retry T1/);
+  assert.equal((await read(state(f.directory))).milestones.T1, 'DEFERRED');
+  await client.controller.transition('refactor retry T1', client.ctx);
+  assert.equal((await read(state(f.directory))).milestones.T1, 'READY');
+  assert.equal(await optional(reservation(f.directory)), undefined);
+  await client.controller.transition('refactor run', client.ctx);
+  assert.match(await client.prompt(), /Milestone T1/i);
+  assert.notEqual((await read(reservation(f.directory))).task, f.attempt.id);
+  assert.deepEqual(await historical(f), evidence);
+});
+
+for (const start of ['legacy', 'manual']) {
+  test(`${start} released milestone cannot authorize a ready sibling without explicit run`, async t => {
+    const f = await campaign(t, { start, independent: true });
+    await defer(f);
+    const client = start === 'legacy' ? await legacyReplay(f) : host(f.cwd, f.branch);
+    const evidence = await historical(f);
+    await suspended(client, f, /\/deadlion refactor run/);
+    assert.equal(await optional(reservation(f.directory)), undefined);
+    await client.controller.transition('refactor run', client.ctx);
+    assert.match(await client.prompt(), /Milestone T3/i);
+    assert.equal((await read(reservation(f.directory))).id, 'T3');
+    assert.deepEqual(await historical(f), evidence);
+    await client.controller.session_shutdown({}, client.ctx);
+  });
+}
+
+test('registered defer changes the selection before any further prompt, stop, or tool result', async t => {
+  const f = await campaign(t);
+  await f.controller.session_shutdown({}, f.ctx);
+  const client = connected(f);
+  const initial = await client.call('before_agent_start', { prompt: 'Continue' });
+  assert.match(initial.message.content, /Milestone T1/);
+  const failed = await client.verify('verify');
+  assert.notEqual(failed.status, 'PASS');
+  assert.ok(failed.failures.length);
+  const deferred = await client.verify('defer');
+  assert.match(deferred.next, /WAITING\s*·\s*NOT VERIFIED/);
+  assert.ok(deferred.next.includes(f.current.id));
+  assert.match(deferred.next, /\/deadlion refactor retry T1/);
+  assert.equal(await optional(reservation(f.directory)), undefined);
+  const evidence = await historical(f);
+  const dirs = await taskDirectories();
+  for (const attached of [client, connected(f)]) {
+    await attached.call('tool_result', { toolName: 'write', input: { path: 'T1.md' },
+      details: { diagnostics: { errored: true, messages: ['late result from prior turn'] } } });
+    assert.deepEqual((await historical(f)).entries, evidence.entries);
+    assert.equal(await attached.call('session_stop'), undefined);
+    assert.equal((await historical(f)).written, evidence.written, 'stop must not persist the historical attempt');
+    const status = await attached.command('status');
+    assert.match(status, /WAITING\s*·\s*NOT VERIFIED/);
+    assert.ok(status.includes(f.current.id));
+    assert.match(status, /\/deadlion refactor retry T1/);
+    assert.equal((await attached.call('tool_call', { toolName: 'write', input: { path: 'T1.md' } }))?.block, true);
+    assert.match(await attached.command('refactor recover'), /no.*reservation/i);
+    await attached.command('stop');
+    await attached.call('session_shutdown');
+    assert.deepEqual(await historical(f), evidence);
+    assert.deepEqual(await taskDirectories(), dirs);
+  }
+});
+
+test('only a matching reserved legacy autonomous session authorizes subsequent handoff', async t => {
+  const f = await campaign(t, { independent: true });
+  const client = await legacyReplay(f);
+  assert.match(await client.prompt(), /Milestone T1/);
+  const attempt = await client.controller.taskFor(client.ctx);
+  assert.equal(attempt.id, f.attempt.id);
+  await defer({ ...f, ...client, attempt });
+  const evidence = await historical(f);
+  const stranger = host(f.cwd, [...client.branch], 'stranger');
+  await suspended(stranger, f, /session|owner|\/deadlion refactor run/i);
+  assert.equal(await optional(reservation(f.directory)), undefined);
+  assert.match(await host(f.cwd, client.branch).prompt(), /Milestone T3/i);
+  assert.deepEqual(await historical(f), evidence);
+});
 
 async function scenario(t, { moved = false, mode = 'tui', corrupt = false, refactor, pending } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dl-input-'));

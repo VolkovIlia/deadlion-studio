@@ -1,0 +1,11 @@
+id: js-uninterrupted-loop
+language: JavaScript
+rule:
+  not:
+    has:
+      stopBy: end
+      any:
+        - kind: break_statement
+        - kind: return_statement
+        - kind: throw_statement
+        - kind: continue_statement

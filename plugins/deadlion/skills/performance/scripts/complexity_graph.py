@@ -1,8 +1,8 @@
 """Bounded interprocedural Python growth witnesses; no candidate execution.
 
 Nodes are (resolved function, formal parameter). Edges carry identity,
-additive progress or constant integer division. SCCs with a branching path and an additive edge are
-review obligations, not complexity proofs. Dynamic calls remain unresolved.
+additive progress or constant integer division. A branching path through an
+undivided additive circuit triggers review, not proof. Dynamic calls remain unresolved.
 """
 import ast
 import os
@@ -12,7 +12,7 @@ import subprocess
 import shutil
 import tokenize
 
-from complexity import (FUNCTIONS, MAX_NODES, aliases, best, integer, name, owned,
+from complexity import (FUNCTIONS, MAX_NODES, PreferredPath, aliases, best, integer, name, owned,
                         parameters, report, step, suite)
 
 MAX_FILES = 128
@@ -62,7 +62,7 @@ def components(graph):
 
 def context(root, requested):
     root, requested = Path(root).resolve(), {Path(p).resolve() for p in requested}
-    paths, truncated = set(requested), False
+    paths, incomplete = set(requested), set()
     probe = (subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
                             capture_output=True, text=True, timeout=3) if shutil.which("git") else None)
     if probe is not None and probe.returncode == 0 and all(p.is_relative_to(Path(probe.stdout.strip()).resolve()) for p in requested):
@@ -71,33 +71,36 @@ def context(root, requested):
                                            "--cached", "--others", "--exclude-standard", "--", "*.py"], timeout=3)
         paths.update(root / os.fsdecode(p) for p in listing.split(b"\0") if p)
     else:
-        truncated = True  # explicit inputs only; no project context was enumerated
-    sources, total = {}, 0
+        incomplete.add("explicit inputs only; no Git project context")
+    sources, total, examined = {}, 0, 0
     for path in sorted(paths, key=lambda p: (p not in requested, str(p))):
         if not path.is_file() or path.resolve() != path:
             if path in requested:
                 raise ValueError(f"unavailable Python complexity input: {path}")
+            incomplete.add("unavailable or symlinked context file")
             continue
         size = path.stat().st_size
-        if len(sources) >= MAX_FILES or total + size > MAX_BYTES:
+        if examined >= MAX_FILES or total + size > MAX_BYTES:
             if path in requested:
-                raise ValueError("requested Python complexity context exceeds resource limits")
-            truncated = True
+                raise ValueError("requested Python complexity context exceeds resource limits (file count or source bytes)")
+            incomplete.add("context file-count limit" if examined >= MAX_FILES else "context byte limit")
             continue
+        total += size
+        examined += 1
         try:
             # tokenize.open honors PEP 263 source encoding.
             with tokenize.open(path) as stream:
                 tree = ast.parse(stream.read(), filename=str(path))
             if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
                 raise ValueError("Python complexity AST node limit exceeded")
-        except (SyntaxError, UnicodeError, ValueError, RecursionError):
+        except (SyntaxError, UnicodeError, ValueError, RecursionError) as exc:
             if path in requested:
                 raise
-            truncated = True
+            incomplete.add(str(exc) if str(exc) == "Python complexity AST node limit exceeded"
+                           else "unparseable context file")
             continue
         sources[path] = tree
-        total += size
-    return root, requested, sources, truncated
+    return root, requested, sources, sorted(incomplete)
 
 
 def module_names(root, path):
@@ -175,8 +178,8 @@ def resolved_call(owner, fn, call, local, bindings, imported, lookup, modules):
     target = call.func
     direct = name(target)
     alias = bindings.get(direct)
-    if alias is not None and getattr(alias, "lineno", 0) < call.lineno and isinstance(alias, ast.Name):
-        direct = alias.id
+    if isinstance(alias, (ast.Name, ast.Attribute)) and alias.lineno < call.lineno:
+        direct = name(alias)
         target = alias
     module_aliases, from_imports = imported
     if direct and direct not in local:
@@ -204,6 +207,20 @@ def argument_map(fn, call, method):
     result = dict(zip(formals, call.args))
     result.update({k.arg: k.value for k in call.keywords if k.arg in parameters(fn)})
     return result
+
+
+def transition(arg, params):
+    source = name(arg.left if isinstance(arg, ast.BinOp) else
+                  arg.value if isinstance(arg, ast.Subscript) else arg)
+    if source in params:
+        if isinstance(arg, ast.Name):
+            return source, "same"
+        if step(arg, source):
+            return source, "add"
+        if (isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.FloorDiv)
+                and (integer(arg.right) or 0) >= 2):
+            return source, "divide"
+    return None, None
 
 
 def edges_for(root, sources, rows, lookup, modules, coverage=None):
@@ -239,21 +256,45 @@ def edges_for(root, sources, rows, lookup, modules, coverage=None):
             work += len(actual) * len(params)
             if work > MAX_WORK:
                 raise ValueError("Python complexity call graph exceeds analysis work limit")
+            spelled = call.func.attr if method and isinstance(call.func, ast.Attribute) else name(call.func)
             for target, arg in actual.items():
-                for param in params:
-                    additive = step(arg, param)
-                    divide = (isinstance(arg, ast.BinOp) and name(arg.left) == param and
-                              isinstance(arg.op, ast.FloorDiv) and (integer(arg.right) or 0) >= 2)
-                    if additive or divide or name(arg) == param:
-                        start, end = (owner, param), (callee, target)
-                        spelled = call.func.attr if method else name(call.func)
-                        edges[start].append((end, call, additive, spelled != rows[callee].name))
-                        edge_count += 1
-                        if edge_count > MAX_EDGES:
-                            raise ValueError("Python complexity call graph exceeds edge limit")
+                source, mode = transition(arg, params)
+                if mode is None:
+                    if coverage is not None and not isinstance(arg, ast.Constant):
+                        coverage["unsupportedTransitions"] += 1
+                    continue
+                edges[(owner, source)].append(((callee, target), call, mode, spelled != rows[callee].name))
+                edge_count += 1
+                if edge_count > MAX_EDGES:
+                    raise ValueError("Python complexity call graph exceeds edge limit")
     for start, links in edges.items():
         graph[start].update(end for end, _, _, _ in links)
     return graph, edges
+
+
+def additive_cycles(internal):
+    """Every circuit made solely of halves and offsets still halves per round."""
+    undivided = {v: {w for w, _, mode, _ in links if mode != "divide"} for v, links in internal.items()}
+    result = {}
+    for component in components(undivided):
+        members = set(component)
+        if any(mode == "add" and w in members for v in members for w, _, mode, _ in internal[v]):
+            result.update(dict.fromkeys(component, component[0]))
+    return result
+
+
+def cycle_witness(body, vertex, links, cycles):
+    if cycles is None:
+        sites = {id(call) for _, call, _, _ in links}
+    else:
+        # A pair confined to dividing calls on a different branch isn't evidence.
+        sites = {id(call): (call.lineno,) for _, call, _, _ in links}
+        for end, call, mode, _ in links:
+            if mode != "divide" and cycles.get(end) == cycles[vertex]:
+                sites[id(call)] = PreferredPath((call.lineno,))
+    path = best(*suite(body, sites))
+    if path and len(path) >= 2 and (cycles is None or isinstance(path, PreferredPath)):
+        return sorted(path)
 
 
 def scan(root, requested, sources, coverage=None):
@@ -264,9 +305,8 @@ def scan(root, requested, sources, coverage=None):
     work = 0
     for group in components(graph):
         members = set(group)
-        internal = {v: [(end, call, additive, alias) for end, call, additive, alias in edges[v]
-                        if end in members] for v in group}
-        if not any(additive for links in internal.values() for _, _, additive, _ in links):
+        internal = {v: [link for link in edges.get(v, ()) if link[0] in members] for v in group}
+        if not any(mode == "add" for links in internal.values() for _, _, mode, _ in links):
             continue
         owners = {v[0] for v in group}
         # Existing direct-recursion pass handles the simple same-function case.
@@ -275,17 +315,18 @@ def scan(root, requested, sources, coverage=None):
         paths = {owner[0] for owner in owners}
         if not paths.intersection(requested):
             continue
+        mixed = any(mode == "divide" for links in internal.values() for _, _, mode, _ in links)
+        cycles = additive_cycles(internal) if mixed else None
         for vertex, links in internal.items():
             owner, dim = vertex
             fn = rows[owner]
-            if not links:
+            if not links or (mixed and vertex not in cycles):
                 continue
             work += sum(1 for _ in ast.walk(fn))
             if work > MAX_WORK:
                 raise ValueError("Python complexity witness analysis exceeds work limit")
-            sites = {id(call) for _, call, _, _ in links}
-            witness = best(*suite(fn.body, sites))
-            if not witness or len(witness) < 2:
+            witness = cycle_witness(fn.body, vertex, links, cycles)
+            if not witness:
                 continue
             row = report(owner[0], fn, ".".join(filter(None, owner[1:3])), dim, RULE,
                          "potentially-exponential-interprocedural", witness,
@@ -300,12 +341,17 @@ def scan(root, requested, sources, coverage=None):
 
 
 def project_report(root, requested):
-    root, requested, sources, truncated = context(root, requested)
-    coverage = dict(resolvedCalls=0, unresolvedCalls=0, unsupportedArgumentMaps=0,
-                    contextFiles=len(sources), contextTruncated=truncated,
+    root, requested, sources, reasons = context(root, requested)
+    coverage = dict(resolvedCalls=0, unresolvedCalls=0, unsupportedArgumentMaps=0, unsupportedTransitions=0,
+                    contextFiles=len(sources), contextTruncated=bool(reasons),
                     scope="explicit project bindings and supported parameter transitions only")
     findings = list(scan(root, requested, sources, coverage))
-    return findings, truncated, coverage
+    coverage["incompleteReasons"] = reasons + [
+        reason for field, reason in (("unresolvedCalls", "calls without a unique static project binding"),
+                                     ("unsupportedArgumentMaps", "unsupported actual-to-formal argument mapping"),
+                                     ("unsupportedTransitions", "unmodeled argument transition"))
+        if coverage[field]]
+    return findings, bool(reasons), coverage
 
 
 def project_findings(root, requested):

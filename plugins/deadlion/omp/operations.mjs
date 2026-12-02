@@ -15,18 +15,23 @@ const pathFor = (task, id) => {
   return join(task.directory, "operations", id + ".json");
 };
 export const activeOperation = task => jobs.get(key(task))?.record;
+export function foreignOperation(task, session) {
+  const job = activeOperation(task) ?? task?.lastOperation;
+  return job?.session && job.session !== session && !job.collected &&
+    ["PENDING", "COMPLETE"].includes(job.status);
+}
 const identity = task => digest(JSON.stringify({
   task: task.id, baseline: task.baselineHash, policy: task.policy,
   contract: task.approvalHash, candidate: task.candidate,
 }));
 
-export async function startOperation(task, run, missionSignal, kind = "verification") {
+export async function startOperation(task, run, missionSignal, kind = "verification", session) {
   if (typeof run !== "function") throw new Error("Use the registered verifier operation");
   if (jobs.has(key(task))) throw new Error("Collect or cancel the existing operation first");
   if (missionSignal?.aborted || exhausted(task)) throw new Error("Mission cancelled or budget exhausted");
   const controller = new AbortController();
   const id = randomUUID();
-  const job = { controller, record: { id, task: task.id, kind, status: "PENDING" } };
+  const job = { controller, record: { id, task: task.id, kind, session, status: "PENDING" } };
   jobs.set(key(task), job);
   try {
     Object.assign(job.record, { schema: 2, owner: await ownerIdentity(), identity: identity(task),
@@ -69,8 +74,10 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
 
 // Restore only a sealed, uncollected result from this exact task. The durable
 // operation manifest and task pointer must agree. A live owner is never stolen.
-export async function restoreCompletedOperation(task, missionSignal) {
+export async function restoreCompletedOperation(task, missionSignal, session) {
   const pointer = task?.lastOperation;
+  if (pointer?.session && !pointer.collected && pointer.session !== session)
+    throw Object.assign(new Error("Open the owning session to recover its verification operation"), {checkoutConflict:true});
   if (!pointer?.id || pointer.collected || pointer.schema !== 2 ||
       !["PENDING","COMPLETE"].includes(pointer.status) || activeOperation(task)) return;
   return withCampaignLock(join(task.directory,"operation-recovery"), async () => {

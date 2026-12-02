@@ -48,12 +48,14 @@ algorithmic check with the additional field:
     "complexityReview": {
       "kind": "bounded-workload",
       "maxInput": 8192,
-      "reason": "Specific reviewed deployment workload and its assumptions"
+      "reason": "Specific reviewed deployment workload and its assumptions",
+      "capCheck": "request size limit",
+      "capInvariants": ["tests/test_limit.py::test_accept_8192", "tests/test_limit.py::test_reject_8193"]
     }
 
 This is additional to the exact finding ID, file scope, dimension and the frozen
-native performance contract. It requires confirmation evidence at four or more
-distinct coordinates, at least a fourfold span ending at maxInput, all approved
+native performance contract. It requires confirmation evidence at every approved
+coordinate (at least four increasing positive integers), a fourfold or greater span ending at maxInput, all approved
 distributions, independent dimension variation, correct outputs and a declared
 growth ratio no greater than the cubic envelope of the span. The metric must be
 instructions, CPU time or wall time, with an additional verified absolute budget
@@ -62,11 +64,12 @@ not evidence of acceptable work. An ordinary scaling pass, an exit-zero command
 or exploration data cannot discharge the risk. A coupled-dimensional witness or
 multi-axis contract cannot be discharged by the one-axis review; use the independently validated multi-axis review described below.
 
-This is finite-workload acceptance, not proof of polynomial asymptotics or a
-runtime enforcement of maxInput. If deployment requires a hard cap, implement the
-cap and independently verify boundary behavior; the operator must review those
-assumptions. General proof and stronger cross-language call-graph coverage require
-further work.
+`capCheck` names a separate approved `invariant` check covering every risk file.
+List its exact test IDs in `capInvariants`: one must verify correct behavior at
+`maxInput`, another rejection at `maxInput + 1`. The operator reviews their
+assertions; the gate requires each ID to have passed exactly once. A legacy
+review without cap evidence remains readable, but the finding is NOT VERIFIED.
+Acceptance covers only the tested workload, not asymptotic complexity.
 
 ## Symbolic work recurrences (Python)
 

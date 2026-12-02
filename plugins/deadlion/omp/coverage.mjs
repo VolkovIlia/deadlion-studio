@@ -19,9 +19,13 @@ const buildBoundary = /^(?:settings\.gradle(?:\.kts)?|CMakeLists\.txt|meson\.bui
 const publicBoundary = /(?:^|\/)(?:contracts|migrations|schemas|include|interfaces)\/|\.(proto|graphqls?|h|hpp)$/i;
 
 export function changedArea(paths, records) {
-  const roots = new Set(Object.keys(records).filter(p => componentManifest.test(basename(p))).map(dirname));
+  return paths.map(areaClassifier(Object.keys(records)));
+}
+
+export function areaClassifier(paths) {
+  const roots = new Set(paths.filter(p => componentManifest.test(basename(p))).map(dirname));
   const allRoots = [...roots].sort();
-  return paths.map(path => changeScope(path, roots, allRoots));
+  return path => changeScope(path, roots, allRoots);
 }
 
 function changeScope(path, roots, allRoots) {
@@ -55,14 +59,11 @@ export function verificationMetadata(path) {
     /(?:^|\/)deadlion-(?:pass|complete|blocker|refactor)(?:[-_.][^/]*)?\.(?:json|jsonl)$/i.test(path);
 }
 
-function validArtifactEvidence(claim) {
-  const check = claim.evidenceCheck;
+function validArtifactDeclaration(claim) {
   return claim.exact === true && scopeList(claim.paths) &&
     typeof claim.requirement === "string" && claim.requirement.trim() &&
     Array.isArray(claim.argv) && claim.argv.length > 0 && claim.argv.every(arg => typeof arg === "string" && arg.length > 0) &&
-    !metadataPresenceCheck(claim) &&
-    claim.execution?.exitCode === 0 &&
-    (check.data?.code === 0 || check.borrowed?.receiptHash);
+    !metadataPresenceCheck(claim);
 }
 
 function metadataPresenceCheck(claim) {
@@ -89,6 +90,25 @@ function evidenceLevel(claim) {
   return "EXECUTED CHECK; PATH SCOPE OPERATOR-ATTESTED";
 }
 
+export const requiresCoverage = row => !documentation(row.path) && !/^\.performance\//.test(row.path);
+export const coversPath = (claim, path) => claim.paths?.some(scope => claim.exact ? scope === path : contains(scope, path));
+
+// Preflight considers declarations, never execution. Receipts additionally require successful evidence.
+export function applicableScope(row, claims, executed = false) {
+  const considered = claims.filter(claim => row.interface
+    ? row.affectedComponents.some(component => !claim.exact && coversPath(claim, component))
+    : coversPath(claim, row.path));
+  const supporting = considered.filter(claim =>
+    (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") || /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&
+    (!verificationMetadata(row.path) || claim.type === "artifact") &&
+    (claim.type !== "artifact" || validArtifactDeclaration(claim) && (!executed || claim.execution?.exitCode === 0 &&
+      (claim.evidenceCheck.data?.code === 0 || claim.evidenceCheck.borrowed?.receiptHash))));
+  const covered = row.interface
+    ? row.affectedComponents.every(component => supporting.some(claim => coversPath(claim, component)))
+    : supporting.length > 0;
+  return { considered, supporting, covered };
+}
+
 export function coverageFor(area, checks) {
   const claims = checks.flatMap(check => {
     const claim = check.coverage;
@@ -97,22 +117,9 @@ export function coverageFor(area, checks) {
   });
   // Approved contract evidence is policy, not mission code: it is frozen and
   // bound by its own approval hash, so it never needs functional coverage.
-  return area.filter(row => !documentation(row.path) && !/^\.performance\//.test(row.path)).map(row => {
-    const applicable = claims.filter(claim =>
-      (!cargoLibraryOnly(claim) || row.path.endsWith(".rs") ||
-        /^(?:Cargo\.toml|Cargo\.lock)$/.test(basename(row.path))) &&
-      (!verificationMetadata(row.path) || claim.type === "artifact" && validArtifactEvidence(claim)) &&
-      (claim.type !== "artifact" || validArtifactEvidence(claim)));
-    const covers = (claim, path) => claim.paths?.some(scope =>
-      claim.exact ? scope === path : contains(scope, path));
-    const considered = claims.filter(claim => row.interface
-      ? row.affectedComponents.some(component => !claim.exact && covers(claim, component))
-      : covers(claim, row.path));
-    const supporting = considered.filter(claim => applicable.includes(claim));
-    const covered = row.interface
-      ? row.affectedComponents.every(component => supporting.some(claim => !claim.exact && covers(claim, component)))
-      : supporting.length > 0;
-    const excluded = !covered && considered.some(claim => !applicable.includes(claim));
+  return area.filter(requiresCoverage).map(row => {
+    const { considered, supporting, covered } = applicableScope(row, claims, true);
+    const excluded = !covered && considered.length > supporting.length;
     const reason = !covered && verificationMetadata(row.path)
       ? "Verification metadata requires a separately approved executable artifact check."
       : excluded ? "A declared Rust library test scope does not demonstrate this non-Rust artifact." : undefined;
@@ -124,7 +131,7 @@ export function coverageFor(area, checks) {
         declaredScope: claim.paths ?? [],
         argv: claim.argv ?? [],
         exitCode: claim.evidenceCheck.data?.code ?? claim.execution?.exitCode,
-        applicability: applicable.includes(claim) ? "APPLICABLE" : "INSUFFICIENT EVIDENCE TYPE",
+        applicability: supporting.includes(claim) ? "APPLICABLE" : "INSUFFICIENT EVIDENCE TYPE",
         ...(claim.requirement && { requirement: claim.requirement }),
         ...(claim.evidenceCheck.borrowed && { borrowed: claim.evidenceCheck.borrowed }),
       })),

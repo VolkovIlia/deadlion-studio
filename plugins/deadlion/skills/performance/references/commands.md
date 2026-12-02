@@ -11,6 +11,10 @@ Run from the Git root. Explicit file arguments also work outside a repository.
 
 The Ruff adapter requires Ruff on PATH. Its PERF findings are hypotheses. Review each native rule with `ruff rule ID`. Unsupported explicit paths and failed tools exit 2. Static checks for C, C++, Rust, Go, Java, Kotlin, JavaScript and TypeScript use ast-grep 0.51.3 on PATH. See ast/tests for positive and negative fixtures. A scan without applicable inputs reports NOT APPLICABLE.
 
+For growth-review coverage and measured detector costs, see [Python and Rust recursion boundaries](python-rust-growth.md).
+
+For C/C++, Go, Java/Kotlin and JS/TS, see the [native growth matrix](native-growth-matrix.md) for the modeled syntax, fixed positive and negative controls, and cases a clean scan cannot verify.
+
 The paired runner requires Linux and Python 3.11+. It feeds the same stdin bytes to each trusted command, checks exact stdout against an independent oracle on every run, alternates order and reports wall time including process startup. Quote each command as one shell argument. The runner parses arguments without shell expansion. Use deterministic commands with bounded output and no shared mutable state. A single stdout fixture covers only that input. Run correctness tests for the full contract separately.
 
 Set tolerance before measuring. The output contains raw nanoseconds and a two-sided sign-test interval of at least 95% nominal coverage for the median paired ratio under independent pairs. Thermal drift and autocorrelation can invalidate that assumption. Run on a controlled host. Exit 0 indicates the upper bound meets the budget, exit 1 a regression and exit 2 missing or inconclusive evidence. Retain JSON with revision IDs, release flags and host details.

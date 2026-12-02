@@ -4,14 +4,16 @@ severity: warning
 message: "Potentially superpolynomial recursive or enumeration work; inspect input progress and state cardinality."
 rule:
   all:
-    - any:
-        - pattern: "for $I in 0..$N { $F($N - $A); }"
-        - pattern: "for $I in 0..$N { self.$F($N - $A); }"
-    - inside:
-        pattern: "fn $F($$$PARAMS) -> $RET { $$$BODY }"
+    - pattern: "for $I in 0..$BOUND { $TARGET($$$L); }"
+    - has:
+        matches: rust-step-call
         stopBy: end
+    - inside:
+        any:
+          - pattern: "fn $F($$$PARAMS) -> $_ { $$$ }"
+          - pattern: "fn $F($$$PARAMS) { $$$ }"
+        stopBy:
+          kind: function_item
 constraints:
-  N:
-    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
-  A:
-    regex: '^[1-9][0-9]*$'
+  BOUND:
+    kind: identifier

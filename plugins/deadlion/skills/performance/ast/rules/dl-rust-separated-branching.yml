@@ -4,17 +4,36 @@ severity: warning
 message: "Multiple additive recursive calls execute in the same statement block. Review the recurrence and state cardinality."
 rule:
   all:
-    - pattern: "let $X = $F($N - $A);"
+    - any: &statement
+        - kind: expression_statement
+        - kind: let_declaration
+    - has:
+        all:
+          - pattern: "$TARGET($$$L)"
+          - matches: rust-step-call
     - precedes:
-        pattern: "let $Y = $F($N - $B);"
-        stopBy: end
+        all:
+          - any: *statement
+          - has:
+              all:
+                - pattern: "$TARGET($$$R)"
+                - matches: rust-step-call
+        stopBy:
+          not:
+            all:
+              - kind: let_declaration
+              - has:
+                  field: value
+                  any:
+                    - kind: identifier
+                    - kind: integer_literal
+                    - all:
+                        - kind: binary_expression
+                        - has: {field: left, kind: identifier}
+                        - has: {field: right, kind: integer_literal}
     - inside:
-        pattern: "fn $F($$$PARAMS) -> $RET { $$$BODY }"
-        stopBy: end
-constraints:
-  N:
-    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
-  A:
-    regex: '^[1-9][0-9]*$'
-  B:
-    regex: '^[1-9][0-9]*$'
+        any:
+          - pattern: "fn $F($$$PARAMS) -> $_ { $$$ }"
+          - pattern: "fn $F($$$PARAMS) { $$$ }"
+        stopBy:
+          kind: function_item

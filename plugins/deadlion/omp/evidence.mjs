@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
 import { scopeList, OBLIGATIONS } from "./coverage.mjs";
-import { validMultiReview } from "./complexity-review.mjs";
+import { validMultiReview, validSingleReview } from "./complexity-review.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
@@ -326,11 +326,12 @@ function validateAlgorithmicChecks(policy) {
       const multi = validMultiReview(review) && Object.hasOwn(review.maxInputs, check.dimension);
       if ((!single && !multi) || check.scope.includes("."))
         throw new Error("complexity review requires exact scope, a maximum measured input and operator justification");
-      if (multi) {
+      // Read legacy single-axis policies without granting or inventing cap evidence.
+      if (multi || "capCheck" in review || "capInvariants" in review) {
         const cap = policy.checks.find(c=>c.type==="invariant"&&c.name===review.capCheck);
-        if (!cap || !check.scope.every(path=>cap.scope?.includes(path)) ||
+        if ((!multi && !validSingleReview(review)) || !cap || !check.scope.every(path=>cap.scope?.includes(path)) ||
             !review.capInvariants.every(name=>cap.invariants?.includes(name)))
-          throw new Error("multi-axis complexity review requires an independent scoped input-cap invariant check");
+          throw new Error("complexity review requires an independent scoped input-cap invariant check with exact boundary test names");
       }
     }
   }
@@ -407,6 +408,7 @@ function validateAdditionalScopes(policy) {
 export async function restoreTask(ctx, entry, { allowMoved = false } = {}) {
   const previous = ctx.sessionManager?.getBranch().filter(e => e.type === "custom" && e.customType === entry).at(-1);
   if (!previous) return;
+  if (previous.data.campaign) return { campaign: previous.data.campaign, directory: previous.data.directory };
   const task = await read(join(previous.data.directory, "task.json"));
   if (task.id !== previous.data.id || task.directory !== previous.data.directory ||
       (task.cwd !== ctx.cwd && (!allowMoved || task.refactor)))

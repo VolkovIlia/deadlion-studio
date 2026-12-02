@@ -916,7 +916,8 @@ def test_a_module_imports(names):
 
 def agent_campaign(root, server):
     source, env = environment(root, server)
-    checks = [checks_for(path, 1) for path in ("api.txt", "storage.txt")]
+    checks = [dict(checks_for(path, 1), eligibleFrom=f"T{i}")
+              for i, path in enumerate(("api.txt", "storage.txt"), 1)]
     policy = root / "policy.json"
     policy.write_text(json.dumps({"checks": checks}))
     env["DL_ENGINEERING_POLICY"] = str(policy)

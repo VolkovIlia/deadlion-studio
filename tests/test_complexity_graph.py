@@ -99,6 +99,66 @@ def test_context_truncation_is_reported(tmp_path, monkeypatch):
     a.write_text("def f(n): return n\n")
     b.write_text("def g(n): return n\n")
     monkeypatch.setattr(module, "MAX_FILES", 1)
-    assert project_findings(tmp_path, [a])[1] is True
+    _, partial, coverage = module.project_report(tmp_path, [a])
+    assert partial and "context file-count limit" in coverage["incompleteReasons"]
     with pytest.raises(ValueError, match="resource limits"):
         project_findings(tmp_path, [a,b])
+
+
+# Independently labeled project cases; the original holdout stays frozen.
+PROJECT_CASES = [
+    ("attribute-alias", "again = remote.forward\n return again(depth-1)+again(depth-2)",
+     "return project.route(level)", True),
+    ("acyclic-alias", "again = remote.forward\n return again(depth-1)+again(depth-2)",
+     "return level", False),
+    ("mixed-mutual", "return remote.forward(depth-1)+remote.forward(depth//2)",
+     "return project.route(level)", True),
+    ("halves-with-offset", "return remote.forward(depth//2)+remote.forward(depth//2)",
+     "return project.route(level-1)", False),
+    ("exclusive-helper", "if depth%2: return remote.forward(depth-1)\n return remote.forward(depth-2)",
+     "return project.route(level)", False),
+    ("exclusive-offset", "if depth%2: return remote.forward(depth//2)+remote.forward(depth//2)\n return remote.forward(depth-1)",
+     "return project.route(level)", False),
+]
+
+
+@pytest.mark.parametrize("case,body,bridge,expected", PROJECT_CASES, ids=[r[0] for r in PROJECT_CASES])
+def test_project_growth_boundary(tmp_path, case, body, bridge, expected):
+    entry, helper = tmp_path / "entry.py", tmp_path / "bridge.py"
+    entry.write_text("import bridge as remote\ndef route(depth):\n if depth<3: return 1\n " + body + "\n")
+    helper.write_text("import entry as project\ndef forward(level):\n " + bridge + "\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    rows, partial = project_findings(tmp_path, [helper])
+    assert not partial
+    assert bool(rows) == expected, (case, rows)
+    if expected:
+        assert any(r["growth"]["dimension"] == "depth" and str(helper) in r["related_files"] for r in rows)
+
+
+@pytest.mark.parametrize("cache,params,guard,branches,review", [
+    ("cache", "left", "left<3", "visit(left-1)+visit(left-3)", False),
+    ("lru_cache(maxsize=2)", "left", "left<3", "visit(left-1)+visit(left-3)", True),
+    ("cache", "left,key", "left<1", "visit(left-1,key*2)+visit(left-1,key*2+1)", True),
+])
+def test_cache_state_boundary(tmp_path, cache, params, guard, branches, review):
+    path = tmp_path / "cachecase.py"
+    path.write_text(f"import functools\n@functools.{cache}\ndef visit({params}):\n if {guard}: return 1\n return {branches}\n")
+    run = subprocess.run([sys.executable, SCRIPTS / "dl-analyze", "--available", "--json", path],
+                         cwd=tmp_path, check=True, capture_output=True, text=True)
+    data = json.loads(run.stdout)
+    assert any(r.get("growth", {}).get("reviewRequired") and r["growth"]["operation"] == "branching-recursion"
+               for r in data["diagnostics"]) == review
+    if not review:
+        assert any(m.get("stateUpperBound") for m in data["complexity_models"])
+
+
+def test_partial_resolution_names_missing_evidence(tmp_path):
+    import complexity_graph as module
+    path = tmp_path / "switch.py"
+    path.write_text("def relay(x): return x\ndef visit(n, cb, args):\n return relay(n*n)+cb(n)+relay(*args)\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    rows, partial_context, coverage = module.project_report(tmp_path, [path])
+    assert not rows and not partial_context
+    assert (coverage["unresolvedCalls"], coverage["unsupportedArgumentMaps"],
+            coverage["unsupportedTransitions"]) == (1, 1, 1)
+    assert "unmodeled argument transition" in coverage["incompleteReasons"]

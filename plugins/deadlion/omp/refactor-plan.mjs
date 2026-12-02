@@ -3,7 +3,7 @@ import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contains, scopeList } from "./coverage.mjs";
 import { changes, digest, read, save, snapshot } from "./evidence.mjs";
-import { checkpoint, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
+import { checkpoint, matchesReservation, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { executionSnapshot } from "./execution.mjs";
 import { validateCheckSchedule } from "./check-schedule.mjs";
 
@@ -139,19 +139,17 @@ export function validateTechnicalRevision(current, proposed) {
 }
 
 export async function adoptTechnicalPlan(task, text, reason, ctx) {
-  const { directory, id, campaign } = task.refactor;
+  const { directory, id } = task.refactor;
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory));
     const active = await read(reservation(directory));
     const attempt = task.recovery?.lastDecision ?? task.recovery?.recent.at(-1);
-    if (current.id !== campaign || current.planHash !== task.refactor.planHash || active.task !== task.id ||
+    if (!matchesReservation(current, active, task) ||
         active.session !== ctx.sessionManager?.getSessionId() || active.owner?.pid !== process.pid)
       throw new Error("Milestone no longer owns the approved plan");
     if (!attempt?.receipt || current.revisionCauses?.includes(attempt.signature))
       throw new Error("A plan revision needs a new recorded cause");
-    const protectedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
-    if (protectedPaths.some(path => contains(path, current.path))) throw new Error("The operator protected the plan file");
-    if (text.length > 64000 || !reason.trim()) throw new Error("Provide a compact plan and engineering rationale");
+    assertEditablePlan(task, current.path, text, reason);
     const before = await planSource(task.root, current.path);
     const proposed = { ...before, text, steps: parsePlan(text) };
     proposed.planHash = digest(JSON.stringify(proposed.steps));
@@ -162,6 +160,12 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
       throw new Error("Restore owned candidate changes to the last verified checkpoint before replanning");
     await writeTechnicalPlan(task, current, proposed, before, prior, { id, cause: attempt.signature, reason });
   });
+}
+
+function assertEditablePlan(task, path, text, reason) {
+  const protectedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
+  if (protectedPaths.some(item => contains(item, path))) throw new Error("The operator protected the plan file");
+  if (text.length > 64000 || !reason.trim()) throw new Error("Provide a compact plan and engineering rationale");
 }
 
 async function writeTechnicalPlan(task, current, proposed, before, prior, detail) {
@@ -185,6 +189,7 @@ async function writeTechnicalPlan(task, current, proposed, before, prior, detail
     await save(join(directory, checkpointPath), tree);
     const milestones = { ...current.milestones, [detail.id]: "REPLANNING" };
     await save(state(directory), { ...current, ...proposed, milestones, revision, checkpointPath, finalPlanHash: undefined,
+      retired: { ...current.retired, [task.id]: detail.id },
       revisionCauses: [...current.revisionCauses ?? [], detail.cause], execution: executionSnapshot(task),
       checkpoint: digest(JSON.stringify(tree)) });
     committed = true;

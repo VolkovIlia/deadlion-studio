@@ -3,7 +3,9 @@ language: Go
 severity: warning
 message: "Potentially superpolynomial enumeration or allocated state space; verify the input domain and resource bounds."
 rule:
-  pattern: "make([]$T, 1 << $N)"
+  any:
+    - pattern: "make([]$T, 1 << $N)"
+    - pattern: "make([]$T, $L, 1 << $N)"
 constraints:
   N:
     regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'

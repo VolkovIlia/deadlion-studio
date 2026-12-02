@@ -1,0 +1,54 @@
+id: rust-step-call
+language: Rust
+rule:
+  all:
+    - any:
+        - pattern: self.$F($$$)
+        - pattern: $F($$$)
+    - has:
+        field: arguments
+        has:
+          all:
+            - any:
+                - pattern: $N - $_
+                - pattern: $N + $_
+            - has:
+                field: left
+                kind: identifier
+            - has:
+                field: right
+                kind: integer_literal
+                regex: '^[1-9][0-9]*$'
+    - inside:
+        all:
+          - kind: function_item
+          - has:
+              field: name
+              pattern: $F
+          - not:
+              has:
+                all:
+                  - kind: let_declaration
+                  - has:
+                      field: pattern
+                      any:
+                        - pattern: $N
+                        - pattern: $F
+                stopBy: end
+        stopBy:
+          any:
+            - kind: function_item
+            - kind: closure_expression
+    - not:
+        inside:
+          follows:
+            all:
+              - kind: expression_statement
+              - has:
+                  any:
+                    - kind: return_expression
+                    - kind: break_expression
+                    - kind: continue_expression
+            stopBy: end
+          stopBy:
+            kind: function_item

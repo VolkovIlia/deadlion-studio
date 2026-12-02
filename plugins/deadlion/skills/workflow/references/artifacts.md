@@ -19,8 +19,7 @@ contracts/<name>.md       # decompose (repo root): one file per interface betwee
 projects/<name>/          # decompose + scaffold (repo root): one program each
 ```
 
-`ls .dev-docs/features/<slug>/` plus `.dev-docs/system.md` is the whole pipeline
-state. There is no other state file, database or index.
+These files describe intent and document review. In interactive Claude review, their headers and plan checkboxes select the next stage. In autonomous OMP, the controller owns execution state: the active reservation selects the milestone, and receipts bind completed checks to a baseline and checkout. A document cannot confer ownership, approve a checker or certify completion.
 
 ## Header
 

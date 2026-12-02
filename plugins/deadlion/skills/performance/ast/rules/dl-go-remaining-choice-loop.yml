@@ -1,0 +1,29 @@
+id: dl-go-remaining-choice-loop
+language: Go
+severity: warning
+message: Each choice in the remaining prefix makes a direct recursive call on one fewer element.
+rule:
+  kind: expression_statement
+  has:
+    pattern: $F($N - 1)
+  inside:
+    kind: statement_list
+    inside:
+      kind: block
+      inside:
+        pattern: for $I := 0; $I < $N; $I++ { $$$ }
+        matches: go-uninterrupted-loop
+        inside:
+          kind: statement_list
+          inside:
+            kind: block
+            inside:
+              matches:
+                go-unary-function:
+                  Name:
+                    pattern: $F
+                  Param:
+                    pattern: $N
+constraints:
+  N:
+    regex: ^[a-zA-Z_][a-zA-Z_0-9]*$

@@ -1,0 +1,138 @@
+import { dirname, join, resolve } from 'node:path';
+import { applicableScope, areaClassifier, contains, contractCoverage, coversPath, requiresCoverage, verificationMetadata } from './coverage.mjs';
+import { eligibleScheduledNames, validateCheckSchedule } from './check-schedule.mjs';
+import { digest, read } from './evidence.mjs';
+import { invariantRisk } from './gate.mjs';
+import { execute } from './process.mjs';
+import { unresolvedConstraints } from './refactor-constraints.mjs';
+
+const newStart = 'Review /deadlion setup, approve the missing scoped checks or contract, then explicitly use /deadlion new to start a new task before editing. Setup cannot replace this task’s pinned policy.';
+const artifactAction = 'On a selected task, existing artifact paths may receive additive checks via /deadlion policy propose and operator approval. Otherwise: ' + newStart;
+const planClaim = check => ({ ...check, paths: check.scope, exact: check.type === 'artifact',
+  name:'plan: '+check.name, type:check.type === 'invariant' ? 'functional' : check.type });
+const oracle = (contract, cwd, root) => ({...contractCoverage(contract.benchmark,cwd,root,contract.workload),type:'oracle'});
+
+// Read the frozen contract, never a candidate's edited proposal or benchmark program.
+async function contracts(task, files, signal) {
+  if (task.approved) return [oracle(await read(task.approved),task.candidate,task.root)];
+  if (!task.base || task.contract) return [];
+  const claims=[];
+  for (const path of Object.keys(files).filter(p=>/^\.performance\/.+\/contract\.json$/.test(p))) {
+    const result=await execute(['git','show',task.base+':'+path],{cwd:task.root,timeout:3000,signal});
+    if (result.code) continue; // Untracked/candidate-only contracts never authorize work.
+    let contract;
+    try { contract=JSON.parse(result.stdout); } catch (error) { if (error instanceof SyntaxError) continue; throw error; }
+    if (!contract?.benchmark) continue;
+    claims.push(oracle(contract,resolve(task.root,contract.benchmark?.candidate_root ?? dirname(path)),task.root));
+  }
+  return claims.filter(claim=>claim.exact);
+}
+
+function scopePaths(scope, files) {
+  const paths=new Set();
+  for (const entry of scope) {
+    if (Object.hasOwn(files,entry)) { paths.add(entry); continue; }
+    const members=Object.keys(files).filter(path=>contains(entry,path));
+    if (!members.length) paths.add(entry); // Includes files a later milestone intends to add.
+    for (const path of members) paths.add(path);
+  }
+  return [...paths];
+}
+
+function missingScope(row, delayed) {
+  if (verificationMetadata(row.path)) return ['exact executable artifact check', 'artifact'];
+  const later=applicableScope(row,delayed).supporting.map(c=>`${c.name} eligibleFrom ${c.eligibleFrom}`);
+  return ['scoped functional check or workload oracle' +
+    (row.interface?' covering affected components '+row.affectedComponents.join(', '):'') +
+    (later.length?' (not yet eligible: '+later.join('; ')+')':''), later.length ? 'scheduled' : 'functional'];
+}
+
+async function stageNeeds(task, steps, step, results, files, classify, oracles, signal) {
+  const paths=scopePaths(step.scope,files);
+  const area=paths.map(classify);
+  const eligible=new Set(eligibleScheduledNames(task.policy,steps,step.id,results));
+  const checks=(task.policy.checks ?? []).filter(c=>c.eligibleFrom === undefined || eligible.has(c.name));
+  const claims=checks.filter(c=>['artifact','invariant','functional'].includes(c.type)).map(planClaim);
+  const delayed=(task.policy.checks ?? []).filter(c=>c.eligibleFrom && !eligible.has(c.name) &&
+    ['invariant','functional'].includes(c.type)).map(planClaim);
+  if (task.policy.tests) claims.push({name:'functional tests',type:'functional',paths:task.policy.testsScope,argv:task.policy.tests});
+  const missing=new Map();
+  const need=(path,kind,category='requirement')=>missing.set(`${step.id} → ${path} → ${kind}`,category);
+  for (const name of unresolvedConstraints(step,{...task,policy:{...task.policy,checks}})) need(step.scope.join(', '),name);
+  if (step.checks.includes('approved contracts') && (task.contract || !oracles.length)) need(step.scope.join(', '),'approved contracts');
+  const allClaims=[...claims,...oracles];
+  const required=claims.filter(c=>step.checks.includes(c.name));
+  for (const row of area.filter(requiresCoverage)) {
+    const { supporting,covered }=applicableScope(row,allClaims);
+    if (!covered) need(row.path,...missingScope(row,delayed));
+    for (const claim of required)
+      if (!coversPath(claim,row.path)) need(row.path,claim.name+' scope');
+    if (task.policy.performancePaths?.some(p=>contains(p,row.path)) && !supporting.some(c=>c.type==='oracle') ||
+        task.mode && task.mode!=='Standard' && !task.route?.algorithmicOnly && !oracles.length)
+      need(row.path,'approved performance contract');
+  }
+  for (const row of await invariantRisk(task,paths,{signal},{declarationsOnly:true}))
+    for (const id of row.obligations) if (!checks.some(c=>c.type==='invariant' && c.scope.some(scope=>contains(scope,row.path)) &&
+      typeof c.obligations?.[id]==='string' && c.invariants.includes(c.obligations[id]))) need(row.path,'named invariant '+id);
+  return missing;
+}
+
+async function planPreflight(task, steps, candidates, results, tree, signal) {
+  try { validateCheckSchedule(task.policy,steps); }
+  catch (error) {
+    if (!error.milestone) throw error;
+    return {eligible:[], missing:[`${error.milestone} → ${error.scope?.join(', ')} → ${error.message}`],
+      action:'Correct the plan prerequisite or obtain operator approval for a new task with the correct schedule.'};
+  }
+  const classify=areaClassifier(Object.keys(tree.files));
+  const oracles=await contracts(task,tree.files,signal);
+  const eligible=[], gaps=new Map();
+  for (const step of candidates) {
+    signal?.throwIfAborted();
+    const needs=await stageNeeds(task,steps,step,results,tree.files,classify,oracles,signal);
+    if (!needs.size) eligible.push(step);
+    for (const [message, kind] of needs) gaps.set(message,kind);
+  }
+  const categories=new Set(gaps.values());
+  const action=categories.has('scheduled') ?
+    'Complete eligible branches first; if the schedule cannot be reached, review the plan prerequisites. '+newStart :
+    categories.size===1 && categories.has('artifact') ? artifactAction : newStart;
+  return {eligible,missing:[...gaps.keys()],action};
+}
+
+export function preflightText({missing,action}) {
+  return ['Mission preflight · WAITING · NOT VERIFIED',...missing,'Next: '+action].join('\n');
+}
+
+export async function campaignPreflight(current,directory,candidates,tree,signal,inputs) {
+  if (!candidates.length) return {eligible:[],missing:[]};
+  const global=inputs?.global ?? await read(join(directory,'global.json'));
+  const origin=inputs?.origin ?? await read(join(global.baselineTask,'task.json'));
+  if (origin.baselineHash!==current.baseline || global.source!==current.baseline || origin.root!==current.root)
+    throw new Error('Original preflight inputs no longer match the campaign');
+  const policy=current.artifactPolicy?.revisions.at(-1)?.after ?? origin.policy;
+  return planPreflight({...origin,policy},current.steps,candidates,current.results,tree,signal);
+}
+
+export async function missionPreflight(task,steps,signal) {
+  const tree=await read(join(task.directory,'baseline.json'));
+  if (digest(JSON.stringify(tree))!==task.baselineHash) throw new Error('Original preflight snapshot changed');
+  return planPreflight(task,steps,Object.values(steps),{},tree,signal);
+}
+
+// dl-size and dl-budget report measured debt with exit 1. The campaign captures those
+// metrics and ratchets them; infrastructure errors and every functional failure still block.
+export function baselineProblem(report, policy, steps) {
+  if (report.status==='PASS') return;
+  const failures=report.failures?.filter(row=>!(row.status==='FAIL' && ['dl-size','dl-budget'].includes(row.name)));
+  if (report.failures?.length && !failures.length) return;
+  const details=failures?.map(row=>{
+    const scope=row.name==='functional tests' ? policy.testsScope :
+      policy.checks?.find(check=>'plan: '+check.name===row.name)?.scope;
+    const stages=Object.values(steps).filter(step=>step.checks.includes(row.name) ||
+      scope?.some(path=>step.scope.some(entry=>contains(path,entry) || contains(entry,path))));
+    const targets=stages.map(step=>step.id+' → '+step.scope.join(', ')).join('; ');
+    return `${targets ? targets+' → ' : ''}${row.name}: ${row.status} ${row.reason ?? ''}`;
+  });
+  return 'Baseline → '+(details?.join('\n') || report.reason || report.status);
+}

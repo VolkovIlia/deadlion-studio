@@ -106,6 +106,15 @@ GROWTH = {
     **{f"dl-{rule}": {"operation": "enumerate", "boundary": "input",
         "family": "exponential", "reviewRequired": True}
        for rule in ("js-exponential-power-loop", "ts-exponential-power-loop", "kotlin-exponential-loop")},
+    **{f"dl-{lang}-separated-branching": {"operation": "branching-recursion", "boundary": "input",
+        "family": "potentially-exponential", "reviewRequired": True}
+       for lang in ("c", "cpp", "go", "java", "kotlin", "js", "ts")},
+    **{f"dl-{lang}-remaining-choice-loop": {"operation": "enumerate", "boundary": "input",
+        "family": "factorial", "reviewRequired": True}
+       for lang in ("c", "cpp", "go", "java", "kotlin", "js", "ts")},
+    **{f"dl-{lang}-exponential-storage": {"operation": "allocate", "boundary": "input", "resource": "memory",
+        "family": "exponential", "reviewRequired": True}
+       for lang in ("c", "cpp", "java", "kotlin")},
     "dl-cpp-permutation-enumeration": {"operation": "enumerate", "boundary": "input",
                                       "family": "factorial", "reviewRequired": True},
     "dl-rust-permutation-enumeration": {"operation": "enumerate", "boundary": "input",
@@ -134,6 +143,11 @@ def structural(files):
             if growth.get("reviewRequired"):
                 variables = item.get("metaVariables", {}).get("single", {})
                 dimension = variables.get("N", {}).get("text")
+                if rule.startswith("dl-rust-") and growth["operation"] == "branching-recursion":
+                    from rust_recursion import dimension as rust_dimension
+                    dimension = rust_dimension(item["metaVariables"])
+                    if dimension is None:
+                        continue
                 if not dimension:
                     raise ValueError("complexity rule omitted its input-dimension witness")
                 growth.update(dimension=dimension, collection=dimension)
@@ -268,6 +282,10 @@ def main():
     files = sorted(set(paths))
     if any(not p.is_file() or p.suffix not in SUFFIXES for p in files):
         raise ValueError("unsupported or missing input file")
+    scan_files(args, files)
+
+
+def scan_files(args, files):
     findings, checked, unavailable, truncated, graph_truncated, graph_coverage = isolated_analyzers(files, args)
     from recurrence import add_witnesses
     models = []
@@ -289,6 +307,15 @@ def main():
                   files=len(files), diagnostics=findings, complexity_models=models,
                   symbolic_files=[str(p) for p in files if p.suffix == ".py"])
     report["checked_tools"] = checked
+    if "ast-grep" in checked and any(p.suffix in AST_SUFFIXES and p.suffix != ".rs" for p in files):
+        report["native_growth_coverage"] = {
+            "status": "PARTIAL",
+            "models": "Direct unary recursion, counted mask/remaining-choice loops, explicit backing stores.",
+            "limits": "No type resolution, general control-flow, iterator or state-space proof. "
+                      "An absent witness does not verify a growth bound."}
+    if "ast-grep" in checked and any(p.suffix == ".rs" for p in files):
+        from rust_recursion import SCOPE
+        report["rust_recursion_coverage"] = SCOPE
     if unavailable:
         report["unavailable_tools"] = unavailable
     if truncated:
@@ -301,13 +328,17 @@ def main():
         report["scope"] += " and Infer Cost"
     if args.native:
         report["native_tools"] = coverage
+    print_report(args, report)
+
+
+def print_report(args, report):
     if args.json:
         print(json.dumps(report))
     else:
-        print(f"{report['status']} ({len(files)} files)")
-        for item in findings:
+        print(f"{report['status']} ({report['files']} files)")
+        for item in report["diagnostics"]:
             print("{file}:{line} {rule} {severity} [{confidence}] {explanation} {confirm}".format(**item))
-        for model in models:
+        for model in report["complexity_models"]:
             print(f"{model['file']}:{model['line']} {model['symbol']} {model['status']}: " +
                   (model.get("recurrence", model.get("reason", "")) + " " + model.get("order", "")).strip())
 

@@ -4,8 +4,8 @@ import { withScratch } from "./scratch.mjs";
 import { join, relative, resolve } from "node:path";
 import { execute } from "./process.mjs";
 import { digest, persist, read, save, scripts, snapshot, toolIdentity, verificationContext } from "./evidence.mjs";
-import { commandEvidence, verifyToolInputs } from "./gate.mjs";
-import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
+import { commandEvidence, inputPauseReceipt, validateInputPause, verifyToolInputs } from "./gate.mjs";
+import { chargeAnalysis, exhausted, operationTimeout, timeLeft } from "./execution.mjs";
 import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
 import { adoptTechnicalPlan } from "./refactor-plan.mjs";
@@ -13,10 +13,10 @@ import { advanceMission, continueAfterFailure, startMission } from "./mission.mj
 import { completeMilestone } from "./refactor.mjs";
 import { recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
-import { activeOperation, cancelOperation, collectOperation, operationStatus, startOperation } from "./operations.mjs";
+import { activeOperation, cancelOperation, collectOperation, operationStatus, restoreCompletedOperation, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { revalidateContractReuse } from "./contract-reuse.mjs";
-import { outcome } from "./task-input.mjs";
+import { operatorWait, pauseForOperator } from "./approval-wait.mjs";
 
 export const hashTree = async (task, options) => digest(JSON.stringify(await snapshot(task.cwd, options)));
 
@@ -83,6 +83,15 @@ export async function reusableReceipt(task, report, signal, allowIncomplete = fa
 // A contract adopted after edits cannot be measured on the current checkout, so
 // the approved revision is reconstructed instead of relaxing the guard.
 export async function measureOriginalBaseline(task, signal) {
+  return baselineOutcome(task, signal, "original-revision baseline", originalBaseline);
+}
+
+async function baselineOutcome(task, signal, purpose, run) {
+  try { return await run(task, signal); }
+  catch (error) { return { ...await inputPauseReceipt(task, error, signal), purpose }; }
+}
+
+async function originalBaseline(task, signal) {
   const original = await read(join(task.directory, "baseline.json"));
   const tools = await verifyToolInputs(task, { signal });
   const source = await hashTree(task, { signal });
@@ -136,7 +145,7 @@ async function measureArchivedBaseline(task, original, scratch, signal, tools, s
     return { status: data.status, receipt, receiptHash: digest(JSON.stringify(data)), toolIdentity: toolIdentity(tools),
       purpose: "original-revision baseline", scaling: scalingSummary(data) };
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error.requalification || error.restartRequired) throw error;
     task.designIssue = "Comparative baseline unavailable at the original revision; " +
       "an absolute approved workload can verify current behavior only.";
     task.comparativeIssue = error.message;
@@ -146,6 +155,10 @@ async function measureArchivedBaseline(task, original, scratch, signal, tools, s
 }
 
 export async function measureBaseline(task, signal) {
+  return baselineOutcome(task, signal, "baseline", currentBaseline);
+}
+
+async function currentBaseline(task, signal) {
   const original = await read(join(task.directory, "baseline.json"));
   const initialTools = await verifyToolInputs(task, { signal });
   const current = await snapshot(task.cwd, { signal });
@@ -190,7 +203,15 @@ export function registerVerifier(pi, controller) {
     async execute(_id, args, signal, _update, ctx) {
       if (ctx.agent.kind === "sub") throw new Error("The main session owns verification.");
       const task = await controller.taskFor(ctx);
-      if (!task) throw new Error("There is no available Deadlion baseline. Continue with native OMP tools.");
+      if (!task) {
+        const view = controller.campaigns?.get(controller.session(ctx));
+        if (view) return result({state:"WAITING",status:"NOT VERIFIED",mission:view.decision.campaign,reason:view.text,next:view.decision.action});
+        throw new Error("There is no available Deadlion baseline. Continue with native OMP tools.");
+      }
+      const wait = operatorWait(task);
+      if (wait) return result(wait);
+      if (task.preflightBlocker && args?.action !== "campaign")
+        return result({state:"WAITING", status:"NOT VERIFIED", reason:task.preflightBlocker});
       if (activeOperation(task) && args?.action !== "operation")
         throw new Error("Collect or cancel the pending verification operation first");
       if (running.has(task)) throw new Error("An engineering check is already running for this task.");
@@ -205,8 +226,12 @@ export function registerVerifier(pi, controller) {
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
-    case "operation": return operation(controller, task, ctx, args, signal, missionSignal);
-    case "campaign": return result({ next: await startMission(controller, task, ctx, campaignPlanPath(args), signal) });
+    case "operation": return result(await verifierOperation(controller, task, ctx, args, signal, missionSignal));
+    case "campaign": {
+      const next = await startMission(controller, task, ctx, campaignPlanPath(args), signal);
+      if (operatorWait(task)) return result(operatorWait(task));
+      return result(task.preflightBlocker ? {state:"WAITING", status:"NOT VERIFIED", reason:task.preflightBlocker, next} : {next});
+    }
     case "replan": return replan(controller, task, ctx, args, signal);
     case "defer": return defer(controller, task, ctx, signal);
     case "characterize_imports": {
@@ -225,14 +250,17 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
       }
       if ((signal?.aborted || report.status === "CANCELLED") && !missionSignal?.aborted)
         return pending(task, "Local tool call cancelled");
+      if (operatorWait(task)) return result(operatorWait(task));
       const { status, receipt, scaling, failures, receiptNotes } = report;
+      const { receiptScope, executedRequiredChecks, coveredPaths, uncoveredPaths } = report;
       let next;
       if (status === "PASS" && task.refactor && task.autonomous) {
         next = await advanceVerified(controller, task, ctx, report, signal);
       }
       const guidance = failures?.length ? "Resolve these checks and verify again, or continue independent work. " +
         "Use import_receipt for a passing scoped run in this checkout. Use characterize_imports for import test grouping." : undefined;
-      return result({ status, receipt, scaling, guidance, failures: failures?.slice(0, 5), receiptNotes, next });
+      return result({ status, receipt, receiptScope, executedRequiredChecks, coveredPaths, uncoveredPaths, scaling,
+        guidance, failures: failures?.slice(0, 5), receiptNotes, next });
     }
   }
 }
@@ -248,15 +276,23 @@ async function pending(task, reason) {
     guidance: "Local tool call interrupted. Keep the mission; resume using the approved long-operation route." });
 }
 
-async function operation(controller, task, ctx, args, signal, missionSignal) {
+export async function verifierOperation(controller, task, ctx, args, signal, missionSignal, waitMs) {
   const op = args.op ?? "status";
+  const session = ctx.sessionManager?.getSessionId();
+  if (task.lastOperation?.session && task.lastOperation.session !== session)
+    throw new Error("Open the owning session for this verification operation");
   if (op === "start") {
     const record = await startOperation(task, inner => controller.fullCheck(task, inner, ctx, true), missionSignal,
-      task.approved && !task.baselineReceipt ? "baseline" : "verification");
-    return result({ status: "NOT VERIFIED", operation: record });
+      task.approved && !task.baselineReceipt ? "baseline" : "verification", session);
+    return { status: "NOT VERIFIED", operation: record };
   }
   if (!args.id) throw new Error("Provide the operation identity");
-  if (op === "status") return result(await operationStatus(task, args.id));
+  const saved = await operationStatus(task, args.id);
+  if (saved.session && saved.session !== session) throw new Error("Open the owning session for this verification operation");
+  if (op === "status") return {status:"NOT VERIFIED", operation:saved};
+  if (op === "collect" && saved.collected)
+    return {status:"NOT VERIFIED", operation:{id:args.id, state:"ALREADY_COLLECTED"}, receipt:saved.report?.receipt};
+  if (!activeOperation(task) && task.lastOperation?.id === args.id) await restoreCompletedOperation(task, signal, session);
   if (op === "cancel") {
     const cancelled = await cancelOperation(task, args.id);
     controller.verified.delete(task.id);
@@ -265,19 +301,26 @@ async function operation(controller, task, ctx, args, signal, missionSignal) {
     task.state = "INCOMPLETE";
     task.last = {status:"NOT VERIFIED", reason:"Verification operation cancelled"};
     await persist(task);
-    return result({status:"NOT VERIFIED", cancelled});
+    return {status:"NOT VERIFIED", cancelled};
   }
   if (op !== "collect") throw new Error("Unknown operation action");
-  const report = await collectVerificationOperation(controller, task, args.id, signal);
-  const next = report.status === "PASS" && task.refactor && task.autonomous ?
-    await advanceVerified(controller, task, ctx, report, signal) : undefined;
-  return result({ ...report, next });
+  const report = await collectVerificationOperation(controller, task, args.id, signal, waitMs);
+  if (report.operation) return { ...report, next:`The controller will collect ${args.id} on the next lifecycle event; /deadlion operation status ${args.id}` };
+  if (await pauseForOperator(task, report, ctx)) return operatorWait(task);
+  if (report.purpose) return { ...report, next:"Baseline collected. Verify the candidate on the same task." };
+  task.last = report;
+  if (!task.receipts.includes(report.receipt)) task.receipts.push(report.receipt);
+  const decision = report.status === "PASS" ? await controller.acceptVerification(task, ctx, signal) :
+    await controller.correction(task, {signal}, ctx);
+  return { ...report, next:decision?.reason };
 }
 
 export async function collectVerificationOperation(controller, task, id, signal, waitMs) {
   const owned = activeOperation(task)?.id === id;
   try {
     return await collectOperation(task, id, async (value, inner) => {
+      if (value.failures?.some(c => c.requalification || c.restartRequired))
+        return validateInputPause(task, value, inner);
       if (value.purpose && task.baselineReceipt === value.receipt)
         return !inner?.aborted && value.receiptHash === digest(JSON.stringify(await read(value.receipt))) &&
           value.toolIdentity === toolIdentity(await verifyToolInputs(task, { signal: inner }));
@@ -289,6 +332,11 @@ export async function collectVerificationOperation(controller, task, id, signal,
       delete task.fullGate;
       if (task.lastOperation?.kind === "baseline") delete task.baselineReceipt;
       await persist(task);
+      // The old worker's result was rejected: snapshot itself can disappear on
+      // replacement. Report the fresh collection failure, never its stale evidence.
+      if (error.restartRequired && !signal?.aborted && !exhausted(task) &&
+          task.lastOperation?.id === id && task.lastOperation.status === "INTERRUPTED")
+        return inputPauseReceipt(task, error, signal);
     }
     throw error;
   }
@@ -317,22 +365,12 @@ function result(data) {
 async function advanceVerified(controller, task, ctx, report, signal) {
   await completeMilestone(task, report);
   await persist(task);
-  const next = await advanceMission(controller, task, ctx, "Verified milestone " + task.refactor.id, signal);
-  if (next) return next;
-  return openRequirements(task, ctx);
+  return advanceMission(controller, task, ctx, "Verified milestone " + task.refactor.id, signal);
 }
 
 async function defer(controller, task, ctx, signal) {
   if (!task.last?.failures?.length || !task.autonomous || !task.refactor)
     throw new Error("An autonomous milestone and a recorded failed check are required.");
   const next = await continueAfterFailure(controller, task, ctx, task.last.failures[0].reason, signal);
-  if (!next && task.stageDeferred) return result({ next: await openRequirements(task, ctx) });
   return result({ next: next ?? task.blocker ?? "Dependent work remains open. Inspect the campaign DAG." });
-}
-
-async function openRequirements(task, ctx) {
-  task.state = "INCOMPLETE";
-  task.blocker = "Dependent requirements remain open and no independent milestone is ready.";
-  await outcome(task, ctx);
-  return task.blocker;
 }

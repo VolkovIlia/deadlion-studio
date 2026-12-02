@@ -1,42 +1,56 @@
-import { read, persist } from "./evidence.mjs";
-import { activeRefactor, finalRefactorTask, milestonePrompt, saveCampaignFinal, startRefactor } from "./refactor.mjs";
-import { activateMilestone, deferMilestone, readyMilestones, reservation, state, withCampaignLock, optional } from "./refactor-state.mjs";
-import { reconsiderDeferred } from "./deferred-inputs.mjs";
+import { persist } from "./evidence.mjs";
+import { activeRefactor, saveCampaignFinal, startRefactor } from "./refactor.mjs";
+import { activateMilestone, deferMilestone, reservation, withCampaignLock, optional } from "./refactor-state.mjs";
+import { selectCampaign, showCampaign } from "./campaign-context.mjs";
+import { approvalMessage, operatorWait } from "./approval-wait.mjs";
+import { planSource } from "./refactor-plan.mjs";
+import { baselineProblem, missionPreflight, preflightText } from "./mission-preflight.mjs";
+import { recordVerdict } from "./task-input.mjs";
+
+async function preflightWait(task, missing, action) {
+  task.state = "WAITING";
+  task.blocker = task.preflightBlocker = preflightText({missing, action});
+  await persist(task);
+  await recordVerdict(task, task.blocker);
+  return task.blocker;
+}
 
 export async function advanceMission(controller, task, ctx, reason, signal) {
-  await reconsiderDeferred(task.refactor.directory, task.root, signal);
-  const current = await read(state(task.refactor.directory));
-  const [next] = readyMilestones(current);
-  if (next) {
-    const child = await controller.createTask(ctx, task.goal, next.id, true, signal);
-    await activateMilestone(ctx, child);
-    await replaceTask(controller, ctx, task, child);
-    return `${reason}. Same mission ${current.id}. ${milestonePrompt(child.refactor.step)}`;
+  const { task: child, next, view } = await selectCampaign(controller, ctx, task, true, signal);
+  if (view) {
+    await showCampaign(ctx, view);
+    return view.text;
   }
-  if (current.status === "ACTIVE" && Object.values(current.steps).every(step => current.results[step.id])) {
-    const final = await finalRefactorTask(ctx);
-    final.autonomous = true;
-    await persist(final);
-    controller.rememberTask(final);
-    await replaceTask(controller, ctx, task, final);
-    return "Milestones verified. Run deadlion_verify for final verification against the original campaign baseline.";
-  }
+  if (child.refactor) await activateMilestone(ctx, child);
+  await controller.prepareTask(child, ctx);
+  return `${reason}. Same mission ${child.refactor?.campaign ?? child.missionId}. ${next}`;
 }
 
 export async function startMission(controller, task, ctx, plan, signal) {
   if (!plan || task.refactor || task.refactorFinal)
     throw new Error("Provide a project-relative Markdown plan path with path (or plan) before implementation.");
+  let spec;
+  try { spec = await planSource(task.root, plan); }
+  catch (error) {
+    return preflightWait(task, [`Plan → ${plan} → ${error.message}`],
+      "Supply a valid project-relative milestone plan and retry the campaign before editing implementation files.");
+  }
+  const {eligible, missing, action} = await missionPreflight(task, spec.steps, signal);
+  if (!eligible.some(step => !step.depends.length)) return preflightWait(task, missing, action);
+  delete task.preflightBlocker;
+  delete task.blocker;
   task.baselineCapture = true;
-  const report = await controller.fullCheck(task, signal, ctx);
-  const message = await startRefactor(ctx, plan, task, report.receipt, true, signal);
-  const { directory } = await activeRefactor(ctx.cwd);
-  return advanceMission(controller, { ...task, refactor: { directory } }, ctx, message, signal);
-}
-
-async function replaceTask(controller, ctx, prior, next) {
-  controller.release(ctx, prior);
-  controller.tasks.set(controller.session(ctx), next);
-  await controller.prepareTask(next, ctx);
+  let report = await controller.fullCheck(task, signal, ctx);
+  if (report.purpose && task.baselineReceipt && !operatorWait(task))
+    report = await controller.fullCheck(task, signal, ctx); // A workload measurement is not a campaign gate.
+  if (operatorWait(task)) return approvalMessage(operatorWait(task));
+  const problem = baselineProblem(report, task.policy, spec.steps);
+  if (problem) return preflightWait(task, [problem, ...missing],
+    "Review the failing original baseline before editing; do not accept a functional failure as structural debt.");
+  const message = await startRefactor(ctx, plan, task, report.receipt, true, signal, spec);
+  const { directory, current } = await activeRefactor(ctx.cwd);
+  const next = await advanceMission(controller, { directory, campaign: current.id, goal: task.goal }, ctx, message, signal);
+  return missing.length ? `${next}\nPreflight gaps (NOT VERIFIED):\n${missing.join("\n")}\nNext for blocked milestones: ${action}` : next;
 }
 
 export async function continueAfterFailure(controller, task, ctx, reason, signal) {

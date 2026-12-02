@@ -85,12 +85,24 @@ def decreases(fn, call):
     return tuple(p for p, arg in actual.items() if step(arg, p))
 
 
+class PreferredPath(tuple):
+    """Capped path with a required call site in its first slot."""
+
+
 def cat(a, b):
-    return None if a is None or b is None else (a + b)[:2]
+    if a is None or b is None:
+        return None
+    if not a or not b:
+        return a or b
+    if isinstance(b, PreferredPath) and not isinstance(a, PreferredPath):
+        a, b = b, a
+    pair = (a + b)[:2]
+    return PreferredPath(pair) if isinstance(a, PreferredPath) else pair
 
 
 def best(*paths):
-    return max((p for p in paths if p is not None), key=len, default=None)
+    return max((p for p in paths if p is not None),
+               key=lambda p: len(p) + 3 * isinstance(p, PreferredPath), default=None)
 
 
 def expression(node, matches):
@@ -102,7 +114,10 @@ def expression(node, matches):
     result = ()
     for child in ast.iter_child_nodes(node):
         result = cat(result, expression(child, matches))
-    return cat(result, (node.lineno,)) if id(node) in matches else result
+    key = id(node)
+    if key not in matches:
+        return result
+    return cat(result, matches[key] if isinstance(matches, dict) else (node.lineno,))
 
 
 def repeatable(node):

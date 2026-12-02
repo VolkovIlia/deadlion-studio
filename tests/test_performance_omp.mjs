@@ -5,7 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import performance from "../plugins/deadlion/omp/performance.mjs";
 import evolution from "../plugins/deadlion/omp/evolution.mjs";
-import { algorithmicDisposition, bindInvariantEvidence, escalateAlgorithmic, invariantRequirement, invariantRisk, verificationKind }
+import { verificationKind } from "../plugins/deadlion/omp/gate-receipt.mjs";
+import { algorithmicDisposition, bindInvariantEvidence, escalateAlgorithmic, invariantRequirement, invariantRisk }
   from "../plugins/deadlion/omp/gate.mjs";
 
 test("edit feedback contains a real Ruff diagnostic", async () => {

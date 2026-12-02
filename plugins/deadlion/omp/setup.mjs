@@ -45,10 +45,27 @@ function parseScopes(project, input) {
   if (!scopes || Array.isArray(scopes) || typeof scopes !== "object")
     throw new Error("Pass approved suite scopes as a JSON object");
   for (const [id, paths] of Object.entries(scopes)) {
-    if (!project.suites.some(suite => suite.id === id) || !scopeList(paths))
+    const suite = project.suites.find(row => row.id === id);
+    if (!suite || !scopeList(paths))
       throw new Error("Unknown suite or invalid project-relative paths for " + id);
+    if (!suite.proposedScope.length && paths.includes("."))
+      throw new Error("Unknown coverage for suite " + id + "; specify concrete project-relative paths instead of .");
   }
   return scopes;
+}
+
+function proposal(project) {
+  const scopes = Object.fromEntries(project.suites.filter(s => s.proposedScope.length).map(s => [s.id, s.proposedScope]));
+  const covered = Object.values(scopes).flat();
+  const missing = project.components.filter(c => !covered.some(p => contains(p, c)));
+  return [
+    "Discovery only. Review argv, cwd and scope before authorizing execution.",
+    `Fingerprint ${project.fingerprint}`,
+    `Uncovered components · ${missing.join(", ") || (covered.length ? "none declared" : "project")}`,
+    project.suites.some(s => !s.proposedScope.length) && "Root suite coverage unknown: specify concrete paths for its suite id; do not use .",
+    covered.length ? `/deadlion setup approve ${project.fingerprint} ${JSON.stringify(scopes)}` :
+      "No functional coverage proposed. Supply scoped executable checks before implementation.",
+  ].filter(Boolean);
 }
 
 export async function setup(cwd, home, approve, save) {
@@ -62,9 +79,7 @@ export async function setup(cwd, home, approve, save) {
     `Git ${git ? dirty ? "working tree changed" : "clean" : "unavailable"}`,
     `Manifests ${manifests.slice(0, 10).join(", ") || "none"}`,
     `Available analyzers ${tools.join(", ") || "none"}`,
-    ...suites.map(suite => `Suite ${suite.id} · ${suite.cwd} · ${suite.argv.join(" ")} · ${suite.reason} · proposed ${suite.proposedScope.join(", ") || "unknown"}`),
-    "Functional acceptance requires a nonempty run linked to a pinned check or an independent scoped comparison.",
-    "Computer Science and structural analysis enabled. Experimental optimization on demand.",
+    ...suites.map(s => `Suite ${s.id} · cwd=${JSON.stringify(s.cwd)} argv=${JSON.stringify(s.argv)} · ${s.reason} · proposed scope=${JSON.stringify(s.proposedScope)}`),
   ];
   if (config) return [...lines, "The operator policy remains active: " + config].join("\n");
   if (token === fingerprint) {
@@ -72,11 +87,11 @@ export async function setup(cwd, home, approve, save) {
     await save(store(home, root), { root, fingerprint, scopes });
     const uncovered = components.filter(component => !Object.values(scopes).flat().some(path => contains(path, component)));
     lines.push("Project-native tools approved. Uncovered components · " + (uncovered.join(", ") || "none declared"));
-  } else if (approve) {
-    lines.push("Project discovery changed. Review the new recommendation before approving.");
+    if (!Object.keys(scopes).length) lines.push("No functional checks approved.");
+    lines.push("New tasks may use this setup; an existing task retains its pinned inputs.");
   } else {
-    lines.push("Project-native analyzers, language servers and tests may execute project code.",
-      "Uncovered components · " + (components.join(", ") || "project"));
+    if (approve) lines.push("Fingerprint mismatch. Nothing written. Review the current proposal.");
+    lines.push(...proposal(project));
   }
   return lines.join("\n");
 }

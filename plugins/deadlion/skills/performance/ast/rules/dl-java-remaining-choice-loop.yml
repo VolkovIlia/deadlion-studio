@@ -1,0 +1,25 @@
+id: dl-java-remaining-choice-loop
+language: Java
+severity: warning
+message: Each choice in the remaining prefix makes a direct recursive call on one fewer element.
+rule:
+  kind: expression_statement
+  has:
+    pattern: $F($N - 1)
+  inside:
+    kind: block
+    inside:
+      pattern: for (int $I = 0; $I < $N; $I++) { $$$ }
+      matches: java-uninterrupted-loop
+      inside:
+        kind: block
+        inside:
+          matches:
+            java-unary-function:
+              Name:
+                pattern: $F
+              Param:
+                pattern: $N
+constraints:
+  N:
+    regex: ^[a-zA-Z_][a-zA-Z_0-9]*$

@@ -1,0 +1,12 @@
+id: dl-cpp-exponential-storage
+language: Cpp
+severity: warning
+message: The requested backing store grows exponentially with the shift count.
+rule:
+  any:
+    - pattern: new $T[1 << $N]
+    - pattern: malloc(1 << $N)
+    - pattern: calloc(1 << $N, $S)
+constraints:
+  N:
+    regex: ^[a-zA-Z_][a-zA-Z_0-9]*$

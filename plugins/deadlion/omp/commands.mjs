@@ -6,6 +6,8 @@ import { approvalHash, changes, effectivePolicy, inventory, persist, read, save,
 import { servers } from "./lsp.mjs";
 import { compatibility, lifecycleContext } from "./omp-compat.mjs";
 import { setup } from "./setup.mjs";
+import { runtimeVersion } from "./runtime-version.mjs";
+import { operatorWait } from "./approval-wait.mjs";
 import { budgetStatus, exhausted, limit, operationTimeout, timeLeft, tokensUsed } from "./execution.mjs";
 
 async function approvedWorkloads(task) {
@@ -52,32 +54,35 @@ async function evolve(task) {
   return { workspace: directory, commit: task.experiment.commit, import: "requires independent candidate acceptance" };
 }
 
-export function commands(pi, taskFor, fullCheck, transition) {
+export function commands(pi, taskFor, fullCheck, transition, campaignStatus) {
   pi.registerCommand?.("deadlion", {
     description: "Engineering status, setup, doctor, analyze, verify, scale, evolve, requalify, contract, policy or report",
     handler: async (args, ctx) => {
       const command = args.trim() || "status";
       try {
-        const data = await runCommand(command, ctx, { pi, taskFor, fullCheck, transition });
+        const data = await runCommand(command, ctx, { pi, taskFor, fullCheck, transition, campaignStatus });
         ctx.ui.notify(typeof data === "string" ? data : JSON.stringify(data), "info");
       } catch (error) { ctx.ui.notify("Deadlion NOT VERIFIED: " + error.message, "error"); }
     },
   });
 }
 
-async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition }) {
+async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition, campaignStatus }) {
   if (command === "setup" || command.startsWith("setup approve "))
     return setup(ctx.cwd, stateHome(), command.slice(14), save);
   if (["new", "resume", "continue", "retry", "stop", "budget", "refactor"].includes(command) ||
-      /^(?:budget|refactor|requalify|contract|artifacts|policy) /.test(command))
+      /^(?:budget|refactor|operation|requalify|contract|artifacts|policy) /.test(command))
     return transition(command, ctx);
   const task = await taskFor(ctx, "", false, true);
   if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools?.()?.includes("lsp"), task, lifecycleContext(pi, ctx));
-  if (!task) return "Deadlion active. No engineering task started.";
+  if (!task) return campaignStatus?.(ctx) ?? "Deadlion active. No engineering task started.";
   return taskCommand(command, ctx, task, fullCheck);
 }
 
 async function taskCommand(command, ctx, task, fullCheck) {
+  const wait = operatorWait(task);
+  if (wait && ["analyze", "evolve", "scale", "verify"].includes(command)) return wait;
+  if (task.preflightBlocker && ["analyze", "evolve", "scale", "verify"].includes(command)) return task.preflightBlocker;
   switch (command) {
     case "verify": return fullCheck(task, undefined, ctx);
     case "scale":
@@ -106,8 +111,13 @@ async function analyzeChanges(task) {
 async function currentStatus(task) {
   const policy = await effectivePolicy(task);
   const latest = task.recovery?.recent.at(-1);
+  const wait = operatorWait(task);
+  const version = await runtimeVersion(task.root ?? task.cwd, task);
   return [
     `Mission ${task.refactor?.campaign ?? task.missionId ?? task.id} · ${task.state} · ${task.mode}`,
+    `Integration loaded ${version.loaded} · on disk ${version.onDisk ?? "unavailable"} · pinned ${version.pinned ?? "unknown"}`,
+    `Installation ${version.kind ?? "source"}: ${version.source}${version.scope ? ` (${version.scope})` : ""}`,
+    version.upgrade?.join(" → "),
     task.goal && `Goal ${task.goal.slice(0, 240)}`,
     task.refactor && `Milestone ${task.refactor.id} · ${task.refactor.step.title}`,
     `Verification ${task.last?.status ?? "pending"} · ${budgetStatus(task)}`,
@@ -119,15 +129,22 @@ async function currentStatus(task) {
     task.last?.receiptScope && `Verification scope ${task.last.receiptScope.kind} · ` +
       `${task.last.receiptScope.changedPaths?.length ?? 0} changed`,
     latest && `Recovery ${latest.cause} · ${latest.strategy}`,
-    task.last?.failures?.[0]?.reason ?? task.blocker ?? task.designIssue ?? task.policy.setupIssue,
+    wait ? `${wait.state} · ${wait.status}\n${wait.next}` :
+      task.preflightBlocker ?? task.last?.failures?.[0]?.reason ?? task.blocker ?? task.designIssue ?? task.policy.setupIssue,
     task.last?.receipt,
   ].filter(Boolean).join("\n");
 }
 
 async function doctor(cwd, available, task, lifecycle) {
-  const info = await inventory(cwd);
+  const version = await runtimeVersion(task?.root ?? cwd, task);
+  let info;
+  try { info = await inventory(cwd); }
+  catch (error) {
+    if (!error.restartRequired) throw error;
+    return { integration: "AWAITING_RESTART", gate: "NOT VERIFIED", version, next: error.message };
+  }
   const checks = task?.last?.receipt ? (await read(task.last.receipt)).checks : [];
-  return { integration: "ACTIVE", omp: info.omp, capabilities: compatibility(info.omp, lifecycle), core: info.core, tools: info.tools,
+  return { integration: "ACTIVE", version, omp: info.omp, capabilities: compatibility(info.omp, lifecycle), core: info.core, tools: info.tools,
     lsp: available ? await servers(cwd).catch(() => "NOT VERIFIED") : "inactive",
     gate: task?.last?.status ?? "NOT VERIFIED", receipt: task?.last?.receipt,
     checked: checks.map(check => ({ name: check.name, status: check.status })) };

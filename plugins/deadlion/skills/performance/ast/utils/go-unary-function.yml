@@ -1,0 +1,17 @@
+id: go-unary-function
+language: Go
+arguments: [Name, Param]
+rule:
+  all:
+    - kind: function_declaration
+    - has:
+        field: name
+        pattern: $F
+    - has:
+        pattern:
+          context: func z($N $T) {}
+          selector: parameter_list
+        field: parameters
+constraints:
+  F: {matches: Name}
+  N: {matches: Param}

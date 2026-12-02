@@ -224,55 +224,45 @@ def design_scenario(source, env, server, policy):
 
 
 def operation_scenario(source, env, server, policy):
+    for budget, repair in ((0, False), (0, True), (1, True)):
+        operation_trial(source, env, server, policy, budget, repair)
+
+
+def operation_trial(source, env, server, policy, budget, repair):
     """Call the actual registered operation tool, not its JS implementation."""
-    name = "operation-artifact.txt"
+    name = f"operation-{budget}-{repair}.txt"
+    scratch = policy.parent / ("rpc-" + name)
+    scratch.mkdir()
     check = {
         "name": "operation artifact", "type": "artifact", "scope": [name],
         "requirement": "The artifact contains the expected bytes.",
         "argv": ["python3", "-c",
-                 "import time; from pathlib import Path; time.sleep(12); "
-                 "assert Path('operation-artifact.txt').read_text() == 'expected\\n'"],
+                 "import json,time; from pathlib import Path; "
+                 f"root=Path({str(scratch)!r}); release=root/'release'; "
+                 "exec(\"while not release.exists() and not any(json.loads(p.read_bytes()).get('state')=='PENDING' "
+                 "for p in root.glob('deadlion-rpc-*/verdict.json')): time.sleep(.05)\"); release.touch(); "
+                 f"assert Path({name!r}).read_text() == 'expected\\n'"],
     }
-    policy.write_text(json.dumps({"checks": [check]}))
-    collected, polls = [], []
+    policy.write_text(json.dumps({"maxCorrections": budget, "checks": [check]}))
 
     def steps(step, request):
         if step == 0:
-            return "write", {"path": name, "content": "expected\n"}
+            return "write", {"path": name, "content": "wrong\n" if repair else "expected\n"}
         if step == 1:
             return "deadlion_verify", {"action": "operation", "op": "start"}
-        for msg in reversed(request["messages"]):
-            if msg["role"] != "tool":
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                content = "".join(row.get("text", "") for row in content if isinstance(row, dict))
-            try:
-                payload = json.loads(content)
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(payload, dict):
-                continue
-            if payload.get("status") == "PASS" and payload.get("receipt"):
-                collected.append(payload["receipt"])
-                return
-            operation = payload.get("operation", {})
-            if operation.get("id") and step < 8:
-                if operation.get("state") == "PENDING":
-                    polls.append(operation["id"])
-                return "deadlion_verify", {"action": "operation", "op": "collect",
-                                          "id": operation["id"]}
-        return
+        if step == 3 and repair and budget:
+            return "write", {"path": name, "content":"expected\n"}
+        return None
 
-    report = trial(source, env, server, steps, "VERIFIED", None)
-    assert len(collected) == 1, server.context[-1][-3000:]
-    assert report["task"] == json.loads(Path(collected[0]).read_bytes())["task"]
+    accepted = not repair or budget > 0
+    report = trial(source, {**env, "TMPDIR": str(scratch)}, server, steps,
+                   "VERIFIED" if accepted else "INCOMPLETE", 5 if repair and budget else 3, seconds=60)
     assert name in report["paths"]
     task = json.loads((Path(env["XDG_STATE_HOME"]) / "deadlion" /
                        report["task"] / "task.json").read_bytes())
     assert task["lastOperation"]["collected"], task["lastOperation"]
-    assert polls and set(polls) == {task["lastOperation"]["id"]}, polls
-    assert task["corrections"] == 0, task["corrections"]
+    assert task["lastOperation"]["report"]["receipt"] in task["receipts"]
+    assert task["corrections"] == int(repair and budget > 0), task["corrections"]
 
 
 def long_contract_recovery(source, env, server, policy):
@@ -300,59 +290,31 @@ def long_contract_recovery(source, env, server, policy):
         {"name":"manifest","type":"artifact","scope":["MANIFEST.sha256"],"requirement":"Exact manifest",
          "argv":["python3","-c","from pathlib import Path; assert Path('MANIFEST.sha256').read_text()=='ready\\n'"]}
     ]}))
-    phase = "write"
-    operation = None
-    first_receipt = None
-    polls = 0
-
     def steps(step, request):
-        nonlocal phase,operation,first_receipt,polls
         if step == 0:
             return "write", {"path":"candidate","content":"good\n"}
         if step == 1:
             return "write", {"path":"MANIFEST.sha256","content":"stale\n"}
-        if phase == "write":
-            phase = "wait"
-            return None
-        if phase == "wait":
-            match = re.search(r"full gate operation ([a-f0-9-]{36}) started",json.dumps(request["messages"]))
-            assert match, json.dumps(request["messages"])[-3000:]
-            operation=match[1]
-            phase="collect"
-        if phase == "collect":
-            for message in reversed(request["messages"]):
-                if message["role"]!="tool":
-                    continue
-                try:
-                    value=message["content"]
-                    if isinstance(value,list):
-                        value="".join(row.get("text","") for row in value if isinstance(row,dict))
-                    data=json.loads(value)
-                except (TypeError,ValueError):
-                    continue
-                if isinstance(data,dict) and data.get("receipt"):
-                    evidence=json.loads(Path(data["receipt"]).read_bytes())
-                    if any(c["name"]=="approved contracts" and c["status"]=="PASS" for c in evidence["checks"]):
-                        first_receipt=data["receipt"]
-                        assert data["status"]!="PASS" and evidence["elapsedMs"]>60000
-                        assert any(c["name"]=="plan: manifest" and c["status"]=="FAIL" for c in evidence["checks"])
-                        phase="repair"
-                        return "write", {"path":"MANIFEST.sha256","content":"ready\n"}
-                break
-            polls += 1
-            assert polls < 28, "long operation never completed"
-            return "deadlion_verify", {"action":"operation","op":"collect","id":operation}
-        if phase=="repair":
-            phase="done"
-            return "deadlion_verify", {}
         return None
 
-    report=trial(source,env,server,steps,"VERIFIED",None,seconds=260)
-    assert first_receipt and polls>=2, (first_receipt,polls)
-    sample=next(c for c in report["checks"] if c["name"]=="approved contracts")
-    assert sample["status"]=="PASS" and sample["reusedEvidence"]["receipt"]==first_receipt, sample
+    evidence=trial(source,env,server,steps,"INCOMPLETE",3,seconds=260)
+    assert evidence["elapsedMs"]>60000
+    assert any(c["name"]=="approved contracts" and c["status"]=="PASS" for c in evidence["checks"])
+    assert any(c["name"]=="plan: manifest" and c["status"]=="FAIL" for c in evidence["checks"])
+    trace = map(json.loads, reversed(Path(env["DL_TEST_TRACE"]).read_text().splitlines()))
+    session = next(row[3] for row in trace if row[:2] == ["before_agent_start", "main"])
+    server.steps = {0: ("write", {"path":"MANIFEST.sha256","content":"ready\n"})}
+    server.calls, server.context = 0, []
+    result = subprocess.run([PLUGIN / "omp/dl-omp", "--offline", "--resume", session, "--seconds", "45",
+                             "Correct only the manifest, then verify the same task."],
+                            cwd=source, env=env, capture_output=True, text=True, timeout=50)
+    verdict = json.loads(result.stdout)
+    assert result.returncode == 0 and verdict["task"] == evidence["task"], verdict
+    report = json.loads(Path(verdict["report"]["receipt"]).read_bytes())
+    sample = next(c for c in report["checks"] if c["name"]=="approved contracts")
+    assert sample["status"]=="PASS" and json.loads(Path(sample["reusedEvidence"]["receipt"]).read_bytes()) == evidence
     task=json.loads((Path(env["XDG_STATE_HOME"])/"deadlion"/report["task"]/"task.json").read_bytes())
-    assert task["corrections"]==0 and task["lastOperation"]["id"]==operation, task
+    assert task["corrections"]==0 and task["lastOperation"]["collected"], task
     print("PASSED real >60 second contract across stop-hook and tool-call slices",flush=True)
     fixture.git(source,"rm","-rq",".performance")
     fixture.git(source,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","finish long contract fixture")

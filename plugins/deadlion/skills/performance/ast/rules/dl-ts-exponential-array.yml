@@ -3,7 +3,12 @@ language: TypeScript
 severity: warning
 message: "Potentially superpolynomial enumeration or allocated state space; verify the input domain and resource bounds."
 rule:
-  pattern: "Array.from({ length: 2 ** $N })"
+  any:
+    - pattern: "Array.from({ length: 2 ** $N })"
+    - pattern: "new $ARRAY(2 ** $N)"
+    - pattern: "new $ARRAY(1 << $N)"
 constraints:
   N:
     regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
+  ARRAY:
+    regex: '^(ArrayBuffer|((Uint|Int)(8|16|32)|Uint8Clamped|Float(16|32|64)|Big(Int|Uint)64)Array)$'

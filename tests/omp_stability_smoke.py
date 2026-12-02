@@ -8,6 +8,7 @@ import tempfile
 import threading
 
 from omp_engineering_smoke import PLUGIN, Transport, fixture, trial
+from omp_public_command import command as operator_command
 
 
 def environment(root, server, plugin=PLUGIN):
@@ -33,12 +34,16 @@ def make_component(source, component, value):
                                       f"test('business invariant', () => assert.equal(require('./logic.cjs'), {value}));\n")
 
 
-def approve(source, env, scopes):
-    project = json.loads(subprocess.check_output(["python3", "-I", PLUGIN / "omp/capabilities.py", "--discover"], cwd=source, env=env))
-    assert all("testsScope" not in value for value in [project["policy"], *project["suites"]])
-    approval = {suite["id"]: [suite["cwd"]] for suite in project["suites"] if suite["cwd"] in scopes}
-    command = "/deadlion setup approve " + project["fingerprint"] + " " + json.dumps(approval)
-    subprocess.run(["omp", "--offline", "-p", command], cwd=source, env=env, check=True, capture_output=True, timeout=20)
+def approve(source, env, scopes, session=None):
+    discovery = operator_command(source, env, "/deadlion setup", session)
+    prefix = "/deadlion setup approve "
+    line, = [row for row in discovery.splitlines() if row.startswith(prefix)]
+    fingerprint, proposed = line[len(prefix):].split(" ", 1)
+    selected = {key: paths for key, paths in json.loads(proposed).items() if set(paths) <= set(scopes)}
+    assert selected and set().union(*map(set, selected.values())) == set(scopes), discovery
+    message = operator_command(source, env, prefix + fingerprint + " " + json.dumps(selected), session)
+    assert "Project-native tools approved" in message, message
+    return message
 
 
 def write(path, data):

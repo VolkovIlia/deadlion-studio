@@ -62,7 +62,7 @@ test("a generic functional or scaling pass is not approval for high growth",()=>
     dimension:"n",resolution:"VERIFIED"}};
   assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
   generic.coverage.reviewedGrowth=true;
-  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic]).length,0);
+  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
   generic.coverage.dimension="m";
   assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
   const coupled=route({coupledDimensions:["n","m"]});
@@ -85,6 +85,10 @@ test("bounded-workload review requires explicit policy and a real isolated sweep
   assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
   step.complexityReview={kind:"bounded-workload",maxInput:8,reason:"Operator accepts only this tested range"};
   validatePolicy({checks:[step]},["Standard","Performance"],{"algo.py":{}});
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false,"legacy policy cannot waive risk");
+  step.complexityReview.capCheck="bounds";
+  step.complexityReview.capInvariants=["at_cap","reject_above_cap"];
+  assert.throws(()=>validatePolicy({checks:[step]},["Standard","Performance"],{"algo.py":{}}),/input-cap/);
   assert.equal(algorithmicCoverage(result,step).reviewedGrowth,true);
   const absolute = scaling.checks.pop();
   assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
@@ -201,13 +205,18 @@ test("explicit strict symbolic scope fails closed on unsupported or missing cove
 
 
 test("storage finding requires independent peak-memory measurement, not just work",()=>{
-  const task=route({resource:"memory"});
-  const id=task.route.algorithmic[0].id;
-  const generic={status:"PASS",coverage:{type:"algorithmic",paths:["algo.py"],findings:[id],
-    dimension:"n",resolution:"VERIFIED",reviewedGrowth:true}};
-  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
-  generic.coverage.reviewedSpace=true;
-  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic]).length,0);
+  const {step,result,evidence,scaling}=gridReview();
+  const task=route({resource:"memory",coupledDimensions:["n","m"]});
+  step.findings=[task.route.algorithmic[0].id];
+  const decide=()=>algorithmicDisposition(task,"NOT APPLICABLE",
+    [{status:"PASS",coverage:algorithmicCoverage(result,step)},evidence]);
+  assert.equal(decide()[0].status,"NOT VERIFIED");
+  for(const row of scaling.rows) row.peak_rss_kib=row.instructions;
+  for(const list of [scaling.settings.requirements,scaling.settings.growth_limits,scaling.checks])
+    list.push(...list.map(entry=>({...entry,metric:"peak_rss_kib"})));
+  assert.deepEqual(decide(),[]);
+  delete scaling.rows[0].instructions;
+  assert.equal(decide()[0].status,"NOT VERIFIED","memory alone does not bound work");
 });
 
 function gridReview() {
@@ -311,4 +320,42 @@ test("approved cap tests use real named pytest evidence, not a count or quiet ou
   bindInvariantEvidence(check,step,quiet);
   assert.equal(check.status,"NOT VERIFIED");
   assert.equal(capEvidence(review,["algo.py"],[check]),false);
+});
+
+test("single-axis exponential candidate needs both executed boundaries and every approved coordinate",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"dl-single-cap-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const argv=["python3","-m","pytest","-vv","-p","no:cacheprovider","test_api.py"];
+  const names=["test_api.py::test_max","test_api.py::test_reject_next"];
+  const cap={type:"invariant",name:"boundary",scope:["algo.py"],invariants:names,argv};
+  await writeFile(join(root,"algo.py"),"def fib(n):\n if n>12: raise ValueError('cap')\n if n<2: return n\n return fib(n-1)+fib(n-2)\n");
+  await writeFile(join(root,"test_api.py"),"import pytest\nfrom algo import fib\n"+
+    "def test_max(): assert fib(12)==144\ndef test_reject_next():\n with pytest.raises(ValueError): fib(13)\n");
+  const run=(args)=>testResult(args,execFileSync(args[0],args.slice(1),{cwd:root,encoding:"utf8"}),true);
+  const task=route(), risk=task.route.algorithmic[0], dimension="n", coordinates=[1,2,4,8,12];
+  const review={kind:"bounded-workload",maxInput:12,reason:"API enforces fib argument",capCheck:cap.name,capInvariants:names};
+  const step={type:"algorithmic",name:"cost",scope:cap.scope,findings:[risk.id],dimension,argv:["dl-perf-gate"],complexityReview:review};
+  const validate=r=>validatePolicy({checks:[{...step,complexityReview:r},cap]},["Standard","Performance"],{"algo.py":{}});
+  validate(review);
+  for(const capInvariants of [[names[0]],[names[0],names[0]],["unknown",names[1]]])
+    assert.throws(()=>validate({...review,capInvariants}),/input-cap/);
+  const common={implementation:"fib",metric:"instructions"},distribution="uniform";
+  const limit={...common,from:{n:1},to:{n:12},max_ratio:400},req={...common,max:100000};
+  const scaling={choice:"fib",complete:true,status:"MEASURED",correctness:"VERIFIED",
+    settings:{dimensions:{n:coordinates},distributions:[distribution],requirements:[req],growth_limits:[limit]},
+    checks:[{...limit,distribution,status:"VERIFIED",interval:[200,300]},
+      {...req,distribution,point:[12],status:"VERIFIED",interval:[1000,2000]}],
+    rows:coordinates.map(n=>({implementation:"fib",phase:"confirmation",distribution,dimensions:{n},instructions:n*100}))};
+  const result={status:"PASS",coverage:{paths:cap.scope},data:{status:"VERIFIED",scaling}};
+  const check={name:"plan: boundary",status:"PASS",data:{code:0}};
+  const decide=(...checks)=>algorithmicDisposition(task,"NOT APPLICABLE",
+    [{status:"PASS",coverage:algorithmicCoverage(result,step)},...checks]);
+  assert.equal(decide()[0].status,"NOT VERIFIED");
+  bindInvariantEvidence(check,cap,run(argv));
+  assert.deepEqual(decide(check),[]);
+  const subset={name:check.name,status:"PASS",data:{code:0}};
+  bindInvariantEvidence(subset,cap,run([...argv.slice(0,-1),names[0]]));
+  assert.equal(decide(subset)[0].status,"NOT VERIFIED");
+  scaling.rows.splice(2,1);
+  assert.equal(decide(check)[0].status,"NOT VERIFIED","four points do not replace the missing approved point");
 });

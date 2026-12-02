@@ -15,7 +15,7 @@ SCENARIOS = (
     "engineering_smoke", "engineering_evolution", "autoresearch_smoke",
     "refactoring_smoke", "stability_smoke", "recovery_smoke", "long_campaign_smoke",
     "lsp_matrix", "rust_lsp_smoke", "storage_smoke", "runtime_upgrade_smoke",
-    "moved_checkout_smoke",
+    "moved_checkout_smoke", "requalify_smoke", "marketplace_upgrade_smoke", "autonomy_smoke",
 )
 EXTENDED = {"rust_lsp_smoke", "storage_smoke"}
 

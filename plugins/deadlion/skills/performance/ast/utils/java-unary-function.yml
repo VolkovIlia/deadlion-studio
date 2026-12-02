@@ -1,0 +1,17 @@
+id: java-unary-function
+language: Java
+arguments: [Name, Param]
+rule:
+  all:
+    - kind: method_declaration
+    - has:
+        field: name
+        pattern: $F
+    - has:
+        pattern:
+          context: void z($T $N) {}
+          selector: formal_parameters
+        field: parameters
+constraints:
+  F: {matches: Name}
+  N: {matches: Param}

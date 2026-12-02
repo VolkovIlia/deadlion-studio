@@ -3,7 +3,9 @@ language: Cpp
 severity: warning
 message: "The loop may enumerate an exponential number of bit-mask states."
 rule:
-  pattern: "for (int $I = 0; $I < (1 << $N); $I++) { $$$BODY }"
+  all:
+    - pattern: "for (int $I = 0; $I < (1 << $N); $I++) { $$$BODY }"
+    - matches: cpp-uninterrupted-loop
 constraints:
   N:
     regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'

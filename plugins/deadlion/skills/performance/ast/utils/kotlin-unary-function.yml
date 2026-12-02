@@ -1,0 +1,17 @@
+id: kotlin-unary-function
+language: Kotlin
+arguments: [Name, Param]
+rule:
+  all:
+    - kind: function_declaration
+    - has:
+        all:
+          - kind: simple_identifier
+          - pattern: $F
+    - has:
+        pattern:
+          context: 'fun z($N: $T) {}'
+          selector: function_value_parameters
+constraints:
+  F: {matches: Name}
+  N: {matches: Param}

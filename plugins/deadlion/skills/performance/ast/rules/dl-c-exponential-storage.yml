@@ -1,0 +1,11 @@
+id: dl-c-exponential-storage
+language: C
+severity: warning
+message: The requested backing store grows exponentially with the shift count.
+rule:
+  any:
+    - pattern: malloc(1 << $N)
+    - pattern: calloc(1 << $N, $S)
+constraints:
+  N:
+    regex: ^[a-zA-Z_][a-zA-Z_0-9]*$

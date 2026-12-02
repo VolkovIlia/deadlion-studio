@@ -104,7 +104,10 @@ export async function recoveryContext(controller, event, ctx) {
   const pending = task?.recovery?.pending;
   if (!pending || !event.messages?.some(message => message.role === "custom" &&
       message.customType === "session-stop-continuation" && message.content === pending.message)) return;
-  const key = controller.session(ctx);
+  await dispatchRecovery(controller, task, controller.session(ctx), pending);
+}
+
+export async function dispatchRecovery(controller, task, key, pending) {
   const entry = controller.blockingContinuations.get(key);
   const count = entry?.task === task.id ? entry.count : 0;
   controller.blockingContinuations.set(key, { task: task.id, count: pending.record.progress ? 0 : count + 1 });

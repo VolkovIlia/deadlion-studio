@@ -1,0 +1,21 @@
+id: ts-unary-function
+language: TypeScript
+arguments: [Name, Param]
+rule:
+  all:
+    - kind: function_declaration
+    - has:
+        field: name
+        pattern: $F
+    - has:
+        field: parameters
+        any:
+          - pattern:
+              context: 'function z($N: $T) {}'
+              selector: formal_parameters
+          - pattern:
+              context: function z($N) {}
+              selector: formal_parameters
+constraints:
+  F: {matches: Name}
+  N: {matches: Param}

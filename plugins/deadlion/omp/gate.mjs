@@ -1,25 +1,25 @@
 import { join, basename, dirname, relative, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { receiptFor } from "./gate-receipt.mjs";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { boundRustReport } from "./rust-diagnostics.mjs";
-import { multiAxisSweep, capEvidence } from "./complexity-review.mjs";
+import { boundedSweep, capEvidence } from "./complexity-review.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, effectivePolicy, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
+import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
 import { projectPolicy } from "./setup.mjs";
-import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
+import { analyze, regular, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
 import { verifyMilestone, prepareMilestoneSchedule } from "./refactor.mjs";
 import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
-import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
+import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
 import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { checkoutBytes } from "./task-input.mjs";
-import { contractIdentity, loadContractEvidence, rememberContractEvidence } from "./contract-reuse.mjs";
+import { contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -300,8 +300,7 @@ export async function verify(task, signal, budget = 20000, probe) {
       }
     }
   } catch (error) {
-    checks.push({ name: "verification", status: signal?.aborted ? "CANCELLED" : "NOT VERIFIED", reason: error.message,
-      restartRequired: error.restartRequired });
+    checks.push(verificationFailure(error, signal));
   }
   chargeAnalysis(task, started);
   if (signal?.aborted || Date.now() >= until) {
@@ -399,7 +398,7 @@ async function rustSummaries(task, paths, options) {
 
 // Stateful and loss-sensitive changes need targeted invariant evidence, not just
 // positive-path unit tests. Detection stays heuristic; the gate only requests the evidence.
-export async function invariantRisk(task, paths, options) {
+export async function invariantRisk(task, paths, options, { declarationsOnly = false } = {}) {
   const texts = {};
   for (const absolute of await regular(task.root, paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p)))) {
     const path = relative(task.root, absolute);
@@ -407,7 +406,7 @@ export async function invariantRisk(task, paths, options) {
     if (text) texts[path] = text;
   }
   if (!Object.keys(texts).length) return [];
-  const summaries = await rustSummaries(task, paths, options);
+  const summaries = declarationsOnly ? undefined : await rustSummaries(task, paths, options);
   const rows = summaries?.summaries ?? [];
   const risk = [];
   for (const [path, text] of Object.entries(texts)) {
@@ -511,13 +510,13 @@ export function algorithmicDisposition(task, performance, checks = []) {
       (!risk.growth?.reviewRequired || (check.coverage.reviewedGrowth === true &&
         (!(risk.growth.coupledDimensions?.length > 1) ||
           risk.growth.coupledDimensions.every(d => check.coverage.reviewedAxes?.includes(d))) &&
-        (!check.coverage.reviewedAxes || capEvidence(check.coverage.complexityReview, risk.paths ?? [risk.file], checks)) &&
+        capEvidence(check.coverage.complexityReview, risk.paths ?? [risk.file], checks) &&
         (risk.growth.resource !== "memory" || check.coverage.reviewedSpace === true))));
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
       status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
       reason: "Unresolved growth risk: " + risk.file + " / " + (risk.growth?.operation ?? "work") +
-        (risk.growth?.reviewRequired ? "; remove the risk or obtain operator-approved bounded-workload evidence" : ""), risk }];
+        (risk.growth?.reviewRequired ? "; remove the risk or supply an approved finite sweep and executed input-cap boundary tests" : ""), risk }];
   });
   if (!task.route?.algorithmicOnly && performance === "NOT APPLICABLE")
     result.push({ name: "approved experimental contract", status: "NOT VERIFIED" });
@@ -610,43 +609,25 @@ export function applyRustCompilerEvidence(checks) {
 // Every distribution must contain an isolated sweep of the approved dimension
 // and a matching predeclared growth limit. A correlated multi-axis change cannot
 // certify the claimed axis, and exploration samples never discharge a finding.
-function growthSweep(scaling, dimension, review, resource = "work") {
+function growthSweep(scaling, dimension) {
   const settings = scaling.settings ?? {};
   const dimensions = Object.keys(settings.dimensions ?? {});
   const distributions = settings.distributions ?? [];
   if (!dimensions.includes(dimension) || !distributions.length) return false;
-  if (review && (dimensions.length !== 1 || review.kind !== "bounded-workload" || !Number.isSafeInteger(review.maxInput) ||
-      review.maxInput < 4 || typeof review.reason !== "string" || !review.reason.trim() ||
-      !Array.isArray(settings.dimensions[dimension]) ||
-      Math.max(...settings.dimensions[dimension]) !== review.maxInput)) return false;
   const same = (a,b) => dimensions.every(key => a?.[key] === b?.[key]);
   const rows = (scaling.rows ?? []).filter(row => row.phase === "confirmation" &&
     row.implementation === scaling.choice);
   const limits = (settings.growth_limits ?? []).filter(limit =>
     limit.implementation === scaling.choice && Number.isFinite(limit.from?.[dimension]) &&
     Number.isFinite(limit.to?.[dimension]) && limit.from[dimension] < limit.to[dimension] &&
-    dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]) &&
-    (!review || (limit.to[dimension] === review.maxInput && limit.from[dimension] >= 1 &&
-      limit.to[dimension] / limit.from[dimension] >= 4 &&
-      (resource === "memory" ? limit.metric === "peak_rss_kib" :
-        ["instructions", "cpu_time_s", "wall_ns"].includes(limit.metric)) &&
-      Number.isFinite(limit.max_ratio) &&
-      limit.max_ratio <= (limit.to[dimension] / limit.from[dimension]) ** 3)));
+    dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]));
   return limits.some(limit => distributions.every(distribution => {
     const cohort = rows.filter(row => row.distribution === distribution &&
       dimensions.every(key => key === dimension || row.dimensions?.[key] === limit.from[key]) &&
       Number.isFinite(row[limit.metric]) && row[limit.metric] >= 0);
     const observed = new Set(cohort.map(row => row.dimensions?.[dimension]).filter(Number.isFinite));
     const inRange = [...observed].filter(n => n >= limit.from[dimension] && n <= limit.to[dimension]);
-    if (review && !(settings.requirements ?? []).some(requirement =>
-      requirement.implementation === scaling.choice && requirement.metric === limit.metric &&
-      Number.isFinite(requirement.max) && requirement.max > 0 &&
-      (scaling.checks ?? []).some(check => check.implementation === scaling.choice &&
-        check.distribution === distribution && check.metric === limit.metric && check.max === requirement.max &&
-        Array.isArray(check.point) && check.point.length === 1 && check.point[0] === review.maxInput &&
-        check.status === "VERIFIED" && Array.isArray(check.interval) && check.interval.length === 2 &&
-        check.interval.every(Number.isFinite) && check.interval[1] <= requirement.max))) return false;
-    return inRange.length >= (review ? 4 : 3) && observed.has(limit.from[dimension]) && observed.has(limit.to[dimension]) &&
+    return inRange.length >= 3 && observed.has(limit.from[dimension]) && observed.has(limit.to[dimension]) &&
       (scaling.checks ?? []).some(check => check.implementation === scaling.choice &&
         check.distribution === distribution && check.metric === limit.metric &&
         same(check.from,limit.from) && same(check.to,limit.to) &&
@@ -664,10 +645,8 @@ export function algorithmicCoverage(result, step) {
     growthSweep(scaling,step.dimension);
   const review = step.complexityReview;
   const multi = review?.kind === "bounded-multi-axis";
-  const reviewedGrowth = !!(measured && review &&
-    (multi ? multiAxisSweep(scaling, review) : growthSweep(scaling, step.dimension, review)));
-  const reviewedSpace = !!(reviewedGrowth &&
-    (multi ? multiAxisSweep(scaling, review, "memory") : growthSweep(scaling, step.dimension, review, "memory")));
+  const reviewedGrowth = !!(measured && review && boundedSweep(scaling, step.dimension, review));
+  const reviewedSpace = reviewedGrowth && boundedSweep(scaling, step.dimension, review, "memory");
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED",
     reviewedGrowth, reviewedSpace, ...(reviewedGrowth ? { complexityReview: review,
@@ -800,6 +779,7 @@ async function record(checks, options, name, argv, json, env = process.env, cwd)
     return "NOT VERIFIED";
   }
   const check = commandEvidence(name, result, json);
+  check.executed = true;
   checks.push(check);
   return check.status;
 }
@@ -838,6 +818,14 @@ export async function verifyToolInputs(task, options) {
     error.restartRequired = true;
     throw error;
   }
+  if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
+  if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
+    throw new Error("operator policy changed");
+  if (!task.policyFile && (task.policy.testsScope || task.policy.setupApproval &&
+      task.policy.setupApproval !== (await projectPolicy(task.root, stateHome(), options)).setupApproval))
+    throw new Error("Project setup or approved test scope changed. Review /deadlion setup and start a new task.");
+  if (task.policy.semgrepConfig && task.semgrepConfigHash !== digest(await readFile(task.policy.semgrepConfig)))
+    throw new Error("Semgrep configuration changed");
   if (JSON.stringify(pinnedInputs(task.tools)) !== JSON.stringify(pinnedInputs(tools))) {
     const differences = inputDifferences(task.tools, tools);
     const beforeInputs = task.tools.inputs ?? {};
@@ -890,14 +878,6 @@ export async function verifyToolInputs(task, options) {
     }
     await persist(task);
   }
-  if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
-  if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
-    throw new Error("operator policy changed");
-  if (!task.policyFile && (task.policy.testsScope || task.policy.setupApproval &&
-      task.policy.setupApproval !== (await projectPolicy(task.root, stateHome(), options)).setupApproval))
-    throw new Error("Project setup or approved test scope changed. Review /deadlion setup and start a new task.");
-  if (task.policy.semgrepConfig && task.semgrepConfigHash !== digest(await readFile(task.policy.semgrepConfig)))
-    throw new Error("Semgrep configuration changed");
   return tools;
 }
 
@@ -916,56 +896,61 @@ async function verifiedInputs(task, options) {
   return { baseline, current, tools };
 }
 
-// Distinguish an unchanged-checkout workload verification from completion of a
-// changed implementation mission. A no-diff PASS must not be read as mission proof.
-export function verificationKind(task, source, paths) {
-  return !source ? "UNAVAILABLE" : paths.length ? "CHANGED_SCOPE" :
-    task.baselineCapture ? "BASELINE_CAPTURE" : "UNCHANGED_CHECKOUT";
+function verificationFailure(error, signal) {
+  return signal?.aborted ? {name:"verification", status:"CANCELLED", reason:error.message} :
+    {name:"verification", status:"NOT VERIFIED", reason:error.message,
+      restartRequired:error.restartRequired, requalification:error.requalification ?? null};
 }
 
-async function receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes, stableInputs) {
-  const failures = checks.filter(c => !["PASS", "WARNING", "NOT APPLICABLE"].includes(c.status));
-  const status = failures[0]?.status ?? "PASS";
-  const receipt = join(task.directory, "gate-" + randomUUID() + ".json");
-  const paths = area.map(row => row.path);
-  const receiptScope = { kind: verificationKind(task, source, paths),
-    mission: task.refactor?.campaign ?? task.missionId ?? task.id, task: task.id,
-    baselineHash: task.baselineHash, changedPaths: paths };
-  const claims = checks.flatMap(check => check.data?.claims ?? []);
-  const evidence = { version: 2, task: task.id, baseline: task.base, baselineHash: task.baselineHash,
-    verificationContext: verificationContext(task), effectivePolicy: await effectivePolicy(task),
-    policySource: task.policySource ?? (task.policyFile ? "operator file" : task.policy.setupApproval ? "approved setup" : "none"),
-    policyRevisions: task.policyRevisions ?? [], route: task.route, policy: task.policy, toolIdentity: tools && toolIdentity(tools), runtime: tools?.omp, source, workspaceHash, verifiedBytes, paths, checks, status,
-    inputRevisions: task.inputRevisions ?? [], claims, receiptScope, stableInputs,
-    integration: { baseline: task.tools.integration, verified: tools?.integration },
-    coverage: coverageFor(area, checks), diagnostics: gateFindings(checks, task.root),
-    elapsedMs: Date.now() - started };
-  const receiptHash = digest(JSON.stringify(evidence));
-  await save(receipt, evidence);
-  await rememberContractEvidence(task,evidence,receipt,receiptHash);
-  await publishFunctionalReceipt(task, evidence, receipt, receiptHash);
-  const scaling = checks.flatMap(c => (c.data?.contracts ?? [c.data]).map(scalingSummary).filter(Boolean)).slice(0, 2);
-  return { receipt, receiptHash, status, paths, source, verifiedBytes, elapsedMs: evidence.elapsedMs, scaling, claims, receiptScope,
-    confirmed: checks.filter(c => c.status === "PASS").map(c => c.name), deficits: checkDeficits(failures),
-    receiptNotes: checks.filter(c => c.name === "functional receipt unavailable").map(c => c.reason),
-    failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,
-      reason:String(c.reason ?? c.output ?? c.data?.reason ?? "").slice(0, 360),
-      ...(c.data?.failureKind && {failureKind:c.data.failureKind, stage:c.data.stage,
-        errno:c.data.errno, leg:c.data.leg}),
-      ...(c.data?.status === "PERFORMANCE REGRESSION" && {measuredRegression:true}) })) };
+// An input refusal cannot count as a project check or a baseline measurement.
+export function inputPauseReceipt(task, error, signal) {
+  if (signal?.aborted || !(error.restartRequired || error.requalification)) throw error;
+  return receiptFor(task, [verificationFailure(error, signal)], [], undefined, undefined,
+    Date.now(), undefined, undefined, false);
 }
 
-function checkDeficits(failures) {
-  const deficits = {};
-  for (const { name, data } of failures) {
-    for (const item of data?.violations ?? []) {
-      if (Number.isFinite(item.value) && Number.isFinite(item.limit))
-        deficits[name + " " + item.name] = item.value - Math.max(item.limit, item.baseline ?? 0);
-    }
-    for (const [metric, budget] of Object.entries(data?.budgets ?? {})) {
-      const observed = data.metrics?.[metric];
-      if (Number.isFinite(observed) && observed > budget) deficits[name + " " + metric] = observed - budget;
-    }
+function boundRefusal(task, report, evidence) {
+  return !["PASS", "CANCELLED"].includes(evidence.status) && report.status === evidence.status &&
+    report.receiptHash === digest(JSON.stringify(evidence)) && evidence.task === task.id &&
+    evidence.baselineHash === task.baselineHash && evidence.verificationContext === verificationContext(task) &&
+    JSON.stringify(evidence.policy) === JSON.stringify(task.policy);
+}
+
+// Collection independently binds owner, checkout and budget; validate only the refusal.
+export async function validateInputPause(task, report, signal) {
+  const evidence = await read(report.receipt);
+  if (report.status !== "NOT VERIFIED" || !boundRefusal(task, report, evidence) || signal?.aborted) return false;
+  const pause = evidence.checks.find(c => c.name === "verification" && c.status === "NOT VERIFIED" &&
+    (c.requalification || c.restartRequired));
+  if (!pause || !report.failures.some(c => c.name === pause.name && c.status === pause.status &&
+      c.requalification === pause.requalification && c.restartRequired === pause.restartRequired)) return false;
+  try { await verifyToolInputs(task, {signal}); }
+  catch (error) {
+    return !signal?.aborted && (error.requalification ?? null) === (pause.requalification ?? null) &&
+      error.restartRequired === pause.restartRequired;
   }
-  return deficits;
+  return false;
 }
+
+// Prior versions dropped the structured digest from verification exceptions.
+// Never infer the requested operator action from the old diagnostic.
+export async function probeLegacyInputs(task, report, signal) {
+  if (signal?.aborted || !report?.receiptHash || ["PASS", "CANCELLED"].includes(report.status) ||
+      !task.receipts?.includes(report.receipt) || dirname(report.receipt) !== task.directory) return;
+  const evidence = await read(report.receipt);
+  if (!boundRefusal(task, report, evidence) || !evidence.checks.some(c =>
+    c.name === "verification" && c.status === "NOT VERIFIED" && !("requalification" in c) && !c.restartRequired)) return;
+  const identity = toolIdentity(task.tools);
+  if (task.legacyInputProbe?.hash === report.receiptHash && task.legacyInputProbe.identity === identity)
+    return task.legacyInputProbe.report;
+  let fresh;
+  try { await verifyToolInputs(task, {signal}); }
+  catch (error) {
+    if (signal?.aborted) throw error;
+    if (error.requalification || error.restartRequired) fresh = await inputPauseReceipt(task, error, signal);
+  }
+  task.legacyInputProbe = {hash:report.receiptHash, identity, report:fresh};
+  await persist(task);
+  return fresh;
+}
+

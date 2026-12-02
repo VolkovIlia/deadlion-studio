@@ -29,7 +29,14 @@ Commits happen only on user request via `/deadlion:commit`.
 
 ## Autonomous OMP workflow
 
-Run the chosen stages in one engineering mission. Use `Status: active` for working artifacts after checking them against the request, existing contracts and available evidence. Diagnose and revise technical artifacts in the agent loop. For a multi-stage campaign, start the verified DAG with the `deadlion_verify` campaign action. Return failed checks to implementation and continue ready independent work. Deliver the checked result and receipts for human review.
+1. Inspect `/deadlion status` in the original checkout and OMP session. Resume the **campaign**, not the last task in chat history.
+2. Preflight the plan against the pinned checks. `/deadlion setup` proposes argv, working directories and scopes; discovery does not approve execution. Report missing checks before editing.
+3. Start `deadlion_verify` with `action=campaign` and the project-relative plan path. Keep the original baseline. Use `Status: active` for technical artifacts you have checked; revise them without waiting for document-by-document approval.
+4. Work only on the ready milestone selected by the controller. Run `deadlion_verify`; use its campaign ID, reason, receipt scope and next action. Repair a failed application check, wait for the operator or continue an independent node **as instructed by that result**.
+5. A pending operation belongs to the controller. Leave the checkout unchanged while it collects. A restart reopens the same session; a requalification challenge needs the operator, not another code change.
+6. Deliver milestone receipts and the final receipt for the current bytes. An unchanged checkout, baseline capture or checked plan box is not evidence of implementation. State external acceptance separately.
+
+Technical autonomy does not authorize a new policy, changed oracle, release or work outside the approved scope.
 
 ## Interactive review procedure
 
@@ -56,8 +63,7 @@ Apply in order; combine all that match.
 
 ## Answering "what next?"
 
-Report the listing as a checklist: each stage, its file, and `missing | draft | approved`
-(for plan: `k/n tasks done`). Name the single next action and the command to run it.
+In OMP, report the controller's next action and its evidence. In interactive review, report each document as `missing | draft | approved`, then name the next stage.
 
 ## Rules
 

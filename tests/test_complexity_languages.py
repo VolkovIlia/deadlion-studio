@@ -6,6 +6,8 @@ import subprocess
 import sys
 
 import pytest
+from native_growth_cases import LANGS, OPS, observe
+from rust_growth_cases import test_rust_recursion_boundary
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/deadlion/skills/performance/scripts"
 
@@ -34,3 +36,24 @@ def test_growth_witness_metadata(tmp_path, suffix, code, rule):
     rows = json.loads(run.stdout)["diagnostics"]
     assert any(r["rule"] == rule and r["growth"]["dimension"] == "n" and
                r["growth"]["reviewRequired"] and r["category"] == "algorithmic" for r in rows), rows
+
+
+@pytest.fixture(scope="module")
+def native_growth(tmp_path_factory):
+    assert shutil.which("ast-grep"), "native growth acceptance requires ast-grep"
+    return observe(SCRIPTS, tmp_path_factory.mktemp("native_growth"))
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("family", OPS)
+def test_native_growth_cell(native_growth, lang, family):
+    errors = []
+    cases = [(variant, positive, rows) for language, group, variant, positive, rows in native_growth
+             if (language, group) == (lang, family)]
+    assert {positive for _, positive, _ in cases} == {True, False}
+    for variant, positive, rows in cases:
+        matched = any(row["operation"] == OPS[family] and row["dimension"] == "width" and
+                      (family != "allocation" or row.get("resource") == "memory") for row in rows)
+        if (positive and not matched) or (not positive and rows):
+            errors.append(("FN" if positive else "FP", variant, rows))
+    assert not errors, errors

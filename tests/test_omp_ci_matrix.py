@@ -18,13 +18,16 @@ def test_future_stable_release_is_automatically_selected():
     future = [row for row in rows if row["version"] == "99.0.0"]
     assert {row["scenario"] for row in future} == set(m.SCENARIOS)
     assert all(row["extended"] and row["sha256"] == "a"*64 for row in future)
-    assert len(rows) == 54
+    expected_versions = {"99.0.0", "19.4.0", "19.3.0", "19.2.1", "19.2.0"}
+    for scenario in ("requalify_smoke", "autonomy_smoke", "marketplace_upgrade_smoke"):
+        assert {r["version"] for r in rows if r["scenario"] == scenario} == expected_versions
     assert m.matrix(release(), latest_only=True)["include"] == future
 
 
 def test_duplicate_legacy_release_is_not_added_twice():
     rows = m.matrix(release("19.4.0",m.LEGACY["19.4.0"]))["include"]
-    assert len(rows) == 42
+    assert {r["version"] for r in rows} == set(m.LEGACY)
+    assert {r["scenario"] for r in rows if r["version"] == "19.4.0"} == set(m.SCENARIOS)
     assert len({(r["version"],r["scenario"]) for r in rows}) == len(rows)
 
 

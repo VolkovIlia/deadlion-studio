@@ -3,21 +3,20 @@ import { exhausted, limit } from "./execution.mjs";
 import { continueAfterFailure } from "./mission.mjs";
 import { recoveryContinuation, recoveryDecision, recoveryMessage } from "./recovery.mjs";
 import { outcome } from "./task-input.mjs";
+import { pauseForOperator } from "./approval-wait.mjs";
 
 async function stop(controller, task, event, ctx, canContinue, reason) {
   task.state = event.signal?.aborted ? "CANCELLED" : "INCOMPLETE";
   delete task.recovery?.pending;
   const next = canContinue && await continueAfterFailure(controller, task, ctx, reason, controller.signal(ctx, event.signal));
-  await outcome(task, ctx);
+  if (controller.campaigns.has(controller.session(ctx))) return;
   if (next) return { decision: "block", reason: next };
+  await outcome(task, ctx);
 }
 
 export async function correction(controller, task, event, ctx) {
+  if (await pauseForOperator(task, task.last, ctx)) return;
   const canContinue = !event.signal?.aborted && !exhausted(task);
-  if (canContinue && task.last.failures?.some(check => check.restartRequired)) {
-    task.state = "AWAITING_RESTART";
-    return outcome(task, ctx);
-  }
   const recovery = recoveryDecision(task, task.last, { dispatch: false });
   if (!canContinue || task.corrections >= limit(task.maxCorrections) ||
       recovery.cycle || recovery.strategy === "DEFER")

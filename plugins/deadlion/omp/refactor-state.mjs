@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { changes, digest, inventory, read, save, snapshot } from "./evidence.mjs";
+import { changes, digest, inventory, read, save, snapshot, stateHome } from "./evidence.mjs";
+import { execute } from "./process.mjs";
 import { executionSnapshot, migrateExecution } from "./execution.mjs";
 import { blockerInputs } from "./blocker-inputs.mjs";
 import { assertRestoreProgress, captureEntries, checkRestoreTemps, loadCheckpointBytes, materialize,
@@ -12,6 +13,33 @@ import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 
 export const state = directory => join(directory, "plan-state.json");
 export const reservation = directory => join(directory, "active.json");
+
+export async function campaignWorkspace(cwd) {
+  const where = await execute(["git", "rev-parse", "--show-toplevel"], { cwd, timeout: 2000 });
+  if (where.code) throw new Error("Refactoring requires a Git worktree");
+  const root = await realpath(where.stdout.trimEnd());
+  return { root, directory: join(stateHome(), "refactoring", digest(root)) };
+}
+
+export async function activeRefactor(cwd) {
+  const workspace = await campaignWorkspace(cwd);
+  return { ...workspace, current: await optional(state(workspace.directory)) };
+}
+
+export function campaignAuthorized(ctx, current) {
+  const session = ctx.sessionManager?.getSessionId();
+  return Boolean(session && current.selection?.session === session &&
+    ["campaign", "run", "legacy"].includes(current.selection.kind));
+}
+
+export function assertCampaignSelection(ctx, directory, current, expected, autonomous) {
+  if (expected && (expected.campaign !== current.id || expected.directory !== directory ||
+      expected.revision !== current.revision || expected.checkpoint !== current.checkpoint ||
+      expected.planHash !== current.planHash))
+    throw new Error("Campaign selection changed; inspect the current campaign before proceeding");
+  if (autonomous && !campaignAuthorized(ctx, current))
+    throw new Error("This OMP session is not authorized to run the campaign; use /deadlion refactor run");
+}
 
 export async function optional(path) {
   return read(path).catch(error => {
@@ -59,13 +87,20 @@ export async function ownerAlive(owner) {
   return Boolean(current.start && current.start === owner.start && current.boot === owner.boot);
 }
 
+export function matchesReservation(current, active, task) {
+  const row = task.refactor;
+  return Boolean(active) && active.id === row.id && active.task === task.id && active.checkpoint === task.baselineHash &&
+    current.id === row.campaign && current.root === task.root && current.checkpoint === task.baselineHash &&
+    current.status === "ACTIVE" && current.planHash === row.planHash &&
+    (row.revision === undefined || row.revision === current.revision);
+}
+
 export async function activateMilestone(ctx, task) {
-  const { directory, campaign } = task.refactor;
+  const { directory } = task.refactor;
   await withCampaignLock(directory, async () => {
     const current = await read(state(directory));
-    const active = await read(reservation(directory));
-    if (current.id !== campaign || current.status !== "ACTIVE" || current.planHash !== task.refactor.planHash ||
-        active.task !== task.id || active.checkpoint !== task.baselineHash)
+    const active = await optional(reservation(directory));
+    if (!matchesReservation(current, active, task))
       throw new Error("Milestone reservation is no longer current");
     if (active.session !== ctx.sessionManager?.getSessionId())
       throw new Error("Resume the OMP session that owns this milestone");
@@ -132,14 +167,7 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
     const changed = changes(before, tree);
     if (await ownerAlive(active.owner))
       throw new Error("The milestone owner is running. Stop the verification before changing its reservation.");
-    if (current.pendingRestore) {
-      if (operation === "cancel") throw new Error("A restoration is pending; recover it before cancelling.");
-      if (active.session !== ctx.sessionManager?.getSessionId())
-        throw new Error("Open the owning OMP session to recover the restoration");
-      const task = await loadReservedTask(ctx, join(dirname(dirname(directory)), active.task), active.task);
-      await resumeDeferral(task, current, active);
-      return "Interrupted restoration finished. The milestone is deferred; run /deadlion refactor run.";
-    }
+    if (current.pendingRestore) return recoverDeferral(ctx, directory, current, active, operation);
     if (finishedDeferral(current, active)) {
       await unlink(reservation(directory));
       return "Recovered completed deferral. The verified checkpoint is retained.";
@@ -154,10 +182,8 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
     if (conflict) throw new Error("Reservation belongs to a different checkpoint. Cancel it and review the changes.");
     if (active.session !== ctx.sessionManager?.getSessionId())
       throw new Error("Open the owning OMP session to recover it, or cancel its reservation");
-    if (!/^[a-f0-9-]{36}$/.test(active.task ?? "")) throw new Error("Invalid saved task identity");
-    const task = await read(join(dirname(dirname(directory)), active.task, "task.json"));
-    if (task.id !== active.task || task.baselineHash !== current.checkpoint || task.refactor?.campaign !== current.id)
-      throw new Error("Saved task is inconsistent. Cancel the reservation and review the checkout.");
+    const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
+    if (!matchesReservation(current, active, task)) throw new Error("Saved task is inconsistent. Review the checkout.");
     await recordRecovery(directory, active, changed, operation, current.checkpoint, tree);
     await save(reservation(directory), { ...active, owner: null, status: "PAUSED" });
     select("recover " + active.task);
@@ -165,9 +191,21 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
   });
 }
 
+async function recoverDeferral(ctx, directory, current, active, operation) {
+  if (operation === "cancel") throw new Error("A restoration is pending; recover it before cancelling.");
+  if (active.session !== ctx.sessionManager?.getSessionId())
+    throw new Error("Open the owning OMP session to recover the restoration");
+  const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
+  if (task.refactor.directory !== directory || !matchesReservation(current, active, task))
+    throw new Error("Restoration reservation no longer matches the saved attempt");
+  await resumeDeferral(task, current, active);
+  return "Interrupted restoration finished. The milestone is deferred; run /deadlion refactor run.";
+}
+
 async function cancelReservation(directory, current, active, paths, tree) {
   current.milestones ??= {};
   current.milestones[active.id] = "CANCELLED";
+  (current.retired ??= {})[active.task] = active.id;
   const saved = /^[a-f0-9-]{36}$/.test(active.task ?? "") &&
     await optional(join(dirname(dirname(directory)), active.task, "task.json")).catch(() => undefined);
   if (saved?.id === active.task && saved.refactor?.campaign === current.id)
@@ -230,6 +268,7 @@ async function commitDeferral(task, current, record) {
   if (current.reapplied) delete current.reapplied[id];
   current.milestones ??= {};
   current.milestones[id] = "DEFERRED";
+  (current.retired ??= {})[task.id] = id;
   current.execution = record.execution;
   current.blockers ??= {};
   current.blockers[id] = { record: record.record, task: task.id, ...record.blocker };
@@ -244,14 +283,9 @@ async function commitDeferral(task, current, record) {
 }
 
 async function resumeDeferral(task, current, active) {
-  const { directory, id, campaign } = task.refactor;
+  const { directory, id } = task.refactor;
   const journal = current.pendingRestore;
-  if (!journal || journal.task !== task.id || journal.milestone !== id ||
-      current.id !== campaign || active.task !== task.id || journal.checkpoint !== current.checkpoint ||
-      task.baselineHash !== current.checkpoint || !current.candidates?.[id]?.includes(journal.bundle) ||
-      task.policy.isolatedCheckout !== task.root || current.root !== task.root ||
-      !/^[a-f0-9-]{36}$/.test(journal.token) ||
-      !/^deferrals\/[a-f0-9-]{36}\.json$/.test(journal.record))
+  if (!validJournal(task, current, active, journal))
     throw new Error("Restoration journal identity or isolated checkout approval changed");
   const base = await loadCheckpointBytes(task.directory, current.checkpoint);
   const { manifest } = await readBundle(journal.bundle);
@@ -267,12 +301,21 @@ async function resumeDeferral(task, current, active) {
   return commitDeferral(task, current, journal);
 }
 
+function validJournal(task, current, active, journal) {
+  const { id, campaign } = task.refactor;
+  return journal && journal.task === task.id && journal.milestone === id && current.id === campaign &&
+    active.task === task.id && journal.checkpoint === current.checkpoint && task.baselineHash === current.checkpoint &&
+    current.candidates?.[id]?.includes(journal.bundle) && task.policy.isolatedCheckout === task.root &&
+    current.root === task.root && /^[a-f0-9-]{36}$/.test(journal.token) &&
+    /^deferrals\/[a-f0-9-]{36}\.json$/.test(journal.record);
+}
+
 export async function deferMilestone(task, reason, ctx) {
-  const { directory, id, campaign } = task.refactor;
+  const { directory } = task.refactor;
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory));
     const active = await read(reservation(directory));
-    if (active.task !== task.id || current.id !== campaign || current.checkpoint !== task.baselineHash ||
+    if (!matchesReservation(current, active, task) ||
         active.session !== ctx.sessionManager?.getSessionId() || active.owner?.pid !== process.pid)
       throw new Error("Milestone reservation changed");
     if (current.pendingRestore) return resumeDeferral(task, current, active);
@@ -288,33 +331,37 @@ export async function deferMilestone(task, reason, ctx) {
       blocker: blockerInputs(task, tree, evidence, observed.tools)};
     if (digest(JSON.stringify(tree)) === current.checkpoint)
       return commitDeferral(task, current, record);
-    const base = await loadCheckpointBytes(task.directory, current.checkpoint);
-    const dirty = changes(base.tree, tree);
-    const scope = task.refactor.step.scope ?? [];
-    const owned = dirty.filter(path => scope.some(entry => contains(entry, path)));
-    const foreign = dirty.filter(path => !owned.includes(path));
-    if (foreign.length)
-      throw new Error("Ambiguous ownership: unverified changes outside milestone scope: " +
-        foreign.slice(0, 5).join(", "));
-    const captured = await captureEntries(task.root, tree, owned);
-    const bundle = join(directory, "candidates", randomUUID());
-    await saveBundle(bundle, { schema: 1, milestone: id, task: task.id, checkpoint: current.checkpoint,
-      base: base.tree, candidate: tree, paths: owned, entries: captured.entries }, captured.blobs);
-    await readBundle(bundle);
-    current.candidates ??= {};
-    (current.candidates[id] ??= []).push(bundle);
-    await saveDurable(state(directory), current);
-    if (task.policy.isolatedCheckout !== task.root)
-      throw new Error("Candidate preserved at " + bundle + "; shared checkout requires an operator-owned isolatedCheckout policy before automatic rollback");
-    assertRestoreProgress(tree, base.tree, await snapshot(task.root), owned);
-    const token = randomUUID();
-    const entries = owned.map(path => base.entries.find(entry => entry.path === path) ?? {path,kind:"deleted"});
-    await checkRestoreTemps(task.root, entries, token);
-    current.pendingRestore = {...record, token, task:task.id, milestone:id, bundle,
-      checkpoint:current.checkpoint, source:digest(JSON.stringify(tree))};
-    await saveDurable(state(directory), current);
-    return resumeDeferral(task, current, active);
+    return preserveCandidate(task, current, active, tree, record);
   });
+}
+
+async function preserveCandidate(task, current, active, tree, record) {
+  const { directory, id } = task.refactor;
+  const base = await loadCheckpointBytes(task.directory, current.checkpoint);
+  const dirty = changes(base.tree, tree);
+  const scope = task.refactor.step.scope;
+  const foreign = dirty.filter(path => !scope.some(entry => contains(entry, path)));
+  if (foreign.length)
+    throw new Error("Ambiguous ownership: unverified changes outside milestone scope: " +
+      foreign.slice(0, 5).join(", "));
+  const captured = await captureEntries(task.root, tree, dirty);
+  const bundle = join(directory, "candidates", randomUUID());
+  await saveBundle(bundle, { schema: 1, milestone: id, task: task.id, checkpoint: current.checkpoint,
+    base: base.tree, candidate: tree, paths: dirty, entries: captured.entries }, captured.blobs);
+  await readBundle(bundle);
+  current.candidates ??= {};
+  (current.candidates[id] ??= []).push(bundle);
+  await saveDurable(state(directory), current);
+  if (task.policy.isolatedCheckout !== task.root)
+    throw new Error("Candidate preserved at " + bundle + "; shared checkout requires an operator-owned isolatedCheckout policy before automatic rollback");
+  assertRestoreProgress(tree, base.tree, await snapshot(task.root), dirty);
+  const token = randomUUID();
+  const entries = dirty.map(path => base.entries.find(entry => entry.path === path) ?? {path,kind:"deleted"});
+  await checkRestoreTemps(task.root, entries, token);
+  current.pendingRestore = {...record, token, task:task.id, milestone:id, bundle,
+    checkpoint:current.checkpoint, source:digest(JSON.stringify(tree))};
+  await saveDurable(state(directory), current);
+  return resumeDeferral(task, current, active);
 }
 
 export async function saveMissionBudget(task, change) {

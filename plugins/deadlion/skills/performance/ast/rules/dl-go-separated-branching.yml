@@ -1,0 +1,30 @@
+id: dl-go-separated-branching
+language: Go
+severity: warning
+message: Adjacent self calls both decrease the same input parameter by a constant.
+rule:
+  kind: expression_statement
+  has:
+    pattern: $F($N - $A)
+  precedes:
+    kind: expression_statement
+    has:
+      pattern: $F($N - $B)
+  inside:
+    kind: statement_list
+    inside:
+      kind: block
+      inside:
+        matches:
+          go-unary-function:
+            Name:
+              pattern: $F
+            Param:
+              pattern: $N
+constraints:
+  N:
+    regex: ^[a-zA-Z_][a-zA-Z_0-9]*$
+  A:
+    regex: ^[1-9][0-9]*$
+  B:
+    regex: ^[1-9][0-9]*$

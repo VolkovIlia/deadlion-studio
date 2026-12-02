@@ -1,0 +1,25 @@
+id: dl-js-remaining-choice-loop
+language: JavaScript
+severity: warning
+message: Each choice in the remaining prefix makes a direct recursive call on one fewer element.
+rule:
+  kind: expression_statement
+  has:
+    pattern: $F($N - 1)
+  inside:
+    kind: statement_block
+    inside:
+      pattern: for (let $I = 0; $I < $N; $I++) { $$$ }
+      matches: js-uninterrupted-loop
+      inside:
+        kind: statement_block
+        inside:
+          matches:
+            js-unary-function:
+              Name:
+                pattern: $F
+              Param:
+                pattern: $N
+constraints:
+  N:
+    regex: ^[a-zA-Z_][a-zA-Z_0-9]*$

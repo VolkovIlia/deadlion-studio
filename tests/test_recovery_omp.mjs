@@ -87,6 +87,50 @@ test("a verifier core change still requires operator requalification", async t =
   assert.equal(task.inputRevisions, undefined);
 });
 
+test("an input challenge survives Continue and restart without dispatching repair", async t => {
+  const ctx = await structuralFixture(t);
+  const branch = [];
+  ctx.sessionManager = { getSessionId: () => "owner", getBranch: () => branch };
+  const pi = { appendEntry(customType, data) { branch.push({type:"custom", customType, data}); } };
+  const controller = new EngineeringSession(pi);
+  const task = await controller.createTask(ctx, "Fix module.");
+  task.tools.core = "previous-core";
+  await save(join(task.directory, "task.json"), task);
+  controller.tasks.set("owner", task);
+  const baseline = task.baselineHash;
+  const report = await controller.fullCheck(task);
+  assert.equal(task.state, "AWAITING_APPROVAL");
+  const challenge = report.failures.find(check => check.requalification)?.requalification;
+  assert.match(challenge, /^[0-9a-f]{64}$/);
+  for (const session of [controller, new EngineeringSession(pi)]) {
+    const response = await session.before_agent_start({prompt:"Continue, I approve"}, ctx);
+    assert.match(response.message.content, /AWAITING_APPROVAL · NOT VERIFIED/);
+    assert.equal(response.message.content.split("/deadlion requalify ").length, 2);
+    assert.equal(await session.session_stop({}, ctx), undefined);
+    assert.equal((await session.tool_call({toolName:"write",input:{}}, ctx))?.block, true);
+    const saved = await read(join(task.directory, "task.json"));
+    assert.deepEqual(saved.receipts, [report.receipt]);
+    assert.equal(saved.state, "AWAITING_APPROVAL");
+    assert.equal(saved.baselineHash, baseline);
+    assert.equal(saved.corrections, 0);
+    assert.equal(saved.recovery?.pending, undefined);
+    await session.session_shutdown({}, ctx);
+  }
+});
+
+test("unchanged implementation is not delivered as a verified change", async t => {
+  const ctx = await structuralFixture(t);
+  const c = new EngineeringSession({});
+  const task = await openTask(ctx, "Implement the requested revision");
+  c.tasks.set(ctx.cwd, task);
+  await c.session_stop({}, ctx);
+  assert.notEqual(task.state, "VERIFIED");
+  assert.equal(task.last.receiptScope.kind, "UNCHANGED_CHECKOUT");
+  assert.equal(task.last.executedRequiredChecks, 0);
+  assert.deepEqual(task.last.coveredPaths, []);
+  assert.deepEqual(task.last.uncoveredPaths, []);
+});
+
 test("a replaced verifier directory asks for a restart instead of a Python error", () => {
   assert.equal(missingVerifier({ code: 1,
     stderr: `python3: can't open file '${pluginDir}/capabilities.py': [Errno 2] No such file or directory\n` }), true);
@@ -260,6 +304,12 @@ test("missing check inputs are recorded relative to the check working directory"
 
 test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
   const ctx = await structuralFixture(t);
+  const approved = join(process.env.XDG_STATE_HOME, "..", "scan-policy.json");
+  const previous = process.env.DL_ENGINEERING_POLICY;
+  await writeFile(approved, JSON.stringify({ testsScope: ["module.py"], tests: ["python3", "-I", "-c",
+    "from pathlib import Path; assert 'answer' in Path('module.py').read_text()"] }));
+  process.env.DL_ENGINEERING_POLICY = approved;
+  t.after(() => { if (previous === undefined) delete process.env.DL_ENGINEERING_POLICY; else process.env.DL_ENGINEERING_POLICY = previous; });
   const task = await openTask(ctx, "Refactor module.");
   task.policy.operationSeconds = 42;
   const timeouts = [];

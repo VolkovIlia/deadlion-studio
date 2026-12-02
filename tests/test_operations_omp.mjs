@@ -8,6 +8,9 @@ import test from "node:test";
 import { collectOperation, operationStatus, parkOperation, restoreCompletedOperation, startOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { cancelOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { registerVerifier } from "../plugins/deadlion/omp/task-verification.mjs";
+import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
+import { openTask } from "../plugins/deadlion/omp/evidence.mjs";
+import { verify } from "../plugins/deadlion/omp/gate.mjs";
 
 async function workspace(t) {
   const root = await mkdtemp(join(tmpdir(), "dl-operation-"));
@@ -280,4 +283,39 @@ test("rejected collected result is retired and same session can start again",asy
   assert.equal(await restoreCompletedOperation(task),undefined);
   const next=await startOperation(task,async()=>({status:"PASS",receipt:"new.json"}));
   assert.equal((await collectOperation(task,next.id,async()=>true)).receipt,"new.json");
+});
+
+for (const route of ["stop", "operator"]) test(`pending job is collected by ${route} without shell access`, async t => {
+  const { root } = await workspace(t);
+  const ctx = { cwd:root, sessionManager:{getSessionId:() => "owner", getBranch:() => []} };
+  const c = new EngineeringSession({});
+  const task = await openTask(ctx, "Summarize without changing files");
+  c.tasks.set("owner", task);
+  let release, runs = 0;
+  const barrier = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  const job = await startOperation(task, async signal => {
+    runs++;
+    await barrier;
+    return verify(task, signal);
+  }, undefined, "verification", "owner");
+  for (const toolName of ["bash", "eval", "write"]) {
+    assert.equal((await c.tool_call({toolName,input:{}}, ctx))?.block, true, toolName);
+  }
+  if (route === "operator") {
+    const status = await c.transition("operation status " + job.id, ctx);
+    assert.equal(status.operation.id, job.id);
+    c.tasks.set("other", task);
+    await assert.rejects(c.transition("operation collect " + job.id, {...ctx,
+      sessionManager:{getSessionId:() => "other", getBranch:() => []}}), /owning session/);
+  }
+  release();
+  if (route === "stop") assert.equal(await c.session_stop({}, ctx), undefined);
+  else assert.equal((await c.transition("operation collect " + job.id, ctx)).status, "PASS");
+  assert.equal(task.state, "VERIFIED");
+  assert.ok(task.lastOperation.collected);
+  const repeated = await c.transition("operation collect " + job.id, ctx);
+  assert.equal(repeated.operation.state, "ALREADY_COLLECTED");
+  assert.equal(runs, 1);
+  assert.deepEqual(task.receipts, [task.last.receipt]);
 });

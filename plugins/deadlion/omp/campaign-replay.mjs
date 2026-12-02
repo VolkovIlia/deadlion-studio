@@ -1,0 +1,263 @@
+import { join } from "node:path";
+import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
+import { reconsiderDeferredLocked } from "./deferred-inputs.mjs";
+import { planSource } from "./refactor-plan.mjs";
+import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
+import { campaignAuthorized, campaignWorkspace, checkpoint, loadReservedTask, optional, ownerAlive,
+  readyMilestones, reservation, state, withCampaignLock } from "./refactor-state.mjs";
+
+const status = "/deadlion refactor status";
+const run = "/deadlion refactor run";
+const recover = "/deadlion refactor recover";
+const stop = (kind, reason, action = status) => ({ kind, reason, action });
+const corrupt = reason => stop("corrupt", "Campaign integrity error: " + reason);
+
+function reference(input) {
+  if (input?.refactor) return input.refactor;
+  if (input?.refactorFinal) return { campaign: input.missionId, directory: input.refactorFinal };
+  if (input?.campaign) return input;
+}
+
+function selection(current, directory) {
+  return { campaign: current.id, directory, revision: current.revision, planHash: current.planHash,
+    checkpoint: current.checkpoint, goal: current.goal };
+}
+
+function alreadyReleased(current, task) {
+  const id = task?.refactor?.id;
+  if (!id) return true;
+  if (current.results[id]?.task === task.id || current.retired?.[task.id] === id) return true;
+  const blocker = current.blockers?.[id];
+  // Before blocker records existed, DEFERRED was the only durable release marker.
+  return current.milestones?.[id] === "DEFERRED" && (!blocker || blocker.task === task.id);
+}
+
+function legacyOwner(ctx, current, task, active) {
+  const session = ctx.sessionManager?.getSessionId();
+  if (current.selection || !session || task?.autonomous !== true || task.refactor?.campaign !== current.id ||
+      task.cwd !== ctx.cwd || task.root !== current.root || task.directory !== join(stateHome(), task.id)) return false;
+  return task.refactor.session === session || active?.task === task.id && active.id === task.refactor.id && active.session === session;
+}
+
+async function planProblem(current) {
+  if (digest(JSON.stringify(current.steps)) !== current.planHash)
+    throw new Error("Registered milestone graph does not match its fingerprint");
+  let spec;
+  try { spec = await planSource(current.root, current.path); }
+  catch (error) {
+    const reason = error.code === "ENOENT" ? "file missing" : error.message;
+    return `Registered plan ${current.path} is unavailable or invalid: ${reason}`;
+  }
+  if (spec.planHash !== current.planHash || spec.text !== current.text)
+    return `Working plan ${current.path} differs from registered revision ${current.revision}: ${planDelta(current.steps, spec.steps)}`;
+}
+
+function planDelta(before, after) {
+  const added = Object.keys(after).filter(id => !Object.hasOwn(before, id));
+  const removed = Object.keys(before).filter(id => !Object.hasOwn(after, id));
+  const changed = Object.keys(before).filter(id => Object.hasOwn(after, id) && JSON.stringify(before[id]) !== JSON.stringify(after[id]));
+  return [["added", added], ["removed", removed], ["changed", changed]]
+    .filter(([, ids]) => ids.length).map(([kind, ids]) => `${kind}: ${ids.join(", ")}`).join("; ") || "plan text changed";
+}
+
+async function checkoutState(current, directory, signal, planIssue) {
+  const tree = await snapshot(current.root, { signal });
+  const source = digest(JSON.stringify(tree));
+  const applied = Object.values(current.reapplied ?? {}).find(row => row.status === "APPLIED" &&
+    row.checkpoint === current.checkpoint && row.source === source);
+  const prior = await checkpoint(directory, current);
+  if (!planIssue && (source === current.checkpoint || applied)) return { tree };
+  const paths = changes(prior, tree);
+  const reason = [planIssue, `Checkout differs from verified checkpoint ${current.checkpoint}: ${paths.length} changed paths`]
+    .filter(Boolean).join(". ");
+  return { ...stop("diverged", reason, "Review the diff against the registered plan and checkpoint before changing the campaign."), paths };
+}
+
+function obsoleteReservation(current, active) {
+  return current.results[active.id]?.task === active.task ||
+    current.milestones?.[active.id] === "DEFERRED" && current.blockers?.[active.id]?.task === active.task;
+}
+
+async function reserved(ctx, current, directory, input, active) {
+  const session = ctx.sessionManager?.getSessionId();
+  const live = await ownerAlive(active.owner);
+  if (!session || active.session !== session || live && active.owner.pid !== process.pid)
+    return { ...stop("foreign", `Milestone ${active.id} is reserved by another OMP session or process.`,
+      "Resume the owning OMP session after its current process stops."), milestone: active.id };
+  if (current.pendingRestore)
+    return { ...stop("restore", `Interrupted restoration of ${active.id}; its checkout is not available for handoff.`, recover), milestone: active.id };
+  if (obsoleteReservation(current, active))
+    return { ...stop("obsolete", `Reservation for ${active.id} outlived the recorded attempt.`, recover), milestone: active.id };
+  if (current.results[active.id]) return corrupt("reserved milestone has a result from another attempt");
+  if (current.status !== "ACTIVE") return stop("waiting", "Campaign is " + current.status, "/deadlion refactor resume");
+  const planIssue = await planProblem(current);
+  if (planIssue) return stop("diverged", planIssue, "Review the working plan against its registered revision.");
+  if (input?.refactor && input.id !== active.task && !alreadyReleased(current, input))
+    return corrupt("reservation does not match the selected attempt");
+  const task = input?.id === active.task && input.refactor ? input :
+    await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
+  return validateReserved(ctx, current, directory, active, task);
+}
+
+function validateReserved(ctx, current, directory, active, task) {
+  const row = task.refactor;
+  if (task.cwd !== ctx.cwd || task.root !== current.root || task.directory !== join(stateHome(), active.task) ||
+      row.campaign !== current.id || row.directory !== directory || row.id !== active.id ||
+      row.revision !== undefined && row.revision !== current.revision || row.planHash !== current.planHash ||
+      active.checkpoint !== current.checkpoint || task.baselineHash !== current.checkpoint ||
+      JSON.stringify(row.step) !== JSON.stringify(current.steps[row.id]))
+    return corrupt("reserved milestone, plan revision or checkpoint changed");
+  return { kind: "active", milestone: row.id, task };
+}
+
+async function waiting(current, preferred, directory) {
+  const unfinished = Object.values(current.steps).filter(step => !current.results[step.id]);
+  const blocked = unfinished.find(step => step.id === preferred && current.milestones?.[preferred] === "DEFERRED") ??
+    unfinished.find(step => current.milestones?.[step.id] === "DEFERRED") ?? unfinished[0];
+  const id = blocked.id;
+  const dependencies = unfinished.filter(step => step.depends.some(dep => !current.results[dep]))
+    .map(step => step.id + " waits for " + step.depends.filter(dep => !current.results[dep]).join(", "));
+  const stage = current.milestones?.[id] ?? "waiting";
+  const action = stage === "DEFERRED" ? "/deadlion refactor retry " + id : status;
+  const reason = stage === "DEFERRED" ? await deferredReason(current.blockers?.[id], id, directory) : stage;
+  return { ...stop("waiting", `${id}: ${reason}; no independent milestone is ready.`, action), milestone: id, dependencies };
+}
+
+async function deferredReason(blocker, id, directory) {
+  if (!blocker?.record) return "deferred without recorded blocker inputs";
+  if (!/^deferrals\/[a-f0-9-]{36}\.json$/.test(blocker.record)) throw new Error("Invalid deferral record");
+  const record = await read(join(directory, blocker.record));
+  if (record.milestone !== id || record.task !== blocker.task) throw new Error("Deferral record identity changed");
+  return "DEFERRED: " + record.reason;
+}
+
+async function released(ctx, current, directory, input, authorized, signal, reconsider) {
+  if (current.pendingRestore) return corrupt("pending restoration has no milestone reservation");
+  if (!alreadyReleased(current, input))
+    return corrupt(`missing reservation for active milestone ${input.refactor.id}`);
+  const checkout = await checkoutState(current, directory, signal, await planProblem(current));
+  if (!checkout.tree) return checkout;
+  if (current.status === "COMPLETED") return stop("completed", "Campaign has recorded its final comparison.", "/deadlion refactor report");
+  if (current.status !== "ACTIVE") return stop("waiting", "Campaign is " + current.status,
+    current.status === "PAUSED" ? "/deadlion refactor resume" : status);
+  if (reconsider && authorized) await reconsiderDeferredLocked(current, directory, current.root, signal, checkout.tree);
+  const ready = readyMilestones(current);
+  const proof = await campaignPreflight(current, directory, ready, checkout.tree, signal);
+  const first = proof.eligible[0];
+  if (!first && proof.missing.length)
+    return { ...stop("waiting", proof.missing.join("\n"), proof.action), milestone: ready[0].id };
+  const finished = Object.keys(current.steps).every(id => Object.hasOwn(current.results, id));
+  if (!first && !finished) return waiting(current, input?.refactor?.id, directory);
+  if (!authorized) return { ...stop("waiting", "This session has no authorization to run the campaign.", run), milestone: first?.id };
+  if (input?.refactorFinal) return validateFinal(ctx, current, input, finished);
+  return first ? { kind: "ready", milestone: first.id } : { kind: "final" };
+}
+
+async function validateFinal(ctx, current, task, finished) {
+  const origin = await read(join(task.refactorFinal, "global.json"));
+  if (task.directory !== origin.baselineTask || task.directory !== join(stateHome(), task.id) ||
+      origin.source !== current.baseline || task.finalSession && task.finalSession !== ctx.sessionManager?.getSessionId())
+    return corrupt("saved final comparison belongs to a different task or session");
+  if (!finished || task.finalCheckpoint !== current.checkpoint || task.finalPlanHash !== current.planHash ||
+      task.finalRevision !== undefined && task.finalRevision !== current.revision || task.root !== current.root ||
+      task.cwd !== ctx.cwd || task.baselineHash !== current.baseline) return corrupt("saved final task no longer matches the campaign");
+  return { kind: "active", task };
+}
+
+export async function classifyCampaign(ctx, input, signal, { reconsider = true } = {}) {
+  const ref = reference(input);
+  if (!ref && !(input?.baselineCapture && input.git && input.cwd === ctx.cwd)) return;
+  try {
+    const workspace = await campaignWorkspace(ctx.cwd);
+    return await classifyInWorkspace(workspace, ctx, input, ref, signal, reconsider);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const reason = error.code === "ENOENT" ? "missing campaign evidence" : error.message;
+    return { ...corrupt(reason), campaign: ref?.campaign, directory: ref?.directory, milestone: ref?.id };
+  }
+}
+
+async function classifyInWorkspace({ directory, root }, ctx, input, ref, signal, reconsider) {
+  if (ref && ref.directory !== directory) return { ...stop("obsolete", "Campaign belongs to a different checkout."), campaign: ref.campaign, directory: ref.directory };
+  return withCampaignLock(directory, async () => {
+    const current = await optional(state(directory));
+    if (!ref) ref = await baselineReference(current, directory, root, input);
+    if (!ref) return;
+    if (!sameCampaign(current, ref, root))
+      return { ...stop("obsolete", "Selected campaign is absent or was replaced."), campaign: ref.campaign, directory };
+    const explicit = ref === input && ref.revision !== undefined;
+    if (explicit && staleSelection(current, ref))
+      return { ...stop("obsolete", "Explicit campaign selection is stale; review the current revision.", run), campaign: current.id, directory };
+    return classifyLocked(ctx, current, directory, input, ref, signal, reconsider, explicit);
+  });
+}
+
+async function baselineReference(current, directory, root, task) {
+  if (!current || task.root !== root || current.root !== root || task.directory !== join(stateHome(), task.id)) return;
+  const global = await read(join(directory, "global.json"));
+  if (global.baselineTask !== task.directory) return;
+  if (global.source !== current.baseline || task.baselineHash !== current.baseline) throw new Error("Original campaign baseline changed");
+  return { campaign: current.id, directory };
+}
+
+async function classifyLocked(ctx, current, directory, input, ref, signal, reconsider, explicit) {
+    const advance = reconsider && !explicit;
+    const active = await optional(reservation(directory));
+    const implied = legacyOwner(ctx, current, input, active);
+    const authorized = campaignAuthorized(ctx, current) || implied;
+    const common = { ...selection(current, directory), authorized, milestone: ref.id };
+    const result = active ? await reserved(ctx, current, directory, input, active) :
+      await released(ctx, current, directory, input, authorized, signal, advance);
+    if (explicit && changedHandoff(ref, result))
+      return { ...common, ...stop("obsolete", "Selected milestone is no longer the ready handoff.", run) };
+    if (implied && reconsider && ["ready", "active", "waiting", "final"].includes(result.kind)) {
+      current.selection = { kind: "legacy", session: ctx.sessionManager.getSessionId() };
+      await save(state(directory), current);
+    }
+    return { ...common, ...result };
+}
+
+function sameCampaign(current, ref, root) {
+  return current && ref.campaign && ref.campaign === current.id && current.root === root;
+}
+
+function staleSelection(current, ref) {
+  return ref.revision !== current.revision || ref.planHash !== current.planHash || ref.checkpoint !== current.checkpoint;
+}
+
+function changedHandoff(ref, result) {
+  if (!["ready", "final", "active"].includes(result.kind)) return false;
+  return ref.kind === "final" ? result.kind !== "final" : Boolean(ref.milestone && result.milestone !== ref.milestone);
+}
+
+export async function authorizeCampaignRun(ctx, signal) {
+  const { directory, root } = await campaignWorkspace(ctx.cwd);
+  const session = ctx.sessionManager?.getSessionId();
+  if (!session) throw new Error("Running a campaign requires an identified OMP session");
+  return withCampaignLock(directory, async () => {
+    const current = await optional(state(directory));
+    if (!current || current.root !== root || await optional(reservation(directory)))
+      throw new Error("Resolve the current reservation or select an active campaign first");
+    const next = await released(ctx, current, directory, undefined, true, signal, true);
+    if (!["ready", "final"].includes(next.kind)) throw new Error(next.reason + " Next: " + next.action);
+    current.selection = { kind: "run", session };
+    await save(state(directory), current);
+    return { ...selection(current, directory), ...next, authorized: true };
+  });
+}
+
+export async function selectManualMilestone(ctx, id, signal) {
+  const { directory, root } = await campaignWorkspace(ctx.cwd);
+  return withCampaignLock(directory, async () => {
+    const current = await optional(state(directory));
+    if (!current || current.root !== root || current.pendingRestore || await optional(reservation(directory)))
+      throw new Error("Resolve the current reservation or select an active campaign first");
+    if (!readyMilestones(current).some(step => step.id === id))
+      throw new Error("Milestone is not ready: " + id);
+    const checkout = await checkoutState(current, directory, signal, await planProblem(current));
+    if (!checkout.tree) throw new Error(checkout.reason);
+    const proof = await campaignPreflight(current, directory, [current.steps[id]], checkout.tree, signal);
+    if (proof.missing.length) throw new Error(preflightText(proof));
+    return { ...selection(current, directory), milestone: id };
+  });
+}

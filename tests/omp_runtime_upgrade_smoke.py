@@ -12,16 +12,17 @@ import tempfile
 import threading
 
 from omp_engineering_smoke import Transport
+from omp_recovery_smoke import installed_copy
 from omp_refactoring_smoke import prepare
 
 
-def live_version():
-    out = subprocess.run(["omp", "--version"], capture_output=True, text=True, check=True).stdout
+def live_version(env):
+    out = subprocess.run(["omp", "--version"], env=env, capture_output=True, text=True, check=True).stdout
     return out.strip()
 
 
 def upgrade(root, server):
-    source, env, session = prepare(root, server)
+    source, env, session = prepare(root, server, installed_copy(root))
     path = next((root / "state/deadlion").iterdir())
     original = json.loads((path / "task.json").read_bytes())
     baseline = (path / "baseline.json").read_bytes()
@@ -40,7 +41,7 @@ def upgrade(root, server):
 
     revised = json.loads((path / "task.json").read_bytes())
     assert revised["id"] == original["id"], "the same task must continue"
-    assert revised["tools"]["omp"] == live_version(), (revised["tools"].get("omp"), run.stderr[-600:])
+    assert revised["tools"]["omp"] == live_version(env), (revised["tools"].get("omp"), run.stderr[-600:])
     assert "omp" not in revised["tools"]["tools"], "the runtime binary is not an analyzer"
     assert not revised.get("inputRevisions"), revised.get("inputRevisions")
     assert (path / "baseline.json").read_bytes() == baseline, "the baseline receipt changed"

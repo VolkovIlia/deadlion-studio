@@ -1,0 +1,17 @@
+id: js-unary-function
+language: JavaScript
+arguments: [Name, Param]
+rule:
+  all:
+    - kind: function_declaration
+    - has:
+        field: name
+        pattern: $F
+    - has:
+        pattern:
+          context: function z($N) {}
+          selector: formal_parameters
+        field: parameters
+constraints:
+  F: {matches: Name}
+  N: {matches: Param}

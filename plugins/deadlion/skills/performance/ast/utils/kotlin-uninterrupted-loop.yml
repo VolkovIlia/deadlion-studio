@@ -1,0 +1,8 @@
+id: kotlin-uninterrupted-loop
+language: Kotlin
+rule:
+  not:
+    has:
+      stopBy: end
+      any:
+        - kind: jump_expression

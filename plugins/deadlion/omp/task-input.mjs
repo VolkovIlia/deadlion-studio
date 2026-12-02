@@ -18,8 +18,13 @@ export async function outcome(task, ctx) {
   await persist(task);
   ctx.ui?.notify([summary, reason, task.last?.receipt ?? task.directory].filter(Boolean).join('\n'),
     verified ? 'info' : 'warning');
+  await recordVerdict(task, reason);
+}
+
+export async function recordVerdict(task, reason) {
   if (process.env.DL_VERDICT_FILE)
     await save(process.env.DL_VERDICT_FILE, { state: task.state, task: task.id, report: task.last,
+      status: task.state === 'VERIFIED' ? 'VERIFIED' : 'NOT VERIFIED', externalAcceptance: 'NOT_RUN',
       mission: task.refactor?.campaign ?? task.missionId, milestone: task.refactor?.id,
       scope: task.refactor ? 'milestone' : 'mission', reason, receiptScope: task.last?.receiptScope });
 }
