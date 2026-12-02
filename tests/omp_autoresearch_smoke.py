@@ -140,7 +140,9 @@ def main():
                               "--goal", "Smoke test", "--iterations", "2", "--seconds", "55",
                               *verifier_args, "--pause-after", "1"], cwd=source, capture_output=True,
                              text=True, timeout=70, env=env)
-        assert run.returncode == 0 and (workspace / "repo/candidate").read_text() == "good\n", run.stderr
+        assert run.returncode == 0, (run.stdout, run.stderr)
+        candidate = (workspace / "repo/candidate").read_text()
+        assert candidate == "good\n", (candidate, run.stdout, run.stderr)
         assert len(list(workspace.glob("attempt-*"))) == 1
         server.calls = 4
         run = subprocess.run([ROOT / "plugins/deadlion/omp/dl-evolve", workspace, "--resume"],

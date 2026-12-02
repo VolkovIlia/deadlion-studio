@@ -73,11 +73,18 @@ export default function evolution(pi) {
   }
 
   let activeCall;
+  const pauseAfter = Number(process.env.DL_PAUSE_AFTER ?? 0);
+  let logged = 0;
   if (process.env.DL_HELPER) pi.on("tool_result", event => {
-    if (activeCall === event.toolCallId) activeCall = undefined;
+    if (activeCall !== event.toolCallId) return;
+    if (event.toolName === "log_experiment" && !event.isError) logged++;
+    activeCall = undefined;
   });
   pi.on("tool_call", async (event, ctx) => {
     if (!process.env.DL_HELPER) return authorize(event, ctx);
+    // The RPC supervisor observes the log asynchronously. Close admission
+    // here so the next tool cannot change the checkpoint before shutdown.
+    if (pauseAfter > 0 && logged >= pauseAfter) return { block:true, reason:"Experiment paused after a logged attempt." };
     if (activeCall) return { block: true, reason: "Wait for the current candidate operation." };
     activeCall = event.toolCallId;
     try {

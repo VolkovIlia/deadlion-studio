@@ -49,6 +49,33 @@ test("independent verifier can reject a keep even with a claimed improvement", a
   assert.match(verdict.reason, /verifier rejected/);
 });
 
+test("a logged pause stops the next candidate edit before the RPC supervisor exits", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "dl-pause-"));
+  t.after(() => rm(dir, {recursive:true,force:true}));
+  const config = {DL_EXPERIMENT:dir, DL_PAUSE_AFTER:"1", DL_HELPER:"/unused-for-discard"};
+  const previous = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [k,v] of Object.entries(previous)) {
+    if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  } });
+  function launch() {
+    const hooks = {};
+    evolution({on(name,fn) { hooks[name] = fn; }, registerTool() {}});
+    return hooks;
+  }
+  const hooks = launch(), ctx = {cwd:join(dir,"repo")};
+  const log = {toolName:"log_experiment", toolCallId:"log", input:{status:"discard"}};
+  const edit = {toolName:"candidate_shell", toolCallId:"edit", input:{command:"printf bad > candidate"}};
+  assert.equal(await hooks.tool_call(log,ctx), undefined);
+  await hooks.tool_result({...log,isError:true},ctx);
+  assert.equal(await hooks.tool_call(edit,ctx), undefined, "a failed log does not satisfy the pause");
+  await hooks.tool_result({...edit,isError:false},ctx);
+  assert.equal(await hooks.tool_call(log,ctx), undefined);
+  await hooks.tool_result({...log,isError:false},ctx);
+  assert.equal((await hooks.tool_call(edit,ctx))?.block, true);
+  assert.equal(await launch().tool_call(edit,ctx), undefined, "operator resume starts a new invocation");
+});
+
 
 test("a missing mandatory gate refuses completion with an unverified verdict", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "dl-stop-"));
