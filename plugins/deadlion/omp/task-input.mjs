@@ -136,12 +136,44 @@ export async function observeVerifiedCommit(task, options = {}) {
   return true;
 }
 
+// Operator acknowledgement is bound to the exact reviewed HEAD and branch.
+// It is not a new baseline, a verification receipt or a claim of authorship.
+export async function acknowledgeCheckout(task, options = {}) {
+  if (!task?.base) return;
+  const git = checkoutGit(task,options);
+  const head = await git("rev-parse","--verify","HEAD");
+  const revision = head.stdout.trim();
+  if (head.code || !isHash(revision)) throw new Error("Cannot review an unresolved Git revision");
+  const branch = await git("symbolic-ref","-q","HEAD");
+  if (branch.code !== 0 && branch.code !== 1) throw new Error("Cannot review the current Git branch");
+  const reviewed = { revision, branch:branch.code===0?branch.stdout.trim():null,
+    baselineHash:task.baselineHash, at:Date.now() };
+  const again = await git("rev-parse","--verify","HEAD");
+  const branchAgain = await git("symbolic-ref","-q","HEAD");
+  if (again.code || again.stdout.trim()!==revision ||
+      branchAgain.code!==branch.code || branchAgain.stdout.trim()!==branch.stdout.trim())
+    throw new Error("Checkout changed during operator review; review again");
+  task.reviewedCheckout=reviewed;
+  // A review is not acceptance of an earlier gate.
+  delete task.fullGate;
+  delete task.contractEvidence;
+  await persist(task);
+  return reviewed;
+}
+
 export async function movedCheckout(task, options = {}) {
   if (!task?.base) return {revision:"",external:[]};
   const git = checkoutGit(task,options);
   const head = await git("rev-parse","--verify","HEAD");
   const revision = head.code === 0 ? head.stdout.trim() : "";
   if (!revision) return {revision,external:["<unresolved Git revision>"]};
+  const reviewed=task.reviewedCheckout;
+  if (reviewed?.revision===revision && reviewed.baselineHash===task.baselineHash) {
+    const branch=await git("symbolic-ref","-q","HEAD");
+    if ((branch.code===0 || branch.code===1) &&
+        (branch.code===0?branch.stdout.trim():null)===reviewed.branch)
+      return {revision,external:[]};
+  }
   if (!await branchMatches(task,git)) return {revision,external:["<checkout branch changed>"]};
   if (revision === task.base) return {revision,external:[]};
   if (await provenHead(task,git) === revision) return {revision,external:[]};
@@ -168,11 +200,13 @@ export async function rejectPrompt(error, ctx, prompt) {
   } catch (failure) {
     ctx.ui?.notify("Could not record Deadlion verdict: " + failure.message, "warning");
   }
-  if (error.budget || error.checkoutConflict) {
+  // A checkout conflict suspends verification, not the chat composer.
+  // Never abort a new conversation or restore its text over the editor.
+  if (error.budget && !error.checkoutConflict) {
     if (prompt && !ctx.ui?.getEditorText?.()) ctx.ui?.setEditorText?.(prompt);
     ctx.abort?.();
   }
   return { message: { customType: 'deadlion.unavailable', display: false,
     content: `Deadlion verification unavailable. ${reason} ` + (error.checkoutConflict ?
-      "Retain the mission and await the operator decision." : "Continue authorized work using native OMP tools. Keep verification pending.") } };
+      "The original mission is retained. Conversation and read-only inspection are available. Do not edit, commit, run verification or start another mission until the operator explicitly reviews the checkout and uses /deadlion resume or /deadlion new." : "Continue authorized work using native OMP tools. Keep verification pending.") } };
 }

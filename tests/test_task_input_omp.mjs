@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import performance from '../plugins/deadlion/omp/performance.mjs';
 import { digest, save, snapshot } from '../plugins/deadlion/omp/evidence.mjs';
-import { checkoutBytes, movedCheckout, observeVerifiedCommit, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
+import { acknowledgeCheckout, checkoutBytes, movedCheckout, observeVerifiedCommit, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
 
 async function scenario(t, { moved = false, mode = 'tui', corrupt = false, refactor, pending } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dl-input-'));
@@ -148,4 +148,60 @@ test("verified commits retain the original mission across later dirty changes", 
   assert.deepEqual((await movedCheckout(task)).external,["module.py"]);
   git("checkout","-qb","new-branch");
   assert.deepEqual((await movedCheckout(task)).external,["<checkout branch changed>"]);
+});
+
+
+test("checkout conflict leaves editor and conversation usable without approving mutations", async t=>{
+  const {root,git,task:initial}=await repository(t);
+  const directory=await mkdtemp(join(tmpdir(),"dl-conflict-chat-"));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const task={...initial,id:"conflicted",directory,cwd:root,state:"INCOMPLETE",policy:{},
+    baselineHash:"original",executionVersion:1,receipts:[],checkoutBranch:git("symbolic-ref","HEAD")};
+  const file=join(directory,"task.json");
+  await save(file,task);
+  const before=await readFile(file,"utf8");
+  await writeFile(join(root,"module.py"),"answer = 43\n");
+  git("add",".");git("commit","-qm","unverified agent commit");
+  const hooks={},branch=[{type:"custom",customType:"deadlion.engineering.task",data:{directory,id:task.id}}];
+  const ui={notify(){},setWidget(){},setEditorText(){assert.fail("must not rewrite editor")},getEditorText(){return "user draft"}};
+  performance({on(name,fn){hooks[name]=fn},appendEntry(customType,data){branch.push({type:"custom",customType,data})}});
+  const ctx={cwd:root,mode:"tui",agent:{kind:"main"},ui,
+    sessionManager:{getSessionId:()=>directory,getBranch:()=>branch},
+    abort(){assert.fail("must not abort chat")}};
+  for(const prompt of ["Explain the problem","Show me the current status","What do we do next?"]){
+    const response=await hooks.before_agent_start({prompt},ctx);
+    assert.match(response.message.content,/Conversation and read-only inspection/);
+    assert.equal(await hooks.tool_call({toolName:"read",input:{path:"module.py"}},ctx),undefined);
+    for(const toolName of ["write","edit","bash","eval","deadlion_verify","task"])
+      assert.equal((await hooks.tool_call({toolName,input:{}},ctx)).block,true);
+    assert.equal((await hooks.before_subagent_spawn({agent:"implementer"},ctx)).block,true);
+    await hooks.turn_end({message:{usage:{input:1}}},ctx);
+    await hooks.agent_end({messages:[{role:"assistant",stopReason:"stop"}]},ctx);
+    assert.equal(await hooks.session_stop({},ctx),undefined);
+    assert.equal(await readFile(file,"utf8"),before);
+  }
+  await hooks.session_shutdown({},ctx);
+  assert.equal(await readFile(file,"utf8"),before);
+});
+
+test("explicit checkout review is durable and does not approve later movement",async t=>{
+  const {root,git,task}=await repository(t);
+  const directory=await mkdtemp(join(tmpdir(),"dl-reviewed-head-"));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  Object.assign(task,{id:"mission",directory,cwd:root,baselineHash:"original",
+    checkoutBranch:git("symbolic-ref","HEAD")});
+  await writeFile(join(root,"module.py"),"answer = 43\n");
+  git("add",".");git("commit","-qm","first unverified commit");
+  assert.ok((await movedCheckout(task)).external.length);
+  const reviewed=await acknowledgeCheckout(task);
+  assert.equal(reviewed.revision,git("rev-parse","HEAD"));
+  const restored=JSON.parse(await readFile(join(directory,"task.json"),"utf8"));
+  assert.equal(restored.baselineHash,"original");
+  assert.equal(restored.base,task.base);
+  assert.deepEqual((await movedCheckout(restored)).external,[]);
+  await writeFile(join(root,"module.py"),"answer = 44\n");
+  git("add",".");git("commit","-qm","later unreviewed commit");
+  assert.ok((await movedCheckout(restored)).external.length);
+  git("checkout","-qb","other-branch",reviewed.revision);
+  assert.ok((await movedCheckout(restored)).external.length);
 });

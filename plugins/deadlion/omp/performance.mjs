@@ -15,7 +15,7 @@ import { reviseArtifactPolicy } from "./policy-revision.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, bindMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
-import { interrupted, movedCheckout, needsNewTask, observeVerifiedCommit, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
+import { acknowledgeCheckout, interrupted, movedCheckout, needsNewTask, observeVerifiedCommit, outcome, rejectPrompt, resolveTaskInput, resumeInput, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
 import { recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
@@ -36,6 +36,7 @@ export class EngineeringSession {
   constructor(pi) { this.pi = pi; }
   tasks = new Map();
   unavailable = new Set();
+  checkoutConflicts = new Map();
   pendingLsp = new Map();
   lastScan = new Map();
   timers = new Map();
@@ -85,11 +86,11 @@ export class EngineeringSession {
     const milestone = ["milestone", "campaign"].includes(transition) ? selection.split(" ")[1] : undefined;
     const input = resolveTaskInput(task, ctx, selection, newRequest);
     const nativeGoal = this.nativeGoals.get(this.session(ctx));
-    const moved = newRequest && task && !["continue", "resume"].includes(selection) ?
+    const moved = newRequest && task ?
       await movedCheckout(task) : { revision: "", external: [] };
     if (moved.external.length && task && selection !== "new" && task.state !== "VERIFIED" && !milestone) {
       throw Object.assign(new Error("Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained."),
-        { checkoutConflict: true, taskId: task.id });
+        { checkoutConflict: true, taskId: task.id, revision:moved.revision, paths:moved.external });
     }
     if (needsNewTask(task, { milestone, selection, newRequest, nativeGoal }) || moved.external.length) {
       if (task?.refactor && !terminal.has(task.state))
@@ -190,6 +191,17 @@ export class EngineeringSession {
       return `${report.status} · ${report.receipt}`;
     }
     if (command !== "new" && !task) throw new Error("No engineering task to " + command);
+    if (["resume","continue"].includes(command)) {
+      if (task.cwd!==ctx.cwd) throw new Error("Resume in the original checkout");
+      if (this.active.has(key)) throw new Error("Stop the active turn before reviewing the checkout");
+      const moved=await movedCheckout(task);
+      if (moved.external.length) {
+        if (task.refactor || task.refactorFinal)
+          throw new Error("Use the campaign checkpoint recovery commands for a moved campaign");
+        await acknowledgeCheckout(task);
+        this.verified.delete(task.id);
+      }
+    }
     this.select(key, command);
     return `Next prompt will ${command === "new" ? "start a new task" : command + " the task"}.`;
   }
@@ -321,6 +333,11 @@ export class EngineeringSession {
     return current && signal ? AbortSignal.any([current, signal]) : current ?? signal;
   }
   async fullCheck(task, signal, ctx, fromOperation = false) {
+    // Direct slash commands must not bypass a pending checkout conflict.
+    if (ctx && (this.checkoutConflicts.has(this.session(ctx)) || !this.active.has(this.session(ctx)))) {
+      const moved=await movedCheckout(task);
+      if (moved.external.length) throw new Error("Checkout review required; use /deadlion resume after reviewing the changes.");
+    }
     if (!fromOperation && activeOperation(task)) throw new Error("Collect or cancel the pending verification operation first");
     this.verified.delete(task.id);
     delete task.fullGate;
@@ -349,6 +366,7 @@ export class EngineeringSession {
     const key = this.session(ctx);
     this.blockingContinuations.delete(key);
     this.unavailable.delete(key);
+    this.checkoutConflicts.delete(key);
     showTaskStatus(ctx, "Deadlion: preparing request…");
     let task;
     try {
@@ -359,6 +377,13 @@ export class EngineeringSession {
       await this.prepareTask(task, ctx);
     } catch (error) {
       this.unavailable.add(key);
+      if (error.checkoutConflict) {
+        this.checkoutConflicts.set(key,error.message);
+        // Stop an owned worker, but do not change the stored baseline or
+        // accept a prior verdict. Leave the host's input lifecycle alone.
+        const prior=task??await this.tasks.get(key);
+        if (activeOperation(prior)) await stopOperations(prior).catch(()=>{});
+      }
       this.release(ctx, task);
       return rejectPrompt(error, ctx, event.prompt);
     }
@@ -401,6 +426,13 @@ export class EngineeringSession {
   }
 
   async tool_call(event, ctx) {
+    const conflict=this.checkoutConflicts.get(this.session(ctx));
+    if (conflict) {
+      // Only native inspection is allowed until the operator resolves the
+      // conflict. Arbitrary shell/eval and verifier calls are not read-only.
+      if (["read","grep","find","ls"].includes(event.toolName)) return;
+      return {block:true,reason:"Checkout review required. Conversation and read-only inspection remain available. "+conflict};
+    }
     let task;
     try { task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx); }
     catch (error) { return { additionalContext: "Deadlion verification unavailable: " + error.message }; }
@@ -426,6 +458,8 @@ export class EngineeringSession {
   }
 
   async before_subagent_spawn(event, ctx) {
+    if (this.checkoutConflicts.has(this.session(ctx)))
+      return {block:true,reason:"Checkout review required before delegating work"};
     const task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx, "", false, true);
     if (!task?.refactor) return;
     const scopes = task.refactor.step.owners;
@@ -488,6 +522,7 @@ export class EngineeringSession {
   }
 
   async turn_end(event, ctx) {
+    if (this.unavailable.has(this.session(ctx))) return;
     const sub = ctx.agent?.kind === "sub";
     const task = sub ? locateParent(ctx) : await this.tasks.get(this.session(ctx));
     if (!task || terminal.has(task.state)) return;
@@ -507,7 +542,7 @@ export class EngineeringSession {
   }
 
   async agent_end(event, ctx) {
-    if (event.willContinue) return;
+    if (event.willContinue || this.unavailable.has(this.session(ctx))) return;
     if (ctx.agent?.kind === "sub") {
       const parent = locateParent(ctx);
       if (parent) delegates.get(parent)?.delete(ctx.agent.name);
@@ -533,6 +568,7 @@ export class EngineeringSession {
     this.release(ctx, task);
     this.tasks.delete(key);
     this.unavailable.delete(key);
+    this.checkoutConflicts.delete(key);
     this.selections.delete(key);
     this.nativeGoals.delete(key);
     this.blockingContinuations.delete(key);

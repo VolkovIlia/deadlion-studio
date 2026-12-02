@@ -42,12 +42,29 @@ def moved_checkout(root, server):
     source, env, session, prior, retained = stale_task(root, server)
     head = fixture.git(source, "rev-parse", "HEAD")
 
-    report = command(source, env, session, "Continue the review.", root / "verdict.json")
+    server.steps, server.context, server.calls = {}, [], 0
+    report = command(source, env, session, "Explain the checkout conflict.", root / "verdict.json")
+    assert server.calls >= 1, "the provider must receive the diagnostic prompt"
     assert report["state"] == "INCOMPLETE", report
     assert "Checkout moved during unfinished mission" in report["reason"], report
     assert [p for p in (root / "state/deadlion").iterdir() if (p / "task.json").is_file()] == [prior]
     for name, content in retained.items():
         assert (prior / name).read_bytes() == content, f"previous {name} changed"
+    server.steps, server.context, server.calls = {
+        0: ("read", {"path":"candidate"}),
+        1: ("write", {"path":"must-not-write.txt","content":"unexpected"}),
+        2: ("bash", {"command":"touch must-not-shell.txt"}),
+        3: ("deadlion_verify", {}),
+    }, [], 0
+    followup=command(source,env,session,"Inspect the conflict without changing anything.",root/"verdict.json")
+    assert server.calls >= 5, server.context
+    assert followup["state"]=="INCOMPLETE" and followup["task"]==prior.name
+    assert not (source/"must-not-write.txt").exists()
+    assert not (source/"must-not-shell.txt").exists()
+    assert "Checkout review required" in "".join(server.context)
+    assert fixture.git(source,"rev-parse","HEAD")==head
+    for name,content in retained.items():
+        assert (prior/name).read_bytes()==content, name
 
 
 def explicit_continue(root, server):
@@ -56,6 +73,10 @@ def explicit_continue(root, server):
     report = command(source, env, session, "Continue the review.", root / "verdict.json")
     assert report["task"] == prior.name, "an explicit continue keeps the stored task"
     assert report["state"] == "VERIFIED", report
+    saved=json.loads((prior/"task.json").read_bytes())
+    assert saved["reviewedCheckout"]["revision"]==fixture.git(source,"rev-parse","HEAD")
+    assert saved["reviewedCheckout"]["baselineHash"]==saved["baselineHash"]
+    assert saved["base"]!=saved["reviewedCheckout"]["revision"]
 
 
 def own_commits(root, server):
