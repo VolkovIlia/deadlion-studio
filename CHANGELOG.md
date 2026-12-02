@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.22] - 2026-12-03
+
+- Owned milestones recover from progress notes and checkbox edits in the registered plan without reverting the candidate. The notes are archived and the gate must rerun.
+- `/deadlion refactor run --plan-checks` delegates supported verification commands for the registered campaign in one operation. The agent can bind a named baseline pytest test to an outstanding invariant, run it, repair failures and continue without a new task or per-stage approvals.
+- A pinned `autonomousPlanChecks` policy for a specific checkout and plan lets the agent start the campaign and bind native tests without an operator command.
+
 ## [4.6.21] - 2026-12-03
 
 - OMP resumes the owning campaign after a deferred attempt. A waiting campaign preserves the checkpoint and reports the blocker instead of reopening the cancelled task.
@@ -275,7 +281,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.21...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.22...HEAD
+[4.6.22]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.22
 [4.6.21]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.21
 [4.6.14]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.14
 [4.6.13]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.13
