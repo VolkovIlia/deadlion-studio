@@ -4,6 +4,7 @@ const actions = {
   IMPLEMENTATION: ["CORRECT", "DECOMPOSE"],
   VERIFICATION: ["INVESTIGATE", "REPLACE"],
   PERFORMANCE_REGRESSION: ["RECONSIDER", "REPLACE"],
+  BENCHMARK_SETUP: ["INVESTIGATE", "DEFER"],
   ARCHITECTURE: ["RECONSIDER", "DECOMPOSE"],
   TOOL: ["INVESTIGATE", "DEFER"],
   ENVIRONMENT: ["INVESTIGATE", "DEFER"],
@@ -26,6 +27,10 @@ function category(failure) {
   const { name = "", reason = "" } = failure;
   if (failure.failureKind === "INFRASTRUCTURE" ||
       /EDQUOT|ENOSPC|disk quota exceeded|no space left on device/i.test(reason)) return "ENVIRONMENT";
+  if (failure.failureKind === "BENCHMARK_INPUT" ||
+      /expected regular relative input file:|missing (?:or undeclared )?executable:/i.test(reason))
+    return "BENCHMARK_SETUP";
+  if (failure.measuredRegression === true) return "PERFORMANCE_REGRESSION";
   if (/timeout|time slice|output limit/i.test(reason)) return "RESOURCE";
   if (/ENOENT|not found|not installed|unavailable|failed to spawn/i.test(reason)) return "TOOL";
   if (/permission denied|ECONNREFUSED|sandbox|dependency unavailable/i.test(reason)) return "ENVIRONMENT";
@@ -118,10 +123,12 @@ export function recoveryMessage(task, record) {
     " Request operator /deadlion policy propose <JSON array> and /deadlion policy approve <challenge> for exact artifact checks; never reset the baseline or self-authorize a checker." : "";
   const lsp = task.last.failures?.find(check => check.name.startsWith("lsp "));
   const semantic = lsp ? ` Run native lsp action diagnostics for ${lsp.name.slice(4)}, resolve any errors and run deadlion_verify in this session.` : "";
+  const setup = record.cause === "BENCHMARK_SETUP" ?
+    " No regression is established by a preparation failure. Supply the missing baseline/candidate input through the approved artifact or contract path; do not execute an unapproved build string or weaken the oracle." : "";
   const growth = task.last.failures?.some(check => check.name.startsWith("algorithmic disposition ")) ?
     " Inspect the recorded growth witness, state cardinality and worst-case recurrence. Replace the algorithm or request an explicit operator-approved bounded-workload contract. A passing functional test or cache annotation is not proof; do not disable the analyzer." : "";
   return `Deadlion ${task.last.status} · ${record.cause} · ${record.strategy}. ${record.reason.slice(0, 250)}. ` +
-    guidance[record.strategy] + semantic + growth + receipts + artifacts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
+    guidance[record.strategy] + semantic + setup + growth + receipts + artifacts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
 }
 
 export function recoveryContinuation(message, key, continuations, taskId, progress) {

@@ -588,3 +588,19 @@ test("legacy integration resumes after real home and custom profile configuratio
   await verifyToolInputs(task, {});
   assert.equal(task.inputRevisions.length, 1);
 });
+
+test("missing benchmark input does not imply a measured performance regression",()=>{
+  for (const leg of ["baseline","candidate"]) {
+    const failure={name:"approved contracts",status:"NOT VERIFIED",failureKind:"BENCHMARK_INPUT",
+      stage:"prepare",leg,reason:"expected regular relative input file: catalog_bench"};
+    const result=recoveryDecision({}, {failures:[failure]}, {dispatch:false});
+    assert.equal(result.cause,"BENCHMARK_SETUP");
+    assert.equal(result.strategy,"INVESTIGATE");
+  }
+  assert.equal(recoveryDecision({}, {failures:[{name:"approved contracts",status:"NOT VERIFIED",
+    reason:"expected regular relative input file: catalog_bench"}]}, {dispatch:false}).cause,"BENCHMARK_SETUP");
+  const measured=recoveryDecision({}, {failures:[{name:"approved contracts",status:"FAIL",
+    measuredRegression:true,reason:"candidate ratio exceeded approved limit"}]}, {dispatch:false});
+  assert.equal(measured.cause,"PERFORMANCE_REGRESSION");
+  assert.equal(measured.strategy,"RECONSIDER");
+});

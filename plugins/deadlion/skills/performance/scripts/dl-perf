@@ -53,6 +53,32 @@ def compare(pairs, tolerance):
     return dict(status=status, median_ratio=statistics.median(ratios), interval=[low, high])
 
 
+class BenchmarkInputError(ValueError):
+    def __init__(self, leg, error):
+        self.leg = leg
+        super().__init__(str(error))
+
+
+def prepare_leg(leg, directory, command, names, isolated):
+    from correctness import inputs
+    try:
+        if isolated:
+            from candidate_runner import capsule
+            files = inputs(directory, command, names)
+            capsule(directory, files)
+            # A local executable must be a declared capsule input; external
+            # commands are still resolved by the existing isolated runner.
+            executable = Path(command[0])
+            if not executable.is_absolute() and "/" in command[0]:
+                if str(executable) not in files or not os.access(directory / executable, os.X_OK):
+                    raise ValueError(f"missing or undeclared executable: {command[0]}")
+            return files
+        command_inputs([command], [directory])
+        return None
+    except (ValueError, OSError) as error:
+        raise BenchmarkInputError(leg, error) from error
+
+
 def command_inputs(commands, directories):
     hashes = {}
     for command, directory in zip(commands, directories):
@@ -107,8 +133,8 @@ def main():
                   input_sha256=digest(workload), expected_sha256=digest(expected), wall_ns=pairs)
     try:
         isolated = args.isolated or directories[0] != directories[1] or oracle.get("state_files") or oracle.get("deterministic")
-        files = [inputs(d, cmd, f) if isolated else None for d, cmd, f in
-                 zip(directories, commands, json.loads(args.file_lists), strict=True)]
+        files = [prepare_leg(leg, d, cmd, f, isolated) for leg, d, cmd, f in
+                 zip(("baseline", "candidate"), directories, commands, json.loads(args.file_lists), strict=True)]
         def hashes():
             if not isolated:
                 return command_inputs(commands,directories)
@@ -131,6 +157,10 @@ def main():
         if report["command_inputs"] != hashes():
             raise ValueError("command inputs changed during measurement")
         report.update(compare(pairs, args.tolerance))
+    except BenchmarkInputError as error:
+        report.update(status="NOT VERIFIED", failureKind="BENCHMARK_INPUT",
+                      stage="prepare", leg=error.leg,
+                      reason=f"{error.leg} benchmark preparation failed: {error}")
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         report.update(status="NOT VERIFIED", reason=str(error))
     print(json.dumps(report))
