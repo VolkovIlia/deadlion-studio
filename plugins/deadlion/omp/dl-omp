@@ -152,9 +152,15 @@ def supervise(process, path, prompt, deadline):
         if not operation:
             path.unlink(missing_ok=True)
         status, notice = prompt_result(process, events, str(sequence), prompt, bool(operation))
-        if status != "completed":
-            return {"state": "CANCELLED" if status == "aborted" else "INCOMPLETE", "reason": f"OMP prompt {status}"}
         verdict = json.loads(path.read_bytes()) if path.exists() else {}
+        if status != "completed":
+            # Budget enforcement writes the task-bound refusal before aborting OMP.
+            # Never promote a prior PASS or a pending collection on an aborted prompt.
+            if (verdict.get("task") and verdict.get("state") in {"INCOMPLETE", "CANCELLED"}
+                    and verdict.get("status") == "NOT VERIFIED"
+                    and (not operation or verdict["task"] == pending["task"])):
+                return verdict
+            return {"state": "CANCELLED" if status == "aborted" else "INCOMPLETE", "reason": f"OMP prompt {status}"}
         if operation:
             prompt, operation = collected(notice, verdict, pending, operation)
             if prompt:
