@@ -5,9 +5,16 @@ on:
     workflows: [ci]
     branches: [main]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful main push CI run ID for the current release commit
+        required: true
+        type: string
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: publish-deadlion-release
@@ -15,31 +22,54 @@ concurrency:
 
 jobs:
   publish:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_commit.message, 'chore: release ')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
     steps:
       - name: Validate explicit release request and publish
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
-          test "$current" = "$RELEASE_SHA"
-          message=$(gh api "repos/$GH_REPO/commits/$RELEASE_SHA" --jq '.commit.message')
-          [[ "$message" =~ ^chore:\ release\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]
-          version="${BASH_REMATCH[1]}"
-          tag="v$version"
+          # Do not trust optional workflow_run payload summaries or PR content.
+          # The API supplies the authoritative upstream run identity.
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || { echo "Missing upstream CI run ID" >&2; exit 1; }
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
+          gh api "repos/$GH_REPO/actions/runs/$CI_RUN_ID" > "$work/run.json"
+          current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          RELEASE_SHA=$(jq -er '.head_sha' "$work/run.json")
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if ! jq -e --arg repo "$GH_REPO" --arg sha "$current" '
+            .name == "ci" and .path == ".github/workflows/ci.yml" and
+            .event == "push" and .head_branch == "main" and
+            .head_repository.full_name == $repo and .head_sha == $sha and
+            .status == "completed" and .conclusion == "success"
+          ' "$work/run.json" >/dev/null; then
+            echo "Not a successful CI push of the current main revision; no publication."
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then exit 1; fi
+            exit 0
+          fi
+          message=$(gh api "repos/$GH_REPO/commits/$RELEASE_SHA" --jq '.commit.message')
+          if ! [[ "$message" =~ ^chore:\ release\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "No explicit release request on the verified commit."
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then exit 1; fi
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+          # Verify the current attempt, not stale results from prior attempts.
+          attempt=$(jq -er '.run_attempt' "$work/run.json")
+          [[ "$attempt" =~ ^[0-9]+$ ]]
+          gh api --paginate "repos/$GH_REPO/actions/runs/$CI_RUN_ID/attempts/$attempt/jobs?per_page=100" | jq -s '[.[].jobs[]]' > "$work/jobs.json"
+          jq -e '
+            length > 3 and all(.[]; .status == "completed" and .conclusion == "success") and
+            (map(.name) | index("test") != null and index("omp-matrix") != null and index("fedora-core") != null) and
+            any(.[]; .name | startswith("Live OMP ")) and
+            any(.[]; .name == "test" and any(.steps[]; .name == "Verify performance contracts on this checkout" and .conclusion == "success"))
+          ' "$work/jobs.json" >/dev/null
+          echo "Qualified CI run $CI_RUN_ID for $RELEASE_SHA"
+          tag="v$version"
           get_file() {
             gh api "repos/$GH_REPO/contents/$1?ref=$RELEASE_SHA" --jq .content | base64 --decode > "$2"
           }
@@ -69,5 +99,6 @@ jobs:
             echo "Tag already exists; refusing to move or republish it." >&2
             exit 1
           fi
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           gh release create "$tag" --repo "$GH_REPO" --target "$RELEASE_SHA" \
-            --title "Deadlion Studio $version — verification recovery" --notes-file "$work/notes.md"
+            --title "Deadlion Studio $version" --notes-file "$work/notes.md"

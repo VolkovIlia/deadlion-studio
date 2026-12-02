@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.20] - 2026-12-02
+
+This cumulative release includes all changes described in the 4.6.19 section below. Version 4.6.19 was prepared but not published; no separate installation is required.
+
+### Mathematical complexity and state-space analysis
+
+- Add conditional finite-state proofs for explicitly bound standard unbounded Python memoization with up to four nonnegative integer key dimensions and strictly decreasing state transitions. Do not accept a decorator alone, ambiguous bindings, finite LRU eviction or unsupported cache effects as evidence.
+- Report stack-frame and cache-entry upper bounds for supported models; detect explicit exponential sequence allocation and materialized combinatorial enumeration. Require work and peak-memory evidence for bounded storage-risk exceptions.
+- Extend native structural witnesses for Rust recursion and permutations, C++ permutation loops, JavaScript/TypeScript powers and arrays, Go slices and Kotlin bit-mask loops. Report unresolved call-graph coverage explicitly.
+- Add operator-approved multi-axis full-grid review, per-distribution absolute and growth limits, and independently executed named input-boundary invariants. Add verbose pytest invariant evidence; quiet counts alone cannot establish named test results.
+- Add the proposal-only `dl-scale-plan` command for constructing bounded experiment grids. It does not approve or execute a workload.
+
+### Verification and release
+
+- Independent 36-case holdout across nine language extensions and synthetic detector resource observations; previous verified corpus had zero false positives or negatives on these fixtures, not a universal accuracy claim.
+- Preserve all existing functional, invariant, semantic and performance obligations. Conditional models do not prove arbitrary programs, Python integer byte complexity, whole-process cache lifetime or arbitrary future OMP APIs.
+- Fix publication dispatch by validating the triggering CI run through the GitHub API inside the privileged release job, and provide explicit run-ID recovery. Only the current main commit with a successful full push CI, matching version manifests and release notes can be published. Never move or replace an existing release tag.
+
+Includes #57, #60 and #61, with fixes for #58 and #59. The exact #61 head passed 57/57 CI jobs and five additional PR checks; its core test job passed 372 Python tests, 49 AST cases and 138 Node tests, with two skips. Publication requires a new successful full CI for the exact release commit. Broader unresolved analysis scope remains tracked in #56.
+
 ## [4.6.19] - 2026-12-02
 
 ### Algorithmic verification
