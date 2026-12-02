@@ -415,6 +415,26 @@ def python_hover(source, env, server, policy):
     assert copy["typeContext"]["source"] == "pylsp" and "typeContext" in server.context[1]
 
 
+def complexity_scenario(source, env, server, policy):
+    path = source / "growth_fixture.py"
+    linear = "def fib(n):\n    a,b=0,1\n    for _ in range(n): a,b=b,a+b\n    return a\n"
+    exponential = "def fib(n):\n    if n < 2: return n\n    return fib(n-1)+fib(n-2)\n"
+    path.write_text(linear)
+    policy.write_text(json.dumps({"tests": ["python3", "-B", "-c",
+        "from growth_fixture import fib; assert [fib(i) for i in range(9)] == [0,1,1,2,3,5,8,13,21]"],
+        "testsScope": ["growth_fixture.py"], "maxCorrections": 0}))
+    rejected = trial(source, env, server, {0: ("write", {"path": path.name, "content": exponential})},
+                     "INCOMPLETE", 2)
+    assert any(c["name"] == "functional tests" and c["status"] == "PASS" for c in rejected["checks"]), rejected
+    assert any(c["name"].startswith("algorithmic disposition ") and c["status"] == "NOT VERIFIED"
+               and c["risk"]["growth"]["reviewRequired"] for c in rejected["checks"]), rejected
+    assert "dl-py-additive-branching" in server.context[1], server.context[1][-3000:]
+    accepted = trial(source, env, server, {0: ("write", {"path": path.name, "content": linear})},
+                     "VERIFIED", 2)
+    assert accepted["status"] == "PASS"
+    print("PASSED native complexity gate rejects exponential recursion and accepts repair", flush=True)
+
+
 def required_and_simple(source, env, server, policy):
     policy.write_text(json.dumps({"maxCorrections": 0}))
     report = trial(source, env, server, {0: ("bash", {"command": "echo 'enabled = True' > new_module.py"})},
@@ -626,6 +646,7 @@ def main():
         harness_scenarios(source, env, server, policy, trace)
         parallel_eval(source, env, server, policy, trace)
         python_hover(source, env, server, policy)
+        complexity_scenario(source, env, server, policy)
         incremental_scenarios(source, env, server, policy)
         contract_scenarios(source, env, server, policy)
         # Further scenarios have their own approved policy and no performance contract.

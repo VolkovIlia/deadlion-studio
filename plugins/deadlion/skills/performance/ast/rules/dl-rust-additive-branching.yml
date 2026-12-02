@@ -1,0 +1,21 @@
+id: dl-rust-additive-branching
+language: Rust
+severity: warning
+message: "Multiple recursive calls with additive input steps may cause exponential work. Verify the recurrence and cache state cardinality."
+rule:
+  all:
+    - any:
+        - pattern: "$F($N - $A) + $F($N - $B)"
+        - pattern: "self.$F($N - $A) + self.$F($N - $B)"
+        - pattern: "$F($N + $A) + $F($N + $B)"
+        - pattern: "self.$F($N + $A) + self.$F($N + $B)"
+    - inside:
+        pattern: "fn $F($$$PARAMS) -> $RET { $$$BODY }"
+        stopBy: end
+constraints:
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
+  A:
+    regex: '^[1-9][0-9]*$'
+  B:
+    regex: '^[1-9][0-9]*$'

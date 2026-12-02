@@ -29,7 +29,7 @@ function category(failure) {
   if (/timeout|time slice|output limit/i.test(reason)) return "RESOURCE";
   if (/ENOENT|not found|not installed|unavailable|failed to spawn/i.test(reason)) return "TOOL";
   if (/permission denied|ECONNREFUSED|sandbox|dependency unavailable/i.test(reason)) return "ENVIRONMENT";
-  if (/performance regression|exceed|resource limit/i.test(reason) || /profile|contract|scaling/.test(name))
+  if (/performance regression|exceed|resource limit/i.test(reason) || /profile|contract|scaling|algorithmic disposition/.test(name))
     return "PERFORMANCE_REGRESSION";
   if (/structural ratchet|dl-size|dl-budget/.test(name)) return "ARCHITECTURE";
   if (/design|milestone|required constraints|functional verification/.test(name)) return "PLANNING";
@@ -118,8 +118,10 @@ export function recoveryMessage(task, record) {
     " Request operator /deadlion policy propose <JSON array> and /deadlion policy approve <challenge> for exact artifact checks; never reset the baseline or self-authorize a checker." : "";
   const lsp = task.last.failures?.find(check => check.name.startsWith("lsp "));
   const semantic = lsp ? ` Run native lsp action diagnostics for ${lsp.name.slice(4)}, resolve any errors and run deadlion_verify in this session.` : "";
+  const growth = task.last.failures?.some(check => check.name.startsWith("algorithmic disposition ")) ?
+    " Inspect the recorded growth witness, state cardinality and worst-case recurrence. Replace the algorithm or request an explicit operator-approved bounded-workload contract. A passing functional test or cache annotation is not proof; do not disable the analyzer." : "";
   return `Deadlion ${task.last.status} · ${record.cause} · ${record.strategy}. ${record.reason.slice(0, 250)}. ` +
-    guidance[record.strategy] + semantic + receipts + artifacts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
+    guidance[record.strategy] + semantic + growth + receipts + artifacts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
 }
 
 export function recoveryContinuation(message, key, continuations, taskId, progress) {

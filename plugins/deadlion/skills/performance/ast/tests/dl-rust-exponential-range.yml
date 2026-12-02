@@ -1,0 +1,7 @@
+id: dl-rust-exponential-range
+valid:
+  - "fn f(n: usize) { for mask in 0..(1usize << 8) { consume(mask); } }"
+  - "fn f(n: usize) { let x = 1usize << n; consume(x); }"
+  - "fn f(n: usize) { for i in 0..n { consume(i); } }"
+invalid:
+  - "fn f(n: usize) { for mask in 0..(1usize << n) { consume(mask); } }"

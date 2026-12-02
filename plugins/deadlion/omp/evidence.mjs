@@ -307,6 +307,12 @@ function validateAlgorithmicChecks(policy) {
         !Array.isArray(check.argv) || !check.argv.length || check.argv.some(arg => typeof arg !== "string" || !arg) ||
         /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))
       throw new Error("algorithmic checks require a scope, unique findings, a growth dimension and an executable measurement");
+    const review = check.complexityReview;
+    if (review !== undefined && (!review || review.kind !== "bounded-workload" ||
+        !Number.isSafeInteger(review.maxInput) || review.maxInput < 4 ||
+        typeof review.reason !== "string" || !review.reason.trim() ||
+        check.scope.includes(".")))
+      throw new Error("complexity review requires exact scope, a maximum measured input and operator justification");
   }
 }
 
