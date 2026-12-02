@@ -14,12 +14,19 @@ independent and cannot resolve this obligation.
   itertools enumerators. Creating a lazy iterator or calculating a power alone is
   not a high-growth witness. A memoization annotation is not a proof of a bounded
   cache state space.
+* Python interprocedural: a bounded graph of (function, formal parameter) nodes
+  follows explicitly resolved local functions, same-class methods, simple aliases
+  and project imports. Identity and additive-progress edges form SCCs; two
+  compatible calls on an execution path inside an additive cycle require review.
+  The witness records related files and parameter identities. Context scans
+  tracked and unignored Python files (128 files / 4 MiB), prioritizing changed
+  inputs. Partial context is explicitly reported, not a proof of absence.
 * Rust: ast-grep witnesses cover direct additive branching in sum expressions and
   exponential bit-mask or integer-power loop bounds. Missing structural analyzer
   evidence on a changed Rust file blocks verification. Existing bounded Rust
   call-path analysis remains independent.
 * These are conservative, explicitly scoped witnesses. Absence of a witness does
-  not prove a complexity bound. General mutual recursion, dynamic dispatch, macro
+  not prove a complexity bound. Unresolved mutual recursion, dynamic dispatch, macro
   expansion, arbitrary library internals, all-language coverage, termination and
   general recurrences remain outside the guarantee. Some legitimate bounded or
   short-circuit paths can require review. No automatic rewrite is applied.

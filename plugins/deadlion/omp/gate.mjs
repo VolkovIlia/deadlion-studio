@@ -169,7 +169,7 @@ async function checkAnalyzers(task, sources, options, checks) {
       if (sources.some(path => path.endsWith(".rs")) && !data.checked_tools.includes("ast-grep") &&
           !missing.includes("ast-grep")) missing.push("ast-grep");
       checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
-        data.diagnostics.length || data.unavailable_tools?.length ? "WARNING" : "PASS", missing, data,
+        data.diagnostics.length || data.unavailable_tools?.length || data.python_complexity_context_truncated ? "WARNING" : "PASS", missing, data,
         coverage: { type: "static", paths: sources.map(path => relative(task.root, path)) },
         reason: missing.length ? "Required analyzer not installed or unsuccessful: " + missing.join(", ") : undefined });
     } catch (error) {
@@ -302,7 +302,8 @@ export function escalateAlgorithmic(task, checks, area) {
     const file = relative(task.root, resolve(task.root, finding.file));
     const operation = finding.growth?.operation ?? "work";
     const identity = finding.growth?.collection ? ":" + (finding.symbol ?? "site") +
-      (finding.growth.reviewRequired || !finding.symbol ? ":" + (finding.line ?? "unknown") : "") +
+      (finding.growth.reviewRequired || !finding.symbol ? ":" + (finding.line ?? "unknown") +
+        (finding.growth.reviewRequired ? ":" + (finding.range?.startColumn ?? "unknown") : "") : "") +
       ":" + finding.growth.collection : "";
     return {
       id: file + ":" + finding.rule + ":" + operation + identity,

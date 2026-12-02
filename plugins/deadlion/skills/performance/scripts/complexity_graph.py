@@ -9,6 +9,8 @@ import os
 from collections import defaultdict
 from pathlib import Path
 import subprocess
+import shutil
+import tokenize
 
 from complexity import (FUNCTIONS, MAX_NODES, aliases, best, name, owned,
                         parameters, report, step, suite)
@@ -61,13 +63,15 @@ def components(graph):
 def context(root, requested):
     root, requested = Path(root).resolve(), {Path(p).resolve() for p in requested}
     paths, truncated = set(requested), False
-    probe = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                           capture_output=True, text=True, timeout=3)
-    if probe.returncode == 0:
+    probe = (subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                            capture_output=True, text=True, timeout=3) if shutil.which("git") else None)
+    if probe is not None and probe.returncode == 0 and all(p.is_relative_to(Path(probe.stdout.strip()).resolve()) for p in requested):
         root = Path(probe.stdout.strip()).resolve()
         listing = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z",
                                            "--cached", "--others", "--exclude-standard", "--", "*.py"], timeout=3)
         paths.update(root / os.fsdecode(p) for p in listing.split(b"\0") if p)
+    if probe is None or probe.returncode != 0:
+        truncated = True  # explicit inputs only; no project context was enumerated
     sources, total = {}, 0
     for path in sorted(paths, key=lambda p: (p not in requested, str(p))):
         if not path.is_file() or path.resolve() != path:
@@ -82,7 +86,6 @@ def context(root, requested):
             continue
         try:
             # tokenize.open honors PEP 263 source encoding.
-            import tokenize
             with tokenize.open(path) as stream:
                 tree = ast.parse(stream.read(), filename=str(path))
             if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
@@ -207,6 +210,10 @@ def edges_for(root, sources, rows, lookup, modules):
     graph = {}
     edges = defaultdict(list)
     work = edge_count = 0
+    imported_by_path = {}
+    for path, tree in sources.items():
+        names = module_names(root, path)
+        imported_by_path[path] = import_bindings(tree, names[-1] if names else "", path.name == "__init__.py")
     for owner, fn in rows.items():
         params = parameters(fn)
         nodes = list(owned(fn.body))
@@ -217,8 +224,7 @@ def edges_for(root, sources, rows, lookup, modules):
         local = local_names(fn, nodes)
         bindings = aliases(nodes, fn.body, params)
         path = owner[0]
-        names = module_names(root, path)
-        imported = import_bindings(sources[path], names[-1] if names else "", path.name == "__init__.py")
+        imported = imported_by_path[path]
         for call in (n for n in nodes if isinstance(n, ast.Call)):
             callee, method = resolved_call(owner, fn, call, local, bindings, imported, lookup, modules)
             if callee is None:
@@ -232,7 +238,8 @@ def edges_for(root, sources, rows, lookup, modules):
                     additive = step(arg, param)
                     if additive or name(arg) == param:
                         start, end = (owner, param), (callee, target)
-                        edges[start].append((end, call, additive, name(call.func) != rows[callee].name))
+                        spelled = call.func.attr if method else name(call.func)
+                        edges[start].append((end, call, additive, spelled != rows[callee].name))
                         edge_count += 1
                         if edge_count > MAX_EDGES:
                             raise ValueError("Python complexity call graph exceeds edge limit")
