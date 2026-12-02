@@ -90,6 +90,8 @@ GROWTH = {
                                    "family": "potentially-exponential", "reviewRequired": True},
     "dl-rust-exponential-range": {"operation": "enumerate", "boundary": "input",
                                   "family": "exponential", "reviewRequired": True},
+    "dl-rust-exponential-pow-range": {"operation": "enumerate", "boundary": "input",
+                                      "family": "exponential", "reviewRequired": True},
 }
 
 

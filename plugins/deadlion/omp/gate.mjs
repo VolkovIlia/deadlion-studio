@@ -166,7 +166,7 @@ async function checkAnalyzers(task, sources, options, checks) {
       const missing = (task.policy.requiredAnalyzers || []).filter(name => name !== "semgrep" && !data.checked_tools.includes(name) &&
         data.native_tools?.[name === "clippy" ? "cargo" : name] !== "selected");
       // Rust complexity witnesses depend on the trusted structural parser.
-      if (sources.some(path => path.endsWith(".rs")) && data.unavailable_tools?.includes("ast-grep") &&
+      if (sources.some(path => path.endsWith(".rs")) && !data.checked_tools.includes("ast-grep") &&
           !missing.includes("ast-grep")) missing.push("ast-grep");
       checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
         data.diagnostics.length || data.unavailable_tools?.length ? "WARNING" : "PASS", missing, data,
@@ -460,7 +460,8 @@ export function algorithmicDisposition(task, performance, checks = []) {
       (risk.paths ?? [risk.file]).every(path => check.coverage.paths?.includes(path)) &&
       (!risk.growth?.dimension || check.coverage.dimension === risk.growth.dimension) &&
       check.coverage.resolution === "VERIFIED" &&
-      (!risk.growth?.reviewRequired || check.coverage.reviewedGrowth === true));
+      (!risk.growth?.reviewRequired || (check.coverage.reviewedGrowth === true &&
+        !(risk.growth.coupledDimensions?.length > 1))));
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
       status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",

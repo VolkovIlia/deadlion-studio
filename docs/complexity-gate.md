@@ -1,0 +1,54 @@
+# Algorithmic complexity gate
+
+The default gate refuses VERIFIED when a changed, supported source path contains a
+high-growth witness that has not been resolved. It reports NOT VERIFIED rather than
+claiming a mathematical proof of exponential complexity. Functional tests remain
+independent and cannot resolve this obligation.
+
+## Detection and boundaries
+
+* Python: the built-in AST pass runs in fast, deep, cache and Ruff-unavailable
+  paths. It separates exclusive if/conditional paths, recognizes multiple direct
+  recursive calls with additive progress or fixed-length slicing, repeated recursive
+  calls in loops, coupled dimensions, and consumed exponential ranges or selected
+  itertools enumerators. Creating a lazy iterator or calculating a power alone is
+  not a high-growth witness. A memoization annotation is not a proof of a bounded
+  cache state space.
+* Rust: ast-grep witnesses cover direct additive branching in sum expressions and
+  exponential bit-mask or integer-power loop bounds. Missing structural analyzer
+  evidence on a changed Rust file blocks verification. Existing bounded Rust
+  call-path analysis remains independent.
+* These are conservative, explicitly scoped witnesses. Absence of a witness does
+  not prove a complexity bound. General mutual recursion, dynamic dispatch, macro
+  expansion, arbitrary library internals, all-language coverage, termination and
+  general recurrences remain outside the guarantee. Some legitimate bounded or
+  short-circuit paths can require review. No automatic rewrite is applied.
+
+Each witness has a file, site, dimension, family and identifier. The gate promotes
+Standard to Performance and retains the original baseline. Removing the witness
+and passing the normal functional/invariant checks may resolve it.
+
+## Intentional bounded workloads
+
+For an unavoidable high-growth witness, an operator may approve an exact existing
+algorithmic check with the additional field:
+
+    "complexityReview": {
+      "kind": "bounded-workload",
+      "maxInput": 8192,
+      "reason": "Specific reviewed deployment workload and its assumptions"
+    }
+
+This is additional to the exact finding ID, file scope, dimension and the frozen
+native performance contract. It requires confirmation evidence at four or more
+distinct coordinates, at least a fourfold span ending at maxInput, all approved
+distributions, independent dimension variation, correct outputs and a declared
+growth ratio no greater than the cubic envelope of the span. An ordinary scaling
+pass, an exit-zero command or exploration data cannot discharge the risk. A
+coupled-dimensional witness cannot be discharged by the current one-axis check.
+
+This is finite-workload acceptance, not proof of polynomial asymptotics or a
+runtime enforcement of maxInput. If deployment requires a hard cap, implement the
+cap and independently verify boundary behavior; the operator must review those
+assumptions. General proof and stronger cross-language call-graph coverage require
+further work.

@@ -1,0 +1,6 @@
+id: dl-rust-exponential-pow-range
+valid:
+  - "fn f(n: u32) { for i in 0..1usize.pow(n) { consume(i); } }"
+  - "fn f(n: u32) { let value = 2usize.pow(n); consume(value); }"
+invalid:
+  - "fn f(n: u32) { for mask in 0..2usize.pow(n) { consume(mask); } }"

@@ -6,3 +6,4 @@ valid:
 invalid:
   - "fn f(n: usize) -> usize { if n < 2 { n } else { f(n - 1) + f(n - 2) } }"
   - "fn f(n: usize) -> usize { f(n - 1) + f(n - 1) }"
+  - "fn f(n: usize) -> usize { f(n + 1) + f(n + 1) }"

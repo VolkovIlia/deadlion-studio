@@ -13,6 +13,7 @@ RULE_RECURSION = "dl-py-additive-branching"
 RULE_ENUMERATION = "dl-py-combinatorial-enumeration"
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+TRY_NODES = (ast.Try, getattr(ast, "TryStar", ast.Try))
 CONSUMERS = {"list", "tuple", "set", "frozenset", "dict", "sum", "sorted", "min", "max", "any", "all"}
 
 
@@ -49,14 +50,18 @@ def recursive(fn, call):
 
 
 def step(arg, dimension):
-    """Recognize additive decreases, not multiplicative shrinkage."""
+    """Recognize additive progress in either direction, not multiplicative shrinkage."""
     if isinstance(arg, ast.BinOp) and name(arg.left) == dimension:
         if isinstance(arg.op, ast.Sub):
             k = integer(arg.right)
             return k is not None and k > 0
-        if isinstance(arg.op, ast.Add) and isinstance(arg.right, ast.UnaryOp):
-            k = integer(arg.right.operand)
-            return isinstance(arg.right.op, ast.USub) and k is not None and k > 0
+        if isinstance(arg.op, ast.Add):
+            k = integer(arg.right)
+            if k is not None and k > 0:
+                return True
+            if isinstance(arg.right, ast.UnaryOp):
+                k = integer(arg.right.operand)
+                return isinstance(arg.right.op, ast.USub) and k is not None and k > 0
     if isinstance(arg, ast.Subscript) and name(arg.value) == dimension and isinstance(arg.slice, ast.Slice):
         s = arg.slice
         lower = integer(s.lower)
@@ -157,7 +162,7 @@ def statement(node, matches):
         head = expression(node.subject, matches)
         choices = [suite(case.body, matches) for case in node.cases]
         return cat(head, best((), *(p[0] for p in choices))), cat(head, best(*(p[1] for p in choices)))
-    if isinstance(node, (ast.Try, ast.TryStar)):
+    if isinstance(node, TRY_NODES):
         # Handlers are alternatives, but a body prefix may execute before one.
         body = best(*suite(node.body, matches))
         handlers = best((), *(best(*suite(h.body, matches)) for h in node.handlers))
@@ -189,13 +194,25 @@ def recursion(path, fn, nodes):
             matches.setdefault(dim, set()).add(id(call))
     if len(matches) > MAX_RECURSIVE_DIMENSIONS:
         raise ValueError(f"complexity analysis exceeds recursive-dimension limit at {path}:{fn.lineno}")
+    found = False
     for dim, sites in matches.items():
         witness = best(*suite(fn.body, sites))
         if witness and len(witness) >= 2:
+            found = True
             yield report(path, fn, fn.name, dim, RULE_RECURSION, "potentially-exponential", witness,
-                         "Multiple recursive calls with additive input reduction can execute on one path. "
+                         "Multiple recursive calls with additive input steps can execute on one path. "
                          "Check overlapping states, cache key cardinality and worst-case recurrence; "
                          "a cache annotation alone does not establish a bound.")
+    if not found and len(matches) > 1:
+        witness = best(*suite(fn.body, set().union(*matches.values())))
+        if witness and len(witness) >= 2:
+            dims = sorted(matches)
+            row = report(path, fn, fn.name, dims[0], RULE_RECURSION,
+                         "multi-axis-combinatorial", witness,
+                         "Branching recursion changes different input dimensions. "
+                         "A single-axis sweep cannot resolve this coupled growth risk.")
+            row["growth"]["coupledDimensions"] = dims
+            yield row
 
 
 def aliases(nodes, body, params):
@@ -223,7 +240,7 @@ def dimension(node, bindings):
         if integer(bindings.get(key)) is not None:
             return None
         return key
-    if isinstance(node, ast.Call) and name(node.func) == "len" and len(node.args) == 1:
+    if isinstance(node, ast.Call) and name(node.func) in {"len", "range"} and len(node.args) == 1:
         return dimension(node.args[0], bindings)
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
         if integer(node.right) is not None:
@@ -276,6 +293,17 @@ def iterator_risk(node, bindings, modules, functions):
     if operation == "product":
         repeat = next((kw.value for kw in node.keywords if kw.arg == "repeat"), None)
         dim = dimension(repeat, bindings)
+        if dim and node.args and all(isinstance(a, (ast.List, ast.Tuple, ast.Set)) and len(a.elts) <= 1
+                                     for a in node.args):
+            return None
+        if not dim:
+            for arg in node.args:
+                if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.BinOp) and isinstance(arg.value.op, ast.Mult):
+                    pools, count = arg.value.left, arg.value.right
+                    if isinstance(pools, (ast.List, ast.Tuple)) and pools.elts:
+                        dim = dimension(count, bindings)
+                        if dim:
+                            break
         return (dim, "exponential") if dim else None
     if operation in {"permutations", "combinations", "combinations_with_replacement"} and node.args:
         r = node.args[1] if len(node.args) > 1 else next(

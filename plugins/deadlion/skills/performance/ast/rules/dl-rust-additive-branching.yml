@@ -1,12 +1,14 @@
 id: dl-rust-additive-branching
 language: Rust
 severity: warning
-message: "Multiple recursive calls with additive input reduction may cause exponential work. Verify the recurrence and cache state cardinality."
+message: "Multiple recursive calls with additive input steps may cause exponential work. Verify the recurrence and cache state cardinality."
 rule:
   all:
     - any:
         - pattern: "$F($N - $A) + $F($N - $B)"
         - pattern: "self.$F($N - $A) + self.$F($N - $B)"
+        - pattern: "$F($N + $A) + $F($N + $B)"
+        - pattern: "self.$F($N + $A) + self.$F($N + $B)"
     - inside:
         pattern: "fn $F($$$PARAMS) -> $RET { $$$BODY }"
         stopBy: end

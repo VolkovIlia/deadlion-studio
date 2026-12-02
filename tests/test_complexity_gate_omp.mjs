@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { openTask, read, validatePolicy } from "../plugins/deadlion/omp/evidence.mjs";
+import { verify, escalateAlgorithmic, algorithmicDisposition, algorithmicCoverage } from "../plugins/deadlion/omp/gate.mjs";
+
+test("correct exponential Python candidate cannot pass Standard verification; linear repair can", async t => {
+  const root = await mkdtemp(join(tmpdir(), "dl-complexity-gate-"));
+  const cwd = join(root, "repo"), policy = join(root, "policy.json");
+  const old = Object.fromEntries(["XDG_STATE_HOME", "DL_ENGINEERING_POLICY"].map(k => [k, process.env[k]]));
+  t.after(async () => {
+    for (const [k,v] of Object.entries(old)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    await rm(root,{recursive:true,force:true});
+  });
+  await mkdir(cwd);
+  process.env.XDG_STATE_HOME = join(root,"state");
+  process.env.DL_ENGINEERING_POLICY = policy;
+  const path = join(cwd,"algo.py");
+  const linear = "def fib(n):\n    a,b=0,1\n    for _ in range(n): a,b=b,a+b\n    return a\n";
+  await writeFile(path, linear);
+  await writeFile(join(cwd,"oracle.py"),
+    "from algo import fib\nassert [fib(i) for i in range(9)] == [0,1,1,2,3,5,8,13,21]\n");
+  const git=(...args)=>execFileSync("git",["-C",cwd,"-c","user.name=fixture","-c","user.email=fixture@test",...args]);
+  git("init","-q"); git("add","."); git("commit","-qm","linear baseline");
+  await writeFile(policy,JSON.stringify({tests:["python3","-B","oracle.py"],testsScope:["algo.py"],protectedPaths:["oracle.py"]}));
+  const task = await openTask({cwd},"Implement the requested edit.");
+  assert.equal(task.mode,"Standard");
+  await writeFile(path,"def fib(n):\n    if n < 2: return n\n    return fib(n-1)+fib(n-2)\n");
+  const rejected = await verify(task,undefined,Infinity);
+  const evidence = await read(rejected.receipt);
+  assert.equal(evidence.checks.find(c=>c.name==="functional tests")?.status,"PASS",JSON.stringify(evidence.checks));
+  assert.equal(task.mode,"Performance");
+  assert.ok(evidence.checks.some(c=>c.name.startsWith("algorithmic disposition ") &&
+    c.status==="NOT VERIFIED" && c.risk.growth.reviewRequired===true),JSON.stringify(evidence.checks));
+  assert.notEqual(rejected.status,"PASS");
+  await writeFile(path,linear+"# repaired implementation\n");
+  const accepted = await verify(task,undefined,Infinity);
+  assert.equal(accepted.status,"PASS",JSON.stringify((await read(accepted.receipt)).checks));
+});
+
+const growth = {operation:"branching-recursion",dimension:"n",collection:"n",reviewRequired:true};
+const area = [{path:"algo.py",component:"."}];
+function route(extra={}) {
+  const task={root:"/project",mode:"Standard",route:{mode:"Standard"}};
+  const rows=[{file:"/project/algo.py",symbol:"f",line:1,rule:"dl-py-additive-branching",
+    category:"algorithmic",evidenceLevel:"HEURISTIC",growth:{...growth,...extra}}];
+  escalateAlgorithmic(task,[{name:"dl-analyze",data:{diagnostics:rows}}],area);
+  return task;
+}
+
+test("a generic functional or scaling pass is not approval for high growth",()=>{
+  const task=route();
+  const id=task.route.algorithmic[0].id;
+  const generic={status:"PASS",coverage:{type:"algorithmic",paths:["algo.py"],findings:[id],
+    dimension:"n",resolution:"VERIFIED"}};
+  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
+  generic.coverage.reviewedGrowth=true;
+  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic]).length,0);
+  generic.coverage.dimension="m";
+  assert.equal(algorithmicDisposition(task,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
+  const coupled=route({coupledDimensions:["n","m"]});
+  generic.coverage.dimension="n";
+  assert.equal(algorithmicDisposition(coupled,"NOT APPLICABLE",[generic])[0].status,"NOT VERIFIED");
+});
+
+test("bounded-workload review requires explicit policy and a real isolated sweep",()=>{
+  const dim=[1,2,4,8];
+  const limit={implementation:"candidate",metric:"wall_ns",from:{n:1},to:{n:8},max_ratio:8};
+  const scaling={status:"MEASURED",correctness:"VERIFIED",complete:true,choice:"candidate",
+    settings:{dimensions:{n:dim},distributions:["uniform"],growth_limits:[limit]},
+    rows:dim.map(n=>({phase:"confirmation",implementation:"candidate",distribution:"uniform",dimensions:{n},wall_ns:n})),
+    checks:[{...limit,distribution:"uniform",status:"VERIFIED",interval:[7,8]}]};
+  const result={status:"PASS",coverage:{paths:["algo.py"]},data:{status:"VERIFIED",scaling}};
+  const step={type:"algorithmic",name:"review",scope:["algo.py"],findings:["risk"],dimension:"n",
+    argv:["dl-perf-gate"]};
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
+  step.complexityReview={kind:"bounded-workload",maxInput:8,reason:"Operator accepts only this tested range"};
+  validatePolicy({checks:[step]},["Standard","Performance"],{"algo.py":{}});
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,true);
+  scaling.rows.pop();
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
+  scaling.rows.push({phase:"exploration",implementation:"candidate",distribution:"uniform",dimensions:{n:8},wall_ns:8});
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
+  assert.throws(()=>validatePolicy({checks:[{...step,complexityReview:{kind:"bounded-workload",maxInput:8,reason:""}}]},
+    ["Standard","Performance"],{"algo.py":{}}),/complexity review/);
+});
