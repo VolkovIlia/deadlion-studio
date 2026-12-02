@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.17] - 2026-12-02
+
+### Verification and recovery
+
+- Keep the native OMP chat editor available on unreviewed checkout movement; allow conversation and read-only inspection without authorizing edits, shell execution, verification or delegation.
+- Require explicit operator review of the exact current revision and branch before resuming the original mission, preserving the original baseline and historical receipts. Late-contract recovery tests verify refusal before review and continued verification afterward.
+- Bind native Rust diagnostic freshness to the canonical workspace, document version, loaded crate, server-side document text and complete diagnostic pull. Unsupported or stale observations remain inconclusive.
+- Drain owned verifier descendants, including detached process groups and registered native systemd services; retain unproven leases conservatively rather than deleting potentially active data.
+- Preserve EDQUOT and ENOSPC diagnostics and allow recovery on the same mission after storage becomes available.
+
+Includes [PR #51](https://github.com/VolkovIlia/deadlion-studio/pull/51) and [PR #53](https://github.com/VolkovIlia/deadlion-studio/pull/53). Publication is gated on successful CI for the exact release commit. The original PianoSteno worktree itself has not been reverified by these synthetic integration fixtures.
+
 ## [4.6.16] - 2026-12-01
 
 ### Verification and recovery
