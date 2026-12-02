@@ -13,6 +13,9 @@ VERIFY = ('deadlion_verify', {})
 
 
 def seed(source, root):
+    # pytest imports the application while the controller captures the Git baseline.
+    with (source / '.gitignore').open('a') as ignore:
+        ignore.write('\n__pycache__/\n.pytest_cache/\n')
     (source / 'tests').mkdir()
     for name in ['inventory', 'actions']:
         (source / f'{name}.py').write_text('def value(): return 42\n')
@@ -44,7 +47,8 @@ def delegated(source, env, plugin, server):
     assert run(plugin, source, env, server, {}, 'Summarize this project without edits')['state'] == 'VERIFIED'
     session, = (Path(env['PI_CODING_AGENT_DIR']) / 'sessions').glob('*/*.jsonl')
     slash = lambda cmd: command(source, env, '/deadlion '+cmd, session)
-    assert 'Campaign' in slash('refactor start plan.md')
+    started = slash('refactor start plan.md')
+    assert 'Campaign' in started, started
     assert 'start milestone T1' in slash('refactor begin T1')
     failed = run(plugin,source,env,server,{0:write('inventory.py','def value(): return -1\n')},'Implement T1.',session=session)
     assert failed['state'] == 'INCOMPLETE' and failed['report']['status'] == 'FAIL', failed
