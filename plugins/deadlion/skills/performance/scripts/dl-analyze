@@ -126,6 +126,9 @@ def post_edit():
     if path.suffix not in SUFFIXES:
         return
     findings = list(inspect(["--", path]) if path.suffix == ".py" else structural([path]))
+    if path.suffix == ".py":
+        from complexity_graph import single_findings
+        findings.extend(single_findings(path, path.read_text()))
     if findings:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                          "additionalContext": json.dumps(findings)}}))
@@ -206,7 +209,13 @@ def isolated_analyzers(files, args):
             rows, truncated = call_path_findings(Path.cwd(), rust)
             findings.extend(rows)
             checked.append("call-paths")
-    return findings, checked, unavailable, truncated
+    graph_truncated = False
+    if python:
+        from complexity_graph import project_findings
+        rows, graph_truncated = project_findings(Path.cwd(), python)
+        findings.extend(rows)
+        checked.append("python-complexity-graph")
+    return findings, checked, unavailable, truncated, graph_truncated
 
 
 def main():
@@ -214,7 +223,10 @@ def main():
     if args.stdin_name is not None:
         if args.paths or args.deep or args.stdin_name.suffix != ".py":
             parser.error("--stdin-name expects one Python filename and no paths")
-        findings = list(inspect(["--stdin-filename", str(args.stdin_name), "-"], source=sys.stdin.read()))
+        from complexity_graph import single_findings
+        source = sys.stdin.read()
+        findings = list(inspect(["--stdin-filename", str(args.stdin_name), "-"], source=source))
+        findings.extend(single_findings(args.stdin_name, source))
         print(json.dumps(dict(status="CHECKED", scope="Ruff PERF and fast Python AST", files=1, diagnostics=findings)))
         return
     if bool(args.paths) == bool(args.all or args.changed):
@@ -227,7 +239,7 @@ def main():
     files = sorted(set(paths))
     if any(not p.is_file() or p.suffix not in SUFFIXES for p in files):
         raise ValueError("unsupported or missing input file")
-    findings, checked, unavailable, truncated = isolated_analyzers(files, args)
+    findings, checked, unavailable, truncated, graph_truncated = isolated_analyzers(files, args)
     coverage = {}
     if args.infer_cost:
         from native_diagnostics import infer_cost
@@ -244,6 +256,8 @@ def main():
         report["unavailable_tools"] = unavailable
     if truncated:
         report["call_paths_truncated"] = True
+    if graph_truncated:
+        report["python_complexity_context_truncated"] = True
     if args.infer_cost:
         report["scope"] += " and Infer Cost"
     if args.native:
@@ -262,6 +276,6 @@ if __name__ == "__main__":
             post_edit()
         else:
             main()
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, SyntaxError, RecursionError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(json.dumps(dict(status="NOT VERIFIED", reason=str(error))))
         sys.exit(2)
