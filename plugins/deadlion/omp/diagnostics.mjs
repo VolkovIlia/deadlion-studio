@@ -69,6 +69,10 @@ export function compact(report, seen) {
   for (const [k, d] of fresh.sort((a,b) => Number(b[1].severity === "ERROR") - Number(a[1].severity === "ERROR"))) {
     const item = { file: d.file, line: d.line, rule: d.rule, severity: d.severity,
       explanation: d.explanation.slice(0, 300), typeContext: d.typeContext?.text.slice(0, 240), confirm: d.confirm?.slice(0, 160) };
+    if (d.semanticStatus) {
+      item.semanticStatus = d.semanticStatus;
+      item.semanticReason = d.semanticReason?.slice(0, 240);
+    }
     if (d.category && d.category !== "performance") item.category = d.category;
     if (d.growth) item.growth = d.growth;
     if (JSON.stringify([...diagnostics, item]).length > 3000) break;
@@ -79,15 +83,24 @@ export function compact(report, seen) {
 }
 
 export async function feedback(task, event, ctx, seen, lookup, signal) {
+  const started = Date.now();
+  const remaining = () => Math.min(timeLeft(task), (task.analysisMs ?? Infinity) - (Date.now() - started));
   const files = await regular(task.root, editPaths(event).map(p => resolve(ctx.cwd, p)).filter(supported));
-  if (!files.length) return;
-  const report = await analyze(files, { cwd: ctx.cwd, signal, timeout: Math.min(5000, timeLeft(task)) });
+  if (!files.length || remaining() <= 0) return;
+  const report = await analyze(files, { cwd: ctx.cwd, signal, timeout: Math.max(1, Math.min(5000, remaining())) });
   const target = report.diagnostics.find(d => d.semanticTarget);
   if (lookup && target) {
-    const before = await realpath(target.file);
-    const timeout = AbortSignal.timeout(Math.max(1, Math.min(3000, timeLeft(task))));
-    try { target.typeContext = await lookup(ctx.cwd, before, target.semanticTarget, signal ? AbortSignal.any([signal, timeout]) : timeout); }
-    catch (error) { target.semanticStatus = "INCONCLUSIVE"; target.semanticReason = error.message; }
+    try {
+      const before = await realpath(target.file);
+      const budget = Math.min(6000, remaining());
+      if (budget <= 0) throw new Error("Analysis budget exhausted before native LSP hover");
+      const timeout = AbortSignal.timeout(Math.max(1, budget));
+      target.typeContext = await lookup(ctx.cwd, before, target.semanticTarget, signal ? AbortSignal.any([signal, timeout]) : timeout);
+      if (!target.typeContext) throw new Error("Native LSP hover returned no usable evidence");
+    } catch (error) {
+      target.semanticStatus = "INCONCLUSIVE";
+      target.semanticReason = String(error?.message ?? error);
+    }
   }
   report.filesAnalyzed = files;
   const path = join(task.directory, "analysis-" + randomUUID() + ".json");

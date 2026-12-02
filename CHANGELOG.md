@@ -16,7 +16,10 @@ All notable changes to this project are documented here. The format follows
 - Drain owned verifier descendants, including detached process groups and registered native systemd services; retain unproven leases conservatively rather than deleting potentially active data.
 - Preserve EDQUOT and ENOSPC diagnostics and allow recovery on the same mission after storage becomes available.
 
-Includes [PR #51](https://github.com/VolkovIlia/deadlion-studio/pull/51) and [PR #53](https://github.com/VolkovIlia/deadlion-studio/pull/53). Publication is gated on successful CI for the exact release commit. The original PianoSteno worktree itself has not been reverified by these synthetic integration fixtures.
+- Retry a failed or empty native LSP hover once within the remaining analysis budget; preserve cancellation and explicitly report unavailable semantic enrichment.
+- Reuse the hosted Rust toolchain for live stability and long-campaign checks, avoiding duplicate apt Rust downloads; bound network waits without skipping any test.
+
+Includes [PR #51](https://github.com/VolkovIlia/deadlion-studio/pull/51), [PR #53](https://github.com/VolkovIlia/deadlion-studio/pull/53) and [PR #54](https://github.com/VolkovIlia/deadlion-studio/pull/54). Publication is gated on successful CI for the exact release commit. The original PianoSteno worktree itself has not been reverified by these synthetic integration fixtures.
 
 ## [4.6.16] - 2026-12-01
 
