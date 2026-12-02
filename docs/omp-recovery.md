@@ -133,6 +133,12 @@ A fully sealed operation may be collected after restarting the same OMP session.
 
 For legacy verifier/configuration migration, restart the original OMP session after installation and approved LSP profile repairs. Configuration drift and the loaded verifier identity are separately recorded, including home and custom profile configuration. Preserve the existing task ID and baseline; use the operator requalification challenge if the core or trusted inputs changed. A protected oracle change is not a routine repair.
 
+### A moved checkout must not lock the chat
+
+If an unfinished mission has an unreviewed Git revision, Deadlion records NOT VERIFIED and allows normal conversation and native read/grep/find/ls inspection. Editing, arbitrary shell execution, verification and delegation are blocked until the operator reviews the changes. It never aborts a new chat prompt or rewrites the editor to force a command. Run `/deadlion resume` or `/deadlion continue` after reviewing the current HEAD; the acknowledgement is bound to that exact revision and branch, retaining the original baseline and historical receipts. Any later unreviewed revision needs another decision. `/deadlion new` explicitly starts a distinct task. Campaigns still require their checkpoint recovery commands. A reviewed revision is not a PASS.
+
+Contract approval freezes the selected inputs; it does not review a new checkout. If a late contract arrives in a new commit, approve the contract and explicitly review HEAD using `/deadlion resume` before running `/deadlion verify`. The original baseline is retained.
+
 ### Explicit Rust compiler-equivalent evidence
 
 A clean Rust LSP summary remains INCONCLUSIVE unless the host provides a document-version and workspace-bound completion observation. If an operator accepts a scoped compiler substitute, add an approved check with type `rust-compiler`, server `rust-analyzer`, exact Rust source paths in scope, and argv `["cargo","check","--workspace","--all-targets","--offline","--message-format=json"]`. The gate requires completed Cargo JSON and target records, never just exit zero. The receipt preserves the original unverified LSP status and identifies the substitute; this is not proof of editor-buffer freshness or untested configurations. Fresh error observations cannot be overridden. Normal functional and invariant checks remain mandatory.
@@ -140,7 +146,3 @@ A clean Rust LSP summary remains INCONCLUSIVE unless the host provides a documen
 Campaigns also accept additive artifact checks while their owning milestone is stopped, or while the final cumulative task is incomplete. The operator challenge binds the campaign ID, original baseline, current checkpoint, plan, exact proposal and input identities. The campaign journal is authoritative; later milestones and the final cumulative gate inherit the approved checks. Past milestone receipts are kept as historical evidence, not rewritten. Existing scope and budget restrictions remain in force.
 
 The stop hook routes approved multi-sample, relative-resource and load/scaling contracts directly to the long-operation path; a short fixed-size check may still discover a longer operation dynamically. Pending polling and collection do not consume correction attempts. This avoids launching a known expensive experiment only to kill it at the hook boundary.
-
-### A moved checkout must not lock the chat
-
-If an unfinished mission has an unreviewed Git revision, Deadlion records NOT VERIFIED and allows normal conversation and native read/grep/find/ls inspection. Editing, arbitrary shell execution, verification and delegation are blocked until the operator reviews the changes. It never aborts a new chat prompt or rewrites the editor to force a command. Run `/deadlion resume` or `/deadlion continue` after reviewing the current HEAD; the acknowledgement is bound to that exact revision and branch, retaining the original baseline and historical receipts. Any later unreviewed revision needs another decision. `/deadlion new` explicitly starts a distinct task. Campaigns still require their checkpoint recovery commands. A reviewed revision is not a PASS.
