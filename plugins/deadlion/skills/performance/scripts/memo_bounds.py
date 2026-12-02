@@ -185,6 +185,11 @@ def apply_proofs(path, tree, diagnostics, models):
     independent allocation, functional, interprocedural or measured checks.
     """
     from pathlib import Path
+    # A local module may shadow the stdlib name. Do not waive recursion
+    # witnesses when such a binding is visible next to this source.
+    parent = Path(path).resolve().parent
+    if (parent / "functools.py").exists() or (parent / "functools" / "__init__.py").exists():
+        return models
     proofs = list(proof_rows(tree, path))
     if not proofs:
         return models

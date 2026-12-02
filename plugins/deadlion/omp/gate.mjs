@@ -159,6 +159,7 @@ async function nativeReview(task, sources, options) {
     report.symbolic_files = [...report.symbolic_files ?? [], ...more.symbolic_files ?? []];
     report.unavailable_tools = [...new Set([...(report.unavailable_tools ?? []), ...(more.unavailable_tools ?? [])])];
     if (more.python_complexity_context_truncated) report.python_complexity_context_truncated = true;
+    if (more.python_complexity_graph_coverage) report.python_complexity_graph_coverage = more.python_complexity_graph_coverage;
     if (more.call_paths_truncated) report.call_paths_truncated = true;
     report.checked_tools.push(...more.checked_tools);
     Object.assign(report.native_tools, more.native_tools);

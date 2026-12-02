@@ -20,7 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 from complexity import findings
 from complexity_graph import single_findings
 from recurrence import add_witnesses
-sys.path.remove(str(SCRIPTS))
+# Keep the trusted scripts path for lazy analyzer imports during the in-process benchmark.
 
 # Curated examples use fresh names and independent positive/negative labels.
 CASES = [

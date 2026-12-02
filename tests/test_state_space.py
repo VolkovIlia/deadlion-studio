@@ -14,6 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 from complexity import findings
 from recurrence import add_witnesses
 from memo_bounds import proof_rows
+import space_bounds  # load the trusted lazy dependency before restoring sys.path
 sys.path.remove(str(SCRIPTS))
 
 
@@ -115,3 +116,14 @@ def test_fallback_cli_keeps_both_models_and_storage_risks(tmp_path):
     assert any(m.get("cacheKind") for m in data["complexity_models"])
     assert any(d["growth"].get("resource")=="memory" and d["growth"]["reviewRequired"] for d in data["diagnostics"])
     assert not any(d["growth"].get("memoization") and d["growth"]["reviewRequired"] for d in data["diagnostics"])
+
+
+def test_visible_stdlib_shadow_does_not_clear_risk(tmp_path):
+    path = tmp_path / "candidate.py"
+    source = "from functools import cache\n@cache\ndef f(n):\n if n<2: return n\n return f(n-1)+f(n-2)"
+    path.write_text(source)
+    (tmp_path/"functools.py").write_text("def cache(fn): return fn\n")
+    rows = list(findings(path,source))
+    models = add_witnesses(path,source,rows)
+    assert any(r["growth"]["reviewRequired"] for r in rows)
+    assert not any(m.get("cacheKind") for m in models)
