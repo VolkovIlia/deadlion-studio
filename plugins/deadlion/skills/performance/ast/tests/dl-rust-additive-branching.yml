@@ -1,0 +1,8 @@
+id: dl-rust-additive-branching
+valid:
+  - "fn f(n: usize) -> usize { if n < 2 { n } else { f(n / 2) + f(n / 2) } }"
+  - "fn f(n: usize) -> usize { g(n - 1) + g(n - 2) }"
+  - "fn f(n: usize) -> usize { if n < 2 { n } else { f(n - 1) } }"
+invalid:
+  - "fn f(n: usize) -> usize { if n < 2 { n } else { f(n - 1) + f(n - 2) } }"
+  - "fn f(n: usize) -> usize { f(n - 1) + f(n - 1) }"

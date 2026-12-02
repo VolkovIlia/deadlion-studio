@@ -165,6 +165,9 @@ async function checkAnalyzers(task, sources, options, checks) {
       const data = await nativeReview(task, sources, options());
       const missing = (task.policy.requiredAnalyzers || []).filter(name => name !== "semgrep" && !data.checked_tools.includes(name) &&
         data.native_tools?.[name === "clippy" ? "cargo" : name] !== "selected");
+      // Rust complexity witnesses depend on the trusted structural parser.
+      if (sources.some(path => path.endsWith(".rs")) && data.unavailable_tools?.includes("ast-grep") &&
+          !missing.includes("ast-grep")) missing.push("ast-grep");
       checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
         data.diagnostics.length || data.unavailable_tools?.length ? "WARNING" : "PASS", missing, data,
         coverage: { type: "static", paths: sources.map(path => relative(task.root, path)) },
@@ -298,12 +301,14 @@ export function escalateAlgorithmic(task, checks, area) {
   task.route.algorithmic = findings.map(finding => {
     const file = relative(task.root, resolve(task.root, finding.file));
     const operation = finding.growth?.operation ?? "work";
-    const identity = finding.growth?.collection ? ":" + (finding.symbol ?? finding.line ?? "site") + ":" + finding.growth.collection : "";
+    const identity = finding.growth?.collection ? ":" + (finding.symbol ?? "site") +
+      (finding.growth.reviewRequired || !finding.symbol ? ":" + (finding.line ?? "unknown") : "") +
+      ":" + finding.growth.collection : "";
     return {
       id: file + ":" + finding.rule + ":" + operation + identity,
       file, paths: pathsFor(finding), rule: finding.rule, growth: finding.growth,
       confirmed: finding.evidenceLevel && !["HEURISTIC", "INCONCLUSIVE"].includes(finding.evidenceLevel),
-      requiresInvestigation: finding.source === "call-paths",
+      requiresInvestigation: finding.source === "call-paths" || finding.growth?.reviewRequired === true,
     };
   });
   task.route.algorithmicOnly ||= wasStandard;
@@ -454,11 +459,13 @@ export function algorithmicDisposition(task, performance, checks = []) {
       check.coverage.findings?.includes(risk.id) &&
       (risk.paths ?? [risk.file]).every(path => check.coverage.paths?.includes(path)) &&
       (!risk.growth?.dimension || check.coverage.dimension === risk.growth.dimension) &&
-      check.coverage.resolution === "VERIFIED");
+      check.coverage.resolution === "VERIFIED" &&
+      (!risk.growth?.reviewRequired || check.coverage.reviewedGrowth === true));
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
       status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
-      reason: "Unresolved growth risk: " + risk.file + " / " + (risk.growth?.operation ?? "work"), risk }];
+      reason: "Unresolved growth risk: " + risk.file + " / " + (risk.growth?.operation ?? "work") +
+        (risk.growth?.reviewRequired ? "; remove the risk or obtain operator-approved bounded-workload evidence" : ""), risk }];
   });
   if (!task.route?.algorithmicOnly && performance === "NOT APPLICABLE")
     result.push({ name: "approved experimental contract", status: "NOT VERIFIED" });
@@ -551,24 +558,33 @@ export function applyRustCompilerEvidence(checks) {
 // Every distribution must contain an isolated sweep of the approved dimension
 // and a matching predeclared growth limit. A correlated multi-axis change cannot
 // certify the claimed axis, and exploration samples never discharge a finding.
-function growthSweep(scaling, dimension) {
+function growthSweep(scaling, dimension, review) {
   const settings = scaling.settings ?? {};
   const dimensions = Object.keys(settings.dimensions ?? {});
   const distributions = settings.distributions ?? [];
   if (!dimensions.includes(dimension) || !distributions.length) return false;
+  if (review && (review.kind !== "bounded-workload" || !Number.isSafeInteger(review.maxInput) ||
+      review.maxInput < 4 || typeof review.reason !== "string" || !review.reason.trim() ||
+      !Array.isArray(settings.dimensions[dimension]) ||
+      Math.max(...settings.dimensions[dimension]) !== review.maxInput)) return false;
   const same = (a,b) => dimensions.every(key => a?.[key] === b?.[key]);
   const rows = (scaling.rows ?? []).filter(row => row.phase === "confirmation" &&
     row.implementation === scaling.choice);
   const limits = (settings.growth_limits ?? []).filter(limit =>
     limit.implementation === scaling.choice && Number.isFinite(limit.from?.[dimension]) &&
     Number.isFinite(limit.to?.[dimension]) && limit.from[dimension] < limit.to[dimension] &&
-    dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]));
+    dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]) &&
+    (!review || (limit.to[dimension] === review.maxInput && limit.from[dimension] >= 1 &&
+      limit.to[dimension] / limit.from[dimension] >= 4 &&
+      Number.isFinite(limit.max_ratio) &&
+      limit.max_ratio <= (limit.to[dimension] / limit.from[dimension]) ** 3)));
   return limits.some(limit => distributions.every(distribution => {
     const cohort = rows.filter(row => row.distribution === distribution &&
       dimensions.every(key => key === dimension || row.dimensions?.[key] === limit.from[key]) &&
       Number.isFinite(row[limit.metric]) && row[limit.metric] >= 0);
     const observed = new Set(cohort.map(row => row.dimensions?.[dimension]).filter(Number.isFinite));
-    return observed.size >= 3 && observed.has(limit.from[dimension]) && observed.has(limit.to[dimension]) &&
+    const inRange = [...observed].filter(n => n >= limit.from[dimension] && n <= limit.to[dimension]);
+    return inRange.length >= (review ? 4 : 3) && observed.has(limit.from[dimension]) && observed.has(limit.to[dimension]) &&
       (scaling.checks ?? []).some(check => check.implementation === scaling.choice &&
         check.distribution === distribution && check.metric === limit.metric &&
         same(check.from,limit.from) && same(check.to,limit.to) &&
@@ -584,8 +600,11 @@ export function algorithmicCoverage(result, step) {
     step.scope.every(path => result.coverage?.paths?.includes(path)) &&
     scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
     growthSweep(scaling,step.dimension);
+  const reviewedGrowth = !!(measured && step.complexityReview &&
+    growthSweep(scaling, step.dimension, step.complexityReview));
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
-    dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED" };
+    dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED",
+    reviewedGrowth, ...(reviewedGrowth ? { complexityReview: step.complexityReview } : {}) };
 }
 
 function bindAlgorithmicChecks(task, checks, area) {

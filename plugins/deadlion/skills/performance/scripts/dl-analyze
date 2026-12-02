@@ -39,13 +39,13 @@ def inspect(files, *, source=None, deep=False):
                    explanation=item["message"], confirm="Review control flow and semantics." if structural_hint
                    else "Measure this path on representative input and verify semantics.")
 
-    if not deep:
-        from python_hints import hints
-        if source is not None:
-            yield from hints(files[1], source)
-        else:
-            for file in files[1:]:
-                yield from hints(file, Path(file).read_text())
+    from complexity import findings as complexity_findings
+    from python_hints import hints
+    for file, text in ([(files[1], source)] if source is not None else
+                       ((file, Path(file).read_text()) for file in files[1:])):
+        yield from complexity_findings(file, text)
+        if not deep:
+            yield from hints(file, text)
 
 
 def cached_python(files, directory):
@@ -55,7 +55,8 @@ def cached_python(files, directory):
         raise ValueError("ruff missing")
     stat = Path(binary).stat()
     identity = (binary, stat.st_dev, stat.st_ino, stat.st_ctime_ns, Path(__file__).stat().st_ctime_ns,
-                Path(__file__).with_name("python_hints.py").stat().st_ctime_ns)
+                Path(__file__).with_name("python_hints.py").stat().st_ctime_ns,
+                Path(__file__).with_name("complexity.py").stat().st_ctime_ns)
     directory.mkdir(parents=True, exist_ok=True)
     for path in files:
         source = path.read_text(encoding="utf-8")
@@ -85,6 +86,10 @@ GROWTH = {
     "dl-rust-callback-rebuild": {"operation": "rebuild", "boundary": "callback"},
     "dl-rust-whole-text-clone": {"operation": "clone", "boundary": "insertion"},
     "dl-rust-full-objective-recompute": {"operation": "recompute", "boundary": "trial"},
+    "dl-rust-additive-branching": {"operation": "branching-recursion", "boundary": "input",
+                                   "family": "potentially-exponential", "reviewRequired": True},
+    "dl-rust-exponential-range": {"operation": "enumerate", "boundary": "input",
+                                  "family": "exponential", "reviewRequired": True},
 }
 
 
@@ -102,6 +107,14 @@ def structural(files):
                        rule=rule, severity="WARNING", confidence="heuristic",
                        explanation=item["message"], confirm="Profile on the target workload.")
         if growth:
+            growth = dict(growth)
+            if growth.get("reviewRequired"):
+                variables = item.get("metaVariables", {}).get("single", {})
+                dimension = variables.get("N", {}).get("text")
+                if not dimension:
+                    raise ValueError("complexity rule omitted its input-dimension witness")
+                growth.update(dimension=dimension, collection=dimension)
+                finding.update(symbol=variables.get("F", {}).get("text"), severity="ERROR")
             finding.update(category="algorithmic", growth=growth)
         yield finding
 
@@ -164,9 +177,12 @@ def isolated_analyzers(files, args):
     if python:
         if args.available and not shutil.which("ruff"):
             from python_hints import hints
+            from complexity import findings as complexity_findings
             unavailable.append("ruff")
             for path in python:
-                findings.extend(hints(path, path.read_text()))
+                source = path.read_text()
+                findings.extend(hints(path, source))
+                findings.extend(complexity_findings(path, source))
         elif args.cache_dir and not args.deep:
             findings.extend(cached_python(python, args.cache_dir))
             checked.append("ruff")

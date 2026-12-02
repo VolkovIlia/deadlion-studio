@@ -1,0 +1,13 @@
+id: dl-rust-exponential-range
+language: Rust
+severity: warning
+message: "The loop enumerates a potentially exponential number of states. Verify the input bound and actual work."
+rule:
+  any:
+    - pattern: "for $I in 0..($ONE << $N) { $$$BODY }"
+    - pattern: "for $I in 0..$ONE.pow($N) { $$$BODY }"
+constraints:
+  ONE:
+    regex: '^(1|[2-9][0-9]*)(u8|u16|u32|u64|u128|usize)?$'
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
