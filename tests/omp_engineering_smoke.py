@@ -423,12 +423,18 @@ def complexity_scenario(source, env, server, policy):
     policy.write_text(json.dumps({"tests": ["python3", "-B", "-c",
         "from growth_fixture import fib; assert [fib(i) for i in range(9)] == [0,1,1,2,3,5,8,13,21]"],
         "testsScope": ["growth_fixture.py"], "maxCorrections": 0}))
+    # Native hosts can emit one extra continuation on either rejection or
+    # successful repair. Bound the interaction count without tying the gate
+    # assertion to a particular transport event sequence.
     rejected = trial(source, env, server, {0: ("write", {"path": path.name, "content": exponential})},
-                     "INCOMPLETE", 2)
+                     "INCOMPLETE", None)
+    assert 2 <= server.calls <= 3, (server.calls, rejected)
+    assert path.read_text() == exponential
+    assert path.name in rejected["paths"] and rejected["status"] == "NOT VERIFIED", rejected
     assert any(c["name"] == "functional tests" and c["status"] == "PASS" for c in rejected["checks"]), rejected
     assert any(c["name"].startswith("algorithmic disposition ") and c["status"] == "NOT VERIFIED"
                and c["risk"]["growth"]["reviewRequired"] for c in rejected["checks"]), rejected
-    assert "dl-py-additive-branching" in server.context[1], server.context[1][-3000:]
+    assert any("dl-py-additive-branching" in context for context in server.context[1:]), server.context[-1][-3000:]
     models = next(c["data"]["complexity_models"] for c in rejected["checks"] if c["name"] == "dl-analyze")
     assert any(m["symbol"] == "fib" and m["family"] == "exponential"
                and m["status"] == "SOLVED_MODEL" for m in models), models
