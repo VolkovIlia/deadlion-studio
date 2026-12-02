@@ -60,7 +60,7 @@ instructions, CPU time or wall time, with an additional verified absolute budget
 at the maximum coordinate in every distribution. A memory-only measurement is
 not evidence of acceptable work. An ordinary scaling pass, an exit-zero command
 or exploration data cannot discharge the risk. A coupled-dimensional witness or
-multi-axis contract cannot be discharged by the current one-axis review.
+multi-axis contract cannot be discharged by the one-axis review; use the independently validated multi-axis review described below.
 
 This is finite-workload acceptance, not proof of polynomial asymptotics or a
 runtime enforcement of maxInput. If deployment requires a hard cap, implement the
@@ -72,7 +72,7 @@ further work.
 
 The native analyzer additionally emits `complexity_models` for direct recursive functions, including explicit UNSUPPORTED records. A restricted AST extractor requires one integer input, a returning constant threshold base case, uncached direct recursion, scalar operations and complete range(n) loops. It builds positive recurrences with additive or floor-dividing subproblem sizes, polynomial multiplicities and polynomial local toll. The solver uses exact rational comparisons for Master/Akra-Bazzi cases; additive branching and factorial models have explicit derivations. Mixed shrinking models retain a mandatory superpolynomial-risk obligation without claiming an exact order. For example, n-fold calls to f(n-1) give Theta(n!), and two calls to f(n//2) with a linear toll give Theta(n log n).
 
-These are conditional solutions of a normalized work model, not proven Python execution time, bit complexity, memory use or termination of arbitrary code. Unsupported constructs are reported and never used as positive evidence. Only high-growth models create or enrich mandatory risk witnesses. Existing structural checks remain independent; a cheap symbolic model cannot waive a separate risk or functional check. The model scan runs in normal, deep, cache, Ruff-unavailable and stdin paths. It does not execute candidate code. General CFG, cross-language symbolic extraction, proof of memoized-state cardinality and multi-axis/runtime-cap verification remain future obligations.
+These are conditional solutions of a normalized work model, not proven Python execution time, bit complexity, memory use or termination of arbitrary code. Unsupported constructs are reported and never used as positive evidence. Only high-growth models create or enrich mandatory risk witnesses. Existing structural checks remain independent; a cheap symbolic model cannot waive a separate risk or functional check. The model scan runs in normal, deep, cache, Ruff-unavailable and stdin paths. It does not execute candidate code. General CFG, cross-language symbolic extraction, and proof of arbitrary memoized-state cardinality and runtime caps remain future obligations.
 
 An operator can opt into stricter coverage for exact Python paths in the pinned engineering policy: `"complexityStrictPaths": ["src/solver.py"]`. For changed selected files the gate additionally refuses incomplete bounded project context, missing symbolic scan metadata or unsupported direct recursive models. This does not certify unresolved dynamic dispatch or nonrecursive functions; it is a limited coverage requirement, separate from the mandatory high-growth check. Default policy continues to block detected growth risks without rejecting every unsupported source construct across a large repository.
 

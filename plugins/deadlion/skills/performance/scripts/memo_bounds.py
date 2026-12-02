@@ -74,7 +74,7 @@ def signature(fn):
     params = [arg.arg for arg in (*args.posonlyargs, *args.args)]
     require(1 <= len(params) <= MAX_AXES and not (args.vararg or args.kwarg or args.kwonlyargs or args.defaults),
             "requires one to four fixed positional dimensions")
-    require(fn.name not in params, "recursive binding shadowed by input")
+    require(fn.name not in params and len(params) == len(set(params)), "recursive binding or parameter identity ambiguous")
     return params
 
 
@@ -165,14 +165,17 @@ def extract(tree, fn):
 
 
 def proof_rows(tree, path):
-    for fn in tree.body:
-        if not isinstance(fn, ast.FunctionDef) or not fn.decorator_list:
-            continue
-        try:
-            row = extract(tree, fn)
-        except Unsupported:
-            continue
-        yield dict(row, file=str(path), symbol=fn.name, line=fn.lineno, column=fn.col_offset+1)
+    candidates = [fn for fn in tree.body if isinstance(fn, ast.FunctionDef) and fn.decorator_list]
+    # The binding proof admits no other decorated definition. Reject up front
+    # rather than performing a full module walk once per decorated function.
+    if len(candidates) != 1:
+        return
+    fn = candidates[0]
+    try:
+        row = extract(tree, fn)
+    except Unsupported:
+        return
+    yield dict(row, file=str(path), symbol=fn.name, line=fn.lineno, column=fn.col_offset+1)
 
 
 def apply_proofs(path, tree, diagnostics, models):
@@ -193,7 +196,7 @@ def apply_proofs(path, tree, diagnostics, models):
         if Path(d["file"]).resolve() != resolved:
             continue
         proof = by_site.get((d["line"], d.get("symbol")))
-        if not proof or d.get("growth", {}).get("dimension") not in proof["dimensions"]:
+        if not proof or d.get("range", {}).get("startColumn") != proof["column"] or d.get("growth", {}).get("dimension") not in proof["dimensions"]:
             continue
         d["growth"] = dict(d["growth"], reviewRequired=False, memoization=proof)
         d["category"] = "complexity-model"

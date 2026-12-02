@@ -23,7 +23,7 @@ def materialization(node, bindings, modules, functions):
                 dim = exponent(count, bindings)
                 if dim:
                     return dim, "exponential"
-    if isinstance(node, ast.Call) and name(node.func) in {"list", "tuple", "sorted", "bytearray"} and len(node.args) == 1:
+    if isinstance(node, ast.Call) and name(node.func) in {"list", "tuple", "sorted", "bytearray"} and len(node.args) == 1 and not node.keywords:
         risk = iterator_risk(node.args[0], bindings, modules, functions)
         if risk:
             return risk
