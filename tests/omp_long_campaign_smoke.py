@@ -45,7 +45,8 @@ def unborn_campaign(root, server):
     project.mkdir()
     fixture.git(project, "init", "-q")
     (project / "user-notes.txt").write_text("preserve dirty data\n")
-    checks = [checks_for("first.txt", 1), checks_for("second.txt", 1)]
+    checks = [dict(checks_for(path, 1), eligibleFrom=f"T{i}")
+              for i, path in enumerate(("first.txt", "second.txt"), 1)]
     plan = "# Unborn campaign\nGoal: Complete both stages\nStatus: approved\n\n"
     plan += stage("T1", "first.txt", "First stage", "—", checks[0]["name"]) + "\n"
     plan += stage("T2", "second.txt", "Second stage", "T1", checks[1]["name"])
@@ -105,7 +106,8 @@ def configure_blocker(source, env, nested):
                         "settings.txt"]}
     if nested:
         blocked["cwd"] = "worker"
-    checks = [blocked, checks_for(settings, 1), checks_for("result.txt", 1)]
+    checks = [dict(check, eligibleFrom=f"T{i}") for i, check in
+              enumerate((blocked, checks_for(settings, 1), checks_for("result.txt", 1)), 1)]
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
     plan = "# Reconsider blocker\nGoal: Complete the approved stages\nStatus: approved\n\n"
     plan += stage("T1", candidate, "Verify configured candidate", "—", blocked["name"]) + "\n"
@@ -172,7 +174,8 @@ def configure_capability(source, env):
     (source / "settings.conf").write_text("missing\n")
     gate = {"name": "capability gate", "type": "functional", "scope": ["candidate"],
             "argv": ["python3", "runner.py", "settings.conf"]}
-    checks = [gate, checks_for("settings.conf", 1), checks_for("result.txt", 1)]
+    checks = [dict(check, eligibleFrom=f"T{i}") for i, check in
+              enumerate((gate, checks_for("settings.conf", 1), checks_for("result.txt", 1)), 1)]
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
     plan = "# Capability blocker\nGoal: Complete the approved stages\nStatus: approved\n\n"
     plan += stage("T1", "candidate", "Verify the capability gate", "—", gate["name"]) + "\n"
@@ -234,8 +237,9 @@ def tool_blocker(root, server):
     unrelated = binaries / "ast-grep"
     unrelated.write_text("#!/bin/sh\nexit 0\n")
     unrelated.chmod(0o755)
-    gate = {"name": "detekt gate", "type": "functional", "scope": ["candidate"], "argv": ["detekt", "--version"]}
-    other = checks_for("other.txt", 1)
+    gate = {"name": "detekt gate", "type": "functional", "scope": ["candidate"],
+            "argv": ["detekt", "--version"], "eligibleFrom": "T1"}
+    other = dict(checks_for("other.txt", 1), eligibleFrom="T2")
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": [gate, other],
                                                            "isolatedCheckout": str(source)}))
     plan = "# Tools\nGoal: Recover a missing verification tool\nStatus: approved\n\n"
@@ -268,7 +272,8 @@ def tool_blocker(root, server):
         return json.loads(result.stdout), result.stderr[-1500:]
 
     verdict, failure = run(steps)
-    assert verdict["state"] == "INCOMPLETE", (verdict, failure)
+    assert verdict["state"] == "WAITING" and verdict["status"] == "NOT VERIFIED", (verdict, failure)
+    assert verdict["mission"] == original["id"] and verdict["next"] == "/deadlion refactor retry T1", verdict
     current = json.loads((directory / "plan-state.json").read_bytes())
     assert current["milestones"]["T1"] == "DEFERRED" and set(current["results"]) == {"T2"}, current
     assert current["blockers"]["T1"]["tools"]["detekt"]["status"] == "unavailable", current["blockers"]
@@ -295,10 +300,10 @@ def tool_blocker(root, server):
             return write("candidate", "verified\n")
 
     verdict, failure = run(second)
-    assert verdict["state"] == "INCOMPLETE", (verdict, failure)
-    reason = verdict["report"]["failures"][0]["reason"]
-    assert "Verification inputs changed" in reason, reason
-    digest, = re.findall(r"requalify ([0-9a-f]{64})", reason)
+    assert verdict["state"] == "AWAITING_APPROVAL" and verdict["status"] == "NOT VERIFIED", (verdict, failure)
+    challenge = verdict["report"]["failures"][0]
+    digest = challenge["requalification"]
+    assert re.fullmatch(r"[0-9a-f]{64}", digest) and f"/deadlion requalify {digest}" in challenge["reason"], challenge
     campaign_command(source, env, session, "/deadlion requalify " + digest)
     campaign_command(source, env, session, "/deadlion refactor verify")
     current = json.loads((directory / "plan-state.json").read_bytes())
@@ -312,7 +317,7 @@ def tool_blocker(root, server):
 
 def long_campaign(root, server, goal=False):
     source, env, session = prepare(root, server)
-    checks = [checks_for(f"part-{n:02}.txt", 1) for n in range(1, 13)]
+    checks = [dict(checks_for(f"part-{n:02}.txt", 1), eligibleFrom=f"T{n}") for n in range(1, 13)]
     Path(env["DL_ENGINEERING_POLICY"]).write_text(json.dumps({"checks": checks}))
     plan = "# Long mission\nGoal: Verify all independent parts\nStatus: approved\n\n"
     plan += "\n".join(stage(f"T{n}", f"part-{n:02}.txt", f"Verify part {n}", "—", checks[n - 1]["name"])
@@ -402,6 +407,7 @@ def configure_split_suite(source, env):
     for number in range(1, 4):
         path = f"part-{number}.txt"
         checks.append({"name": f"stage {number}", "type": "functional", "scope": [path],
+                       "eligibleFrom": f"T{number + 1}",
                        "argv": ["python3", "-c",
                                 f"from pathlib import Path; assert Path({path!r}).read_text() == 'verified\\n'"]})
     policy = Path(env["DL_ENGINEERING_POLICY"])

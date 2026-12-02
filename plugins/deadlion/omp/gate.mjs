@@ -19,7 +19,7 @@ import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
 import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { checkoutBytes } from "./task-input.mjs";
-import { contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
+import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -224,7 +224,8 @@ async function checkAnalyzers(task, sources, options, checks) {
 }
 
 async function checkContracts(task, paths, checks, run, current, tools, options) {
-  const checked = async (name, argv, env = process.env) => {
+  const checked = async (name, argv) => {
+    const env = contractEnvironment(task, name);
     let identity;
     try { identity = await contractIdentity(task,current,tools,name,argv,env,options()); }
     catch (error) { if (options().signal?.aborted) throw error; }
@@ -247,9 +248,7 @@ async function checkContracts(task, paths, checks, run, current, tools, options)
       checks.push({ name: "approved workload oracle", status: "PASS", coverage: { ...coverage, type: "oracle",
         invariants: [contract.benchmark.oracle?.kind ?? "exact"] } });
   } else if (projectContracts(task, paths)) {
-    performance = await checked("approved contracts", [join(scripts, "dl-perf-gate"), "--changed"],
-      { ...process.env, DL_PERF_BASE: task.base, DL_PERF_PROJECT_SCOPE: task.baselineCapture || task.refactorFinal ? "1" :
-        "conservative" });
+    performance = await checked("approved contracts", [join(scripts, "dl-perf-gate"), "--changed"]);
     for (const report of checks.at(-1).data.contracts ?? []) {
       if (report.status !== "VERIFIED" || !report.scope) continue;
       const { contract, candidate_root, workload } = report.scope;

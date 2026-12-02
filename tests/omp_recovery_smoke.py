@@ -92,6 +92,21 @@ Depends: {depends}
 """
 
 
+def assert_waiting(verdict, directory, current):
+    assert verdict["state"] == "WAITING" and verdict["status"] == "NOT VERIFIED", verdict
+    assert verdict["scope"] == "campaign" and verdict["mission"] == current["id"], verdict
+    assert "T1: DEFERRED" in verdict["reason"] and "T3 waits for T1" in verdict["reason"], verdict
+    assert verdict["next"] == "/deadlion refactor retry T1" and not (directory / "active.json").exists()
+    blocker = current["blockers"]["T1"]
+    attempt = json.loads((directory / blocker["record"]).read_bytes())
+    failed = json.loads(Path(attempt["receipt"]).read_bytes())
+    assert failed["task"] == blocker["task"] and failed["status"] != "PASS", failed
+    result = current["results"]["T2"]
+    passed = json.loads(Path(result["receipt"]).read_bytes())
+    assert passed["task"] == result["task"] and passed["status"] == "PASS", passed
+    assert passed["receiptScope"]["kind"] == "CHANGED_SCOPE" and passed["paths"] == result["paths"], passed
+
+
 def campaign(root, server, replan=False, dirty=False, foreign=False):
     installed = installed_copy(root) if replan else PLUGIN
     source, env, session = prepare(root, server, installed)
@@ -200,8 +215,9 @@ def campaign(root, server, replan=False, dirty=False, foreign=False):
                 sent = True
                 return write("good.txt", "good independent result\n")
 
-        run(steps, "INCOMPLETE")
+        verdict = run(steps, "WAITING")
         current = json.loads((directory / "plan-state.json").read_bytes())
+        assert_waiting(verdict, directory, current)
         assert current["status"] == "ACTIVE" and set(current["results"]) == {"T2"}, current
         assert current["milestones"]["T1"] == "DEFERRED" and "T3" not in current["results"]
         assert not (directory / "final-receipt.json").exists()
@@ -274,8 +290,8 @@ def bundle_campaign(root, server):
                              "Continue the approved engineering mission."],
                             cwd=source, env=env, text=True, capture_output=True, timeout=130)
     verdict = json.loads(result.stdout)
-    assert verdict["state"] == "INCOMPLETE", (verdict, result.stderr[-1500:])
     current = json.loads((directory / "plan-state.json").read_bytes())
+    assert_waiting(verdict, directory, current)
     assert current["milestones"]["T1"] == "DEFERRED" and set(current["results"]) == {"T2"}, current
     assert current["id"] == initial["id"] and current["baseline"] == initial["baseline"]
     bundle, = (directory / "candidates").iterdir()
@@ -609,7 +625,7 @@ def campaign_artifact_policy(root, server):
     policy = Path(env["DL_ENGINEERING_POLICY"])
     manifest = "MANIFEST.sha256"
     (source / manifest).write_text("baseline\n")
-    guard = checks_for(manifest, 1)
+    guard = dict(checks_for(manifest, 1), type="artifact", requirement="The manifest is nonempty.")
     second = checks_for("candidate", 1)
     policy.write_text(json.dumps({"maxCorrections":0,"checks":[guard,second]}))
     (source / "plan.md").write_text(
@@ -633,7 +649,7 @@ def campaign_artifact_policy(root, server):
         assert result.returncode==0 and report["state"]==state,(report,result.stderr[-1500:])
         return report
 
-    failed=run({0:write(manifest,"stale\n")},"INCOMPLETE")
+    failed=run({0:write(manifest,"")},"INCOMPLETE")
     task_dir=root/"state/deadlion"/failed["task"]
     baseline=(task_dir/"baseline.json").read_bytes()
     old_receipt=Path(failed["report"]["receipt"])
@@ -776,7 +792,8 @@ def native_goal(root, server, approval_pending=False, verifier_changed=False):
         assert finished["state"] == (pending or "VERIFIED"), finished
         assert finished["task"] == failed["task"]
         if pending:
-            assert (source / "notes.md").is_file() and finished["report"]["status"] == "NOT VERIFIED"
+            assert (source / "notes.md").exists() == (not verifier_changed)
+            assert finished["report"]["status"] == "NOT VERIFIED"
             send(type="goal", op="get", id="still-active")
             live = until(lambda event: event.get("id") == "still-active" and event.get("type") == "response")
             assert live["data"]["goal"]["status"] == "active"

@@ -25,6 +25,19 @@ export function reviewedExclusions(contract, candidateRoot, contractPath) {
   return exclusions.filter(path => !closure.some(dep => contains(dep,path) || contains(path,dep)));
 }
 
+// The RPC reply path and resume switch belong to the controller, not the
+// workload. Run the evaluator with the same environment we bind to its receipt.
+export function contractEnvironment(task, name, source = process.env) {
+  const env = { ...source };
+  delete env.DL_VERDICT_FILE;
+  delete env.DL_RESUME_TASK;
+  if (name === "approved contracts") {
+    env.DL_PERF_BASE = task.base;
+    env.DL_PERF_PROJECT_SCOPE = task.baselineCapture || task.refactorFinal ? "1" : "conservative";
+  }
+  return env;
+}
+
 export function scopedContractIdentity(task, current, tools, name, argv, env, exclusions) {
   const ignored = new Set(exclusions);
   const files = Object.fromEntries(Object.entries(current.files).filter(([path])=>!ignored.has(path)));
@@ -88,8 +101,7 @@ export async function loadContractEvidence(task, reference, identity, name) {
 export async function revalidateContractReuse(task,evidence,current,tools,options) {
   for (const check of evidence.checks ?? []) {
     if (!check.reusedEvidence) continue;
-    const env = check.name === "approved contracts" ?
-      {...process.env,DL_PERF_BASE:task.base,DL_PERF_PROJECT_SCOPE:"conservative"} : process.env;
+    const env = contractEnvironment(task, check.name);
     const identity = await contractIdentity(task,current,tools,check.name,check.contractArgv,env,options);
     const observed = await loadContractEvidence(task,check.reusedEvidence,identity,check.name);
     if (!observed || !same(observed,check)) throw new Error("Reused performance evidence is stale");

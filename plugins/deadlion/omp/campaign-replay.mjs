@@ -118,7 +118,8 @@ async function waiting(current, preferred, directory) {
   const dependencies = unfinished.filter(step => step.depends.some(dep => !current.results[dep]))
     .map(step => step.id + " waits for " + step.depends.filter(dep => !current.results[dep]).join(", "));
   const stage = current.milestones?.[id] ?? "waiting";
-  const action = stage === "DEFERRED" ? "/deadlion refactor retry " + id : status;
+  const action = stage === "DEFERRED" ? "/deadlion refactor retry " + id :
+    stage === "CANCELLED" && readyMilestones(current, id).some(step => step.id === id) ? "/deadlion refactor begin " + id : status;
   const reason = stage === "DEFERRED" ? await deferredReason(current.blockers?.[id], id, directory) : stage;
   return { ...stop("waiting", `${id}: ${reason}; no independent milestone is ready.`, action), milestone: id, dependencies };
 }
@@ -252,12 +253,13 @@ export async function selectManualMilestone(ctx, id, signal) {
     const current = await optional(state(directory));
     if (!current || current.root !== root || current.pendingRestore || await optional(reservation(directory)))
       throw new Error("Resolve the current reservation or select an active campaign first");
-    if (!readyMilestones(current).some(step => step.id === id))
+    if (!readyMilestones(current, id).some(step => step.id === id))
       throw new Error("Milestone is not ready: " + id);
     const checkout = await checkoutState(current, directory, signal, await planProblem(current));
     if (!checkout.tree) throw new Error(checkout.reason);
     const proof = await campaignPreflight(current, directory, [current.steps[id]], checkout.tree, signal);
     if (proof.missing.length) throw new Error(preflightText(proof));
-    return { ...selection(current, directory), milestone: id };
+    return { ...selection(current, directory), milestone: id,
+      ...(current.milestones?.[id] === "CANCELLED" && { restartCancelledId: id }) };
   });
 }

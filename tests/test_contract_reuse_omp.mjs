@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { digest, save } from "../plugins/deadlion/omp/evidence.mjs";
-import { loadContractEvidence, rememberContractEvidence, reviewedExclusions,
+import { contractEnvironment, loadContractEvidence, rememberContractEvidence, reviewedExclusions,
   scopedContractIdentity } from "../plugins/deadlion/omp/contract-reuse.mjs";
 
 const contract = {benchmark:{candidate_files:["catalog"],dependency_scope_complete:true,
@@ -29,6 +29,16 @@ test("only explicit nondependencies can change without invalidating the performa
   assert.notEqual(key(tree,task,tools,[]),key(artifact,task,tools,[]));
   assert.notEqual(key(tree),key(tree,{...task,policy:{checks:[{name:"new"}]}}));
   assert.notEqual(key(tree),key(tree,task,{...tools,integration:"new"}));
+});
+
+test("RPC restart preserves the measured environment; workload inputs still invalidate reuse", () => {
+  const original = {PATH:"/bin", LANG:"C", DL_VERDICT_FILE:"/first/verdict", DL_RESUME_TASK:"0"};
+  const resumed = {...original, DL_VERDICT_FILE:"/second/verdict", DL_RESUME_TASK:"1"};
+  const prepared = source => contractEnvironment(task, "approved contracts", source);
+  const id = source => scopedContractIdentity(task, tree, tools, "approved contracts", argv, prepared(source), []);
+  assert.deepEqual(prepared(resumed), {PATH:"/bin", LANG:"C", DL_PERF_BASE:"base", DL_PERF_PROJECT_SCOPE:"conservative"});
+  assert.equal(id(original), id(resumed));
+  assert.notEqual(id(original), id({...resumed, LANG:"de_DE.UTF-8"}));
 });
 
 test("stable partial gate evidence survives reload, but tampering or incomplete runs do not",async t=>{

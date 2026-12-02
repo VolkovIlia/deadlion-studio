@@ -9,6 +9,7 @@ import threading
 import time
 
 from omp_engineering_smoke import fixture, neighbour, PLUGIN, Transport, trial
+from omp_public_command import command as public_command
 
 
 PLAN = """# Refactor
@@ -98,10 +99,7 @@ def exercise(root, server):
     source, env, session = prepare(root, server)
 
     def command(message):
-        result = subprocess.run(["omp", "--offline", "--no-judge", "--no-spotlight", "--resume", session, "-p", message],
-                                cwd=source, env=env, capture_output=True, text=True, timeout=25)
-        assert result.returncode == 0, result.stderr[-1200:]
-        return result.stdout
+        return public_command(source, env, message, session)
 
     def edit(path, content, delegate=False):
         write = "write", {"path": path, "content": content}
@@ -147,19 +145,22 @@ def exercise(root, server):
     assert not (directory / "active.json").exists()
     plan = source / "plan.md"
     plan.write_text(PLAN.replace("Expose the existing answer.", "Expose the existing answer from the legacy component."))
-    revision = subprocess.check_output(["node", "--input-type=module", "-e",
-        "import {readFileSync} from 'node:fs'; const {parsePlan} = await import(process.argv[1]); "
-        "const {digest} = await import(process.argv[2]); console.log(digest(JSON.stringify(parsePlan(readFileSync(process.argv[3], 'utf8')))));",
-        str(PLUGIN / "omp/refactor.mjs"), str(PLUGIN / "omp/evidence.mjs"), str(plan)], text=True).strip()
+    proposal = command("/deadlion refactor revise")
+    assert proposal.startswith("Candidate plan "), proposal
+    revision = proposal.split()[2]
     command(f"/deadlion refactor revise {revision} Clarify the API boundary")
     assert (directory / "plans/2.json").is_file()
-    command("/deadlion refactor begin T2")
+    waiting = command("/deadlion refactor run")
+    assert "NOT VERIFIED" in waiting and "/deadlion refactor begin T2" in waiting, waiting
+    assert not (directory / "active.json").exists()
+    begin = command("/deadlion refactor begin T2")
+    assert "Next prompt will start milestone T2" in begin, begin
     owner = interrupt(source, env, session, directory, server)
     lock = directory / "active.json"
     assert json.loads(lock.read_bytes())["owner"]["pid"] == owner
     api = "from storage import read\nanswer = read()\n"
     second = edit("api.py", api, delegate=True)
-    assert second["state"] == "VERIFIED" and second["task"] != first["task"], second
+    assert second["state"] == "VERIFIED" and second["task"] not in {first["task"], refused["task"]}, second
     assert any(json.loads(path.read_bytes())["operation"] == "automatic-resume"
                for path in (directory / "recovery").glob("*.json"))
     assert {"api.py", "storage.py"} <= set(second["report"]["paths"]), second
@@ -195,9 +196,11 @@ def exercise(root, server):
     config["checks"] = [{"name": "memory budget", "argv": ["/usr/bin/true"], "type": "resource"}]
     policy.write_text(json.dumps(config))
     command("/deadlion refactor start plan.md")
-    command("/deadlion refactor begin T1")
-    unresolved = edit("legacy.py", "answer = 42\n# constraint without a verifier\n")
-    assert unresolved["state"] == "INCOMPLETE" and "memory budget" in unresolved.get("reason", ""), unresolved
+    before = (source / "legacy.py").read_bytes()
+    calls = server.calls
+    unresolved = command("/deadlion refactor begin T1")
+    assert "preflight" in unresolved and "T1 → legacy.py → plan: memory budget" in unresolved, unresolved
+    assert server.calls == calls and (source / "legacy.py").read_bytes() == before
     assert not (directory / "active.json").exists()
     command("/deadlion refactor cancel campaign")
     command("/deadlion refactor archive")

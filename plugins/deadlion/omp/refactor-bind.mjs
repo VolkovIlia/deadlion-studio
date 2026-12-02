@@ -28,7 +28,8 @@ async function available(ctx, workspace, request, expected) {
   assertCampaignSelection(ctx, directory, current, expected, autonomous);
   if (!Object.hasOwn(current.steps, id)) throw new Error("Unknown milestone " + id);
   if (current.root !== root || request.task && request.task.root !== root) throw new Error("Campaign checkout changed");
-  if (!readyMilestones(current).some(step => step.id === id) || expected?.milestone && expected.milestone !== id)
+  const restart = !autonomous && request.expected?.restartCancelledId === id ? id : undefined;
+  if (!readyMilestones(current, restart).some(step => step.id === id) || expected?.milestone && expected.milestone !== id)
     throw new Error("Milestone or prerequisite state changed");
   if (await optional(reservation(directory))) throw new Error("A milestone is reserved. Resume or recover it.");
   return current;

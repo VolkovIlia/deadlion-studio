@@ -250,11 +250,12 @@ export async function archiveCampaign({ directory, current }) {
   return archive;
 }
 
-export function readyMilestones(current) {
+export function readyMilestones(current, restartCancelledId) {
   if (current.status !== "ACTIVE") return [];
   const pending = Object.keys(current.reapplied ?? {});
   return Object.values(current.steps).filter(step => (!pending.length || pending.includes(step.id)) && !current.results[step.id] &&
-    !["DEFERRED", "BLOCKED", "CANCELLED"].includes(current.milestones?.[step.id]) &&
+    !["DEFERRED", "BLOCKED"].includes(current.milestones?.[step.id]) &&
+    (current.milestones?.[step.id] !== "CANCELLED" || step.id === restartCancelledId) &&
     step.depends.every(id => current.results[id]));
 }
 
