@@ -50,6 +50,16 @@ CASES = [
     (".c", False, "int tree(int k) { return tree(k/2)+tree(k/2); }"),
     (".cpp", True, "int tree(int k) { return tree(k-1)+tree(k-3); }"),
     (".cpp", False, "int tree(int k) { return tree(k/2)+tree(k/2); }"),
+    (".cpp", True, "void scan(std::vector<int>& items) { while (std::next_permutation(items.begin(),items.end())) { consume(items); } }"),
+    (".cpp", False, "void scan(std::vector<int>& items) { std::next_permutation(items.begin(),items.end()); }"),
+    (".rs", True, "fn scan(xs: Vec<i32>, n: usize) { for p in xs.iter().permutations(n) { consume(p); } }"),
+    (".rs", False, "fn scan(xs: Vec<i32>, n: usize) { let p = xs.iter().permutations(n); consume(p); }"),
+    (".js", True, "function states(n) { return Array.from({length:2**n}); }"),
+    (".js", False, "function states(n) { return Array.from({length:n**2}); }"),
+    (".ts", True, "function states(n:number) { return Array.from({length:2**n}); }"),
+    (".ts", False, "function states(n:number) { return Array.from({length:n**2}); }"),
+    (".go", True, "func states(n uint) []byte { return make([]byte, 1<<n) }"),
+    (".go", False, "func states(n uint) []byte { return make([]byte, n) }"),
 ]
 
 

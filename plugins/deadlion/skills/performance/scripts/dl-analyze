@@ -106,6 +106,13 @@ GROWTH = {
     **{f"dl-{rule}": {"operation": "enumerate", "boundary": "input",
         "family": "exponential", "reviewRequired": True}
        for rule in ("js-exponential-power-loop", "ts-exponential-power-loop", "kotlin-exponential-loop")},
+    "dl-cpp-permutation-enumeration": {"operation": "enumerate", "boundary": "input",
+                                      "family": "factorial", "reviewRequired": True},
+    "dl-rust-permutation-enumeration": {"operation": "enumerate", "boundary": "input",
+                                       "family": "combinatorial", "reviewRequired": True},
+    **{f"dl-{rule}": {"operation": "allocate", "boundary": "input", "resource": "memory",
+        "family": "exponential", "reviewRequired": True}
+       for rule in ("js-exponential-array", "ts-exponential-array", "go-exponential-slice")},
 }
 
 

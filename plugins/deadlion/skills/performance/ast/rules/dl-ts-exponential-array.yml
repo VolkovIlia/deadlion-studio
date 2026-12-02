@@ -1,0 +1,9 @@
+id: dl-ts-exponential-array
+language: TypeScript
+severity: warning
+message: "Potentially superpolynomial enumeration or allocated state space; verify the input domain and resource bounds."
+rule:
+  pattern: "Array.from({ length: 2 ** $N })"
+constraints:
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'

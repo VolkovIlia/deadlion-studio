@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Propose a bounded scaling grid; never execute or approve candidate commands."""
+import itertools
+import json
+import math
+import sys
+from pathlib import Path
+
+from scale_contract import METRICS
+
+
+def axis(cap):
+    if type(cap) is not int or not 4 <= cap <= 2**53-1:
+        raise ValueError("input cap must be an integer in [4, 2**53-1]")
+    if cap < 8:
+        return [1, 2, 3, cap]
+    return [(cap+7)//8, (cap+3)//4, (cap+1)//2, cap]
+
+
+def propose(spec):
+    """Build only coordinates, quantitative limits and required metric names.
+
+    The caller must supply a real workload generator, oracle, implementations,
+    repetitions and execution limits in a separately approved contract.
+    """
+    required = {"max_inputs", "distributions", "implementation", "budgets", "axis_exponents"}
+    if not isinstance(spec, dict) or set(spec) != required:
+        raise ValueError("expected exact input caps, distributions, implementation, budgets and axis exponents")
+    caps = spec["max_inputs"]
+    if not isinstance(caps, dict) or not 1 <= len(caps) <= 3 or not all(k.isidentifier() for k in caps):
+        raise ValueError("declare one to three input axes")
+    dimensions = {k: axis(v) for k,v in caps.items()}
+    distributions = spec["distributions"]
+    if not isinstance(distributions,list) or not distributions or not all(isinstance(d,str) and d for d in distributions) or len(set(distributions)) != len(distributions):
+        raise ValueError("declare distinct workload distributions")
+    count = math.prod(map(len,dimensions.values())) * len(distributions)
+    if count > 128:
+        raise ValueError("full confirmation grid exceeds the existing 128-point limit")
+    impl = spec["implementation"]
+    if not isinstance(impl,str) or not impl:
+        raise ValueError("declare a candidate implementation name")
+    budgets = spec["budgets"]
+    if not isinstance(budgets,dict) or not budgets or not set(budgets) <= METRICS or not all(type(v) in (float,int) and math.isfinite(v) and v>0 for v in budgets.values()):
+        raise ValueError("declare finite positive resource budgets")
+    if not set(budgets) & {"instructions","cpu_time_s","wall_ns"}:
+        raise ValueError("at least one work metric budget is required")
+    exponents = spec["axis_exponents"]
+    if not isinstance(exponents,dict) or set(exponents)!=set(caps) or not all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=3 for v in exponents.values()):
+        raise ValueError("explicit per-axis growth exponents must be within [0,3]")
+    points = [dict(zip(dimensions,values)) for values in itertools.product(*dimensions.values())]
+    growth_limits = []
+    for metric in budgets:
+        for key in dimensions:
+            for to in (p for p in points if p[key]==caps[key]):
+                start = {**to,key:dimensions[key][0]}
+                growth_limits.append(dict(implementation=impl,metric=metric,**{"from":start,"to":to},
+                                          max_ratio=(to[key]/start[key])**exponents[key]))
+    return dict(status="PROPOSAL_ONLY", requiresOperatorApproval=True,
+                dimensions=dimensions, distributions=distributions, design="grid",
+                metrics=list(budgets), maxPointsRequired=count,
+                requirements=[dict(implementation=impl,metric=k,max=v) for k,v in budgets.items()],
+                growth_limits=growth_limits,
+                missing=["approved generator and oracle","implementation argv/files","execution and repetition limits",
+                         "independent input-boundary invariants for multi-axis review"])
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv)!=2:
+            raise ValueError("usage: dl-scale-plan <proposal-input.json>")
+        print(json.dumps(propose(json.loads(Path(sys.argv[1]).read_text())),indent=2))
+    except (OSError,ValueError,TypeError,KeyError) as error:
+        print(json.dumps(dict(status="NOT VERIFIED",reason=str(error))))
+        sys.exit(2)
