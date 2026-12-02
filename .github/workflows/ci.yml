@@ -3,6 +3,9 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 4 * * *'
 
 permissions:
   contents: read
@@ -55,31 +58,32 @@ jobs:
       - name: claude plugin validate
         run: for p in plugins/*/; do claude plugin validate "$p" --strict; done
 
+  omp-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Discover and pin latest stable oh-my-pi
+        id: matrix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DL_LATEST_ONLY: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          gh api repos/can1357/oh-my-pi/releases/latest > "$RUNNER_TEMP/omp-release.json"
+          python3 tests/omp_ci_matrix.py "$RUNNER_TEMP/omp-release.json" >> "$GITHUB_OUTPUT"
+
   live-omp:
+    needs: omp-matrix
     name: Live OMP ${{ matrix.version }} / ${{ matrix.scenario }}
     runs-on: ${{ (matrix.scenario == 'autoresearch_smoke' || matrix.scenario == 'engineering_evolution') && 'ubuntu-22.04' || 'ubuntu-26.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 18
     strategy:
       fail-fast: false
-      matrix:
-        scenario: [engineering_smoke, engineering_evolution, autoresearch_smoke, refactoring_smoke, stability_smoke, recovery_smoke, long_campaign_smoke, lsp_matrix, rust_lsp_smoke, storage_smoke, runtime_upgrade_smoke, moved_checkout_smoke]
-        include:
-          - version: 19.4.0
-            sha256: 2f1c455f5c29d349608971fbb0f2b188e94868924fd447ef5107ac43209463f5
-          - version: 19.3.0
-            sha256: 426c08121237d300912ae86359bc3d5c56feb52e0b8b2159d7ec782468faed96
-          - version: 19.2.1
-            sha256: e8b937f9bf023baa147bdd300ad5421af0a6ef8b1f350c47a9a93d5fca94feca
-          - version: 19.2.0
-            sha256: 74cb641d3fcdc22fa3f2141dafa4e66c9fc581d7d2d71753e690160980472c31
-        version: [19.4.0, 19.3.0, 19.2.1, 19.2.0]
-        exclude:
-          - {version: 19.3.0, scenario: rust_lsp_smoke}
-          - {version: 19.2.1, scenario: rust_lsp_smoke}
-          - {version: 19.2.0, scenario: rust_lsp_smoke}
-          - {version: 19.3.0, scenario: storage_smoke}
-          - {version: 19.2.1, scenario: storage_smoke}
-          - {version: 19.2.0, scenario: storage_smoke}
+      matrix: ${{ fromJSON(needs.omp-matrix.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -170,6 +174,7 @@ jobs:
         if: steps.isolation.outputs.available == 'true'
         env:
           SCENARIO: ${{ matrix.scenario }}
+          DL_TEST_EXTENDED_OMP: ${{ matrix.extended && '1' || '0' }}
         run: |
           set -euo pipefail
           if [ "$SCENARIO" = autoresearch_smoke ] || [ "$SCENARIO" = engineering_evolution ]; then

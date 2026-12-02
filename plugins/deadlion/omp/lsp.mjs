@@ -1,5 +1,5 @@
-// OMP 19.2.1 version-specific bridge. Load lazily so CLI and Node consumers
-// can run without an OMP package installation.
+// Load the native OMP API lazily. Capability and evidence checks, not version
+// comparisons, determine whether a semantic operation can be certified.
 import { lspObservation } from "./diagnostics.mjs";
 import { relative, resolve } from "node:path";
 import { nativeRustDiagnostics } from "./rust-diagnostics.mjs";
@@ -77,8 +77,19 @@ export async function hover(cwd, file, target, signal, request = query) {
 }
 
 export async function diagnostics(cwd, file, signal, runtime) {
-  if(file.endsWith(".rs") && runtime==="omp/19.4.0")
-    return nativeRustDiagnostics(cwd,file,signal,runtime);
+  if (file.endsWith(".rs")) {
+    const native = await nativeRustDiagnostics(cwd, file, signal, runtime);
+    if (native.status !== "INCONCLUSIVE") return native;
+    // Older or incompatible hosts may still expose a useful negative
+    // diagnostic. A summary can never replace a complete positive Rust pull.
+    if (!native.apiUnavailable || signal?.aborted) return native;
+    try {
+      const input = { action: "diagnostics", file, timeout: 4 };
+      const result = await query(cwd, input, signal);
+      const summary = lspObservation({ ...result, input, toolName: "lsp" }, runtime);
+      return summary?.status === "FAIL" ? {...summary, nativeAttempt:native.reason} : native;
+    } catch { return native; }
+  }
   const input = { action: "diagnostics", file, timeout: 4 };
   const result = await query(cwd, input, signal);
   return lspObservation({ ...result, input, toolName: "lsp" }, runtime);

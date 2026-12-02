@@ -34,12 +34,13 @@ async function checkSemantics(task, files, source, checks, options, probe) {
     // Older receipts may contain Rust PASS from a summary-only OK response.
     // They are not positive evidence under the current freshness contract.
     if (p.endsWith(".rs") && ["PASS", "WARNING"].includes(item?.status) &&
-        !boundRustReport(item,task.cwd,file))
-      item = { ...item, status: "INCONCLUSIVE", reason: "Legacy Rust diagnostic summary lacks document-version and workspace completion evidence" };
+        !boundRustReport(item,task.cwd,file,task.tools?.omp))
+      item = { ...item, status: "INCONCLUSIVE", sourceHash: undefined,
+        reason: "Rust diagnostic evidence is not bound to the current native API, runtime and checkout" };
     const required = task.policy.requireLsp || item?.required || item?.status === "FAIL";
     const active = probe && !required && await activeForFile(task.cwd, file).catch(() => false);
     if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL" ||
-        p.endsWith(".rs") && !boundRustReport(item,task.cwd,file)))
+        p.endsWith(".rs") && !boundRustReport(item,task.cwd,file,task.tools?.omp)))
       item = await probeSemantic(task, { file, p, item, source, probe, ...options() });
     if (item?.sourceHash === source) checks.push({ name: "lsp " + p, ...item,
       status: semanticStatus(item, required), coverage: { type: "semantic", paths: [p] } });
@@ -59,7 +60,7 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
     const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) })));
     if (latest !== source) return { status: "NOT VERIFIED", reason: "Source changed during semantic probe" };
     if (p.endsWith(".rs") && ["PASS","WARNING"].includes(report.status) &&
-        !boundRustReport(report,task.cwd,file))
+        !boundRustReport(report,task.cwd,file,task.tools?.omp))
       return mergeDiagnostic(item,{...report,status:"INCONCLUSIVE",sourceHash:source,
         reason:"Rust diagnostic freshness evidence missing"});
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
@@ -249,7 +250,7 @@ export async function verify(task, signal, budget = 20000, probe) {
         const sameSource = source === digest(JSON.stringify(await snapshot(task.cwd, options())));
         if (!sameSource) checks.push({ name: "workspace changed during verification", status: "NOT VERIFIED" });
         const finalTools = await verifyToolInputs(task, options());
-        const sameTools = toolIdentity(tools) === toolIdentity(finalTools);
+        const sameTools = toolIdentity(tools) === toolIdentity(finalTools) && tools.omp === finalTools.omp;
         if (!sameTools) checks.push({name: "verification inputs changed during check", status: "NOT VERIFIED"});
         stableInputs = sameSource && sameTools;
       }
@@ -818,10 +819,17 @@ export async function verifyToolInputs(task, options) {
     delete task.baselineReceipt;
     await persist(task);
   } else if (JSON.stringify({ ...tools, integration: task.tools.integration }) !== JSON.stringify(task.tools)) {
-    // Only the runtime identity moved (an OMP upgrade, or metadata recorded by an
-    // older verifier). Refresh it without requalification: the runtime is not a
-    // verification input, and the baseline and earlier receipts stay intact.
+    // A runtime upgrade is not an oracle/toolchain change. Preserve the task,
+    // baseline and historical receipts, but re-observe live semantic evidence.
+    const runtimeChanged = tools.omp !== task.tools.omp;
     task.tools = { ...tools, integration: task.tools.integration };
+    if (runtimeChanged) {
+      for (const item of Object.values(task.semantic ?? {})) {
+        if (item.status === "FAIL") item.required = true;
+        delete item.sourceHash;
+      }
+      delete task.fullGate;
+    }
     await persist(task);
   }
   if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");

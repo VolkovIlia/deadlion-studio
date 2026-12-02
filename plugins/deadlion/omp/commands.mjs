@@ -4,7 +4,7 @@ import { execute } from "./process.mjs";
 import { analyze, regular, supported } from "./diagnostics.mjs";
 import { approvalHash, changes, effectivePolicy, inventory, persist, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { servers } from "./lsp.mjs";
-import { compatibility } from "./omp-compat.mjs";
+import { compatibility, lifecycleContext } from "./omp-compat.mjs";
 import { setup } from "./setup.mjs";
 import { budgetStatus, exhausted, limit, operationTimeout, timeLeft, tokensUsed } from "./execution.mjs";
 
@@ -72,7 +72,7 @@ async function runCommand(command, ctx, { pi, taskFor, fullCheck, transition }) 
       /^(?:budget|refactor|requalify|contract|artifacts|policy) /.test(command))
     return transition(command, ctx);
   const task = await taskFor(ctx, "", false, true);
-  if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools().includes("lsp"), task);
+  if (command === "doctor") return doctor(ctx.cwd, pi.getActiveTools?.()?.includes("lsp"), task, lifecycleContext(pi, ctx));
   if (!task) return "Deadlion active. No engineering task started.";
   return taskCommand(command, ctx, task, fullCheck);
 }
@@ -124,10 +124,10 @@ async function currentStatus(task) {
   ].filter(Boolean).join("\n");
 }
 
-async function doctor(cwd, available, task) {
+async function doctor(cwd, available, task, lifecycle) {
   const info = await inventory(cwd);
   const checks = task?.last?.receipt ? (await read(task.last.receipt)).checks : [];
-  return { integration: "ACTIVE", omp: info.omp, capabilities: compatibility(info.omp, task?.enforcement), core: info.core, tools: info.tools,
+  return { integration: "ACTIVE", omp: info.omp, capabilities: compatibility(info.omp, lifecycle), core: info.core, tools: info.tools,
     lsp: available ? await servers(cwd).catch(() => "NOT VERIFIED") : "inactive",
     gate: task?.last?.status ?? "NOT VERIFIED", receipt: task?.last?.receipt,
     checked: checks.map(check => ({ name: check.name, status: check.status })) };
