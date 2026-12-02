@@ -230,14 +230,18 @@ def add_witnesses(path, source, diagnostics):
     """Attach solved models to existing same-site witnesses, or create a new risk."""
     from pathlib import Path
     result = list(models(path, source))
+    if not any(model["reviewRequired"] for model in result):
+        return result
+    resolved = Path(path).resolve()
+    index = {}
+    for d in diagnostics:
+        growth = d.get("growth", {})
+        if d.get("source") == "python-complexity" and growth.get("reviewRequired") and Path(d["file"]).resolve() == resolved:
+            index.setdefault((d.get("line"), d.get("symbol"), growth.get("dimension")), []).append(d)
     for model in result:
         if not model["reviewRequired"]:
             continue
-        same = [d for d in diagnostics if d.get("source") == "python-complexity" and
-                Path(d["file"]).resolve() == Path(path).resolve() and
-                d.get("line") == model["line"] and d.get("symbol") == model["symbol"] and
-                d.get("growth", {}).get("dimension") == model["dimension"] and
-                d["growth"].get("reviewRequired")]
+        same = index.get((model["line"], model["symbol"], model["dimension"]), ())
         summary = {k: model[k] for k in ("status", "family", "order", "recurrence")}
         if same:
             for finding in same:

@@ -138,3 +138,40 @@ test("a changed Python helper cannot hide branching recursion in an unchanged ca
   const accepted = await verify(task,undefined,Infinity);
   assert.equal(accepted.status,"PASS",JSON.stringify((await read(accepted.receipt)).checks));
 });
+
+
+test("mixed symbolic recurrence missed by direct additive rule blocks the real gate", async t => {
+  const root = await mkdtemp(join(tmpdir(), "dl-symbolic-gate-"));
+  const cwd = join(root, "repo"), policy = join(root, "policy.json");
+  const old = Object.fromEntries(["XDG_STATE_HOME", "DL_ENGINEERING_POLICY"].map(k => [k, process.env[k]]));
+  t.after(async () => {
+    for (const [k,v] of Object.entries(old)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    await rm(root,{recursive:true,force:true});
+  });
+  await mkdir(cwd);
+  process.env.XDG_STATE_HOME = join(root,"state");
+  process.env.DL_ENGINEERING_POLICY = policy;
+  const path = join(cwd,"algo.py");
+  const linear = "def f(n):\n    values=[1,1]\n    for i in range(2,n+1): values.append(values[i-1]+values[i//2])\n    return values[n]\n";
+  await writeFile(path,linear);
+  await writeFile(join(cwd,"oracle.py"),
+    "from algo import f\nassert [f(i) for i in range(9)] == [1,1,2,3,5,7,10,13,18]\n");
+  const git=(...args)=>execFileSync("git",["-C",cwd,"-c","user.name=fixture","-c","user.email=fixture@test",...args]);
+  git("init","-q"); git("add","."); git("commit","-qm","dynamic programming baseline");
+  await writeFile(policy,JSON.stringify({tests:["python3","-B","oracle.py"],testsScope:["algo.py"],protectedPaths:["oracle.py"]}));
+  const task = await openTask({cwd},"Implement the requested edit.");
+  await writeFile(path,"def f(n):\n    if n < 2: return 1\n    return f(n-1)+f(n//2)\n");
+  const rejected = await verify(task,undefined,Infinity);
+  const evidence = await read(rejected.receipt);
+  assert.equal(evidence.checks.find(c=>c.name==="functional tests")?.status,"PASS",JSON.stringify(evidence.checks));
+  const risk = evidence.checks.find(c=>c.name.startsWith("algorithmic disposition ") &&
+    c.risk?.rule==="dl-py-symbolic-superpolynomial");
+  assert.equal(risk?.status,"NOT VERIFIED",JSON.stringify(evidence.checks));
+  assert.equal(risk.risk.growth.symbolic.family,"mixed");
+  assert.notEqual(rejected.status,"PASS");
+  await writeFile(path,linear+"# repaired implementation\n");
+  const accepted = await verify(task,undefined,Infinity);
+  assert.equal(accepted.status,"PASS",JSON.stringify((await read(accepted.receipt)).checks));
+});
