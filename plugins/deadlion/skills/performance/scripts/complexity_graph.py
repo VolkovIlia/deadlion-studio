@@ -1,7 +1,7 @@
 """Bounded interprocedural Python growth witnesses; no candidate execution.
 
-Nodes are (resolved function, formal parameter). Edges carry identity or
-additive progress only. SCCs with a branching path and an additive edge are
+Nodes are (resolved function, formal parameter). Edges carry identity,
+additive progress or constant integer division. SCCs with a branching path and an additive edge are
 review obligations, not complexity proofs. Dynamic calls remain unresolved.
 """
 import ast
@@ -12,7 +12,7 @@ import subprocess
 import shutil
 import tokenize
 
-from complexity import (FUNCTIONS, MAX_NODES, aliases, best, name, owned,
+from complexity import (FUNCTIONS, MAX_NODES, aliases, best, integer, name, owned,
                         parameters, report, step, suite)
 
 MAX_FILES = 128
@@ -236,7 +236,9 @@ def edges_for(root, sources, rows, lookup, modules):
             for target, arg in actual.items():
                 for param in params:
                     additive = step(arg, param)
-                    if additive or name(arg) == param:
+                    divide = (isinstance(arg, ast.BinOp) and name(arg.left) == param and
+                              isinstance(arg.op, ast.FloorDiv) and (integer(arg.right) or 0) >= 2)
+                    if additive or divide or name(arg) == param:
                         start, end = (owner, param), (callee, target)
                         spelled = call.func.attr if method else name(call.func)
                         edges[start].append((end, call, additive, spelled != rows[callee].name))
@@ -279,7 +281,7 @@ def scan(root, requested, sources):
                 continue
             row = report(owner[0], fn, ".".join(filter(None, owner[1:3])), dim, RULE,
                          "potentially-exponential-interprocedural", witness,
-                         "A branching call path returns to the same input-state cycle through additive progress. "
+                         "A branching call path returns to the same input-state cycle containing additive progress. "
                          "Inspect the recurrence and all related functions; replace it or obtain bounded evidence.")
             row["source"] = "python-complexity-graph"
             row["growth"]["operation"] = "branching-recursion"

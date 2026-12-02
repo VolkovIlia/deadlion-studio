@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { openTask, read, validatePolicy } from "../plugins/deadlion/omp/evidence.mjs";
-import { verify, escalateAlgorithmic, algorithmicDisposition, algorithmicCoverage } from "../plugins/deadlion/omp/gate.mjs";
+import { verify, escalateAlgorithmic, algorithmicDisposition, algorithmicCoverage, strictSymbolicCoverage } from "../plugins/deadlion/omp/gate.mjs";
 
 test("correct exponential Python candidate cannot pass Standard verification; linear repair can", async t => {
   const root = await mkdtemp(join(tmpdir(), "dl-complexity-gate-"));
@@ -174,4 +174,25 @@ test("mixed symbolic recurrence missed by direct additive rule blocks the real g
   await writeFile(path,linear+"# repaired implementation\n");
   const accepted = await verify(task,undefined,Infinity);
   assert.equal(accepted.status,"PASS",JSON.stringify((await read(accepted.receipt)).checks));
+});
+
+
+test("explicit strict symbolic scope fails closed on unsupported or missing coverage",()=>{
+  const task={root:"/project",policy:{complexityStrictPaths:["src/a.py"]}};
+  const sources=["/project/src/a.py","/project/src/b.py"];
+  const data={checked_tools:["python-symbolic","python-complexity-graph"],
+    symbolic_files:sources,complexity_models:[]};
+  validatePolicy(task.policy,["Standard","Performance"],{});
+  assert.equal(strictSymbolicCoverage(task,sources,data).status,"PASS");
+  data.python_complexity_context_truncated=true;
+  assert.equal(strictSymbolicCoverage(task,sources,data).status,"NOT VERIFIED");
+  data.python_complexity_context_truncated=false;
+  data.complexity_models=[{file:sources[0],symbol:"f",line:1,status:"UNSUPPORTED",reason:"unresolved call"}];
+  assert.equal(strictSymbolicCoverage(task,sources,data).status,"NOT VERIFIED");
+  data.complexity_models[0].status="SOLVED_MODEL";
+  assert.equal(strictSymbolicCoverage(task,sources,data).status,"PASS");
+  data.symbolic_files=[sources[1]];
+  assert.equal(strictSymbolicCoverage(task,sources,data).status,"NOT VERIFIED");
+  assert.equal(strictSymbolicCoverage(task,[sources[1]],data),undefined);
+  assert.throws(()=>validatePolicy({complexityStrictPaths:["src/a.rs"]},["Standard"],{}),/Python/);
 });

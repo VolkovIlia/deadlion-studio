@@ -376,9 +376,11 @@ function validateUniqueChecks(policy) {
 }
 
 function validateAdditionalScopes(policy) {
-  for (const name of ["verificationInputs", "performancePaths"])
+  for (const name of ["verificationInputs", "performancePaths", "complexityStrictPaths"])
     if (policy[name] !== undefined && !scopeList(policy[name]))
       throw new Error(name + " requires normalized project-relative paths");
+  if (policy.complexityStrictPaths?.some(path => !path.endsWith(".py")))
+    throw new Error("complexityStrictPaths currently requires exact Python source files");
 }
 
 export async function restoreTask(ctx, entry, { allowMoved = false } = {}) {

@@ -161,7 +161,8 @@ def solve(terms, toll):
             return "polynomial", polynomial(toll + 1), False, "sum of polynomial toll over additive depth"
         if len(terms) == 1:
             (_, k, _), a = next(iter(terms.items()))
-            return "exponential", f"Theta(({a}^(1/{k}))^n)", True, "constant branching at additive depth"
+            order = f"Theta({a}^n)" if k == 1 else f"Theta(({a}^(1/{k}))^n)"
+            return "exponential", order, True, "constant branching at additive depth"
         return "exponential", "Theta(r^n), sum(a_k*r^(-k))=1, r>1", True, "positive linear characteristic recurrence"
     if kinds == {"divide"}:
         if variable:
@@ -175,8 +176,15 @@ def solve(terms, toll):
             order = polynomial(toll, log=True)
         else:
             divisors = {b for _, b, _ in terms}
-            order = (f"Theta(n^log_{next(iter(divisors))}({total}))" if len(divisors) == 1
-                     else "Theta(n^p), sum(a_i/b_i^p)=1")
+            if len(divisors) == 1:
+                b = next(iter(divisors))
+                power, exponent = 1, 0
+                while power < total:
+                    power *= b
+                    exponent += 1
+                order = polynomial(exponent) if power == total else f"Theta(n^log_{b}({total}))"
+            else:
+                order = "Theta(n^p), sum(a_i/b_i^p)=1"
         return "polynomial", order, False, "Master/Akra-Bazzi positive recurrence"
     # Mixed additive and divide calls with positive multiplicity are not
     # collapsed into a Master-theorem case. A repeated positive divide term

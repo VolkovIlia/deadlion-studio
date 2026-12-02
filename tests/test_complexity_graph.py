@@ -23,6 +23,10 @@ sys.path.remove(str(SCRIPTS))
     def g(k):
         return f(k-1)+f(k-2) if k > 1 else k""",
     """def f(n):
+        return g(n-1)+g(n//2) if n > 1 else n
+    def g(k):
+        return f(k)""",
+    """def f(n):
         a = f
         return a(n-1)+a(n-2) if n > 1 else n""",
     """class Solver:

@@ -241,7 +241,8 @@ def main():
         from recurrence import add_witnesses
         models = add_witnesses(args.stdin_name, source, findings)
         print(json.dumps(dict(status="CHECKED", scope="Ruff PERF and fast Python AST", files=1,
-                              diagnostics=findings, complexity_models=models)))
+                              diagnostics=findings, complexity_models=models,
+                              symbolic_files=[str(args.stdin_name)])))
         return
     if bool(args.paths) == bool(args.all or args.changed):
         parser.error("select paths, --changed, or --all")
@@ -271,7 +272,8 @@ def main():
     from diagnostic_report import aggregate
     findings = aggregate(findings)
     report = dict(status="CHECKED" if files else "NOT APPLICABLE", scope="Ruff PERF and Deadlion AST rules",
-                  files=len(files), diagnostics=findings, complexity_models=models)
+                  files=len(files), diagnostics=findings, complexity_models=models,
+                  symbolic_files=[str(p) for p in files if p.suffix == ".py"])
     report["checked_tools"] = checked
     if unavailable:
         report["unavailable_tools"] = unavailable
