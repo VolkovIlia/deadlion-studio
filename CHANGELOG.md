@@ -20,6 +20,7 @@ This cumulative release includes all changes described in the 4.6.19 section bel
 
 ### Verification and release
 
+- Recover a cold or busy non-Rust native LSP diagnostic request with one bounded retry under the original cancellation and verification deadline. Concrete diagnostics are never retried away; exhaustion remains inconclusive.
 - Independent 36-case holdout across nine language extensions and synthetic detector resource observations; previous verified corpus had zero false positives or negatives on these fixtures, not a universal accuracy claim.
 - Preserve all existing functional, invariant, semantic and performance obligations. Conditional models do not prove arbitrary programs, Python integer byte complexity, whole-process cache lifetime or arbitrary future OMP APIs.
 - Publish as the final dependency-gated job of the exact main push CI, rather than a separate completion event that can refer to an older revision. Keep explicit run-ID recovery with GitHub API evidence. Require matching version manifests and release notes, current main, and post-publication tag verification. Never move or replace an existing release tag.

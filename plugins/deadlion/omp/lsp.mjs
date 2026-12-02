@@ -76,6 +76,33 @@ export async function hover(cwd, file, target, signal, request = query) {
   throw failure;
 }
 
+// Cold-start and busy native servers may cancel the first diagnostic pull.
+// Retry only an unavailable/incomplete observation; never replace a concrete
+// diagnostic error with a later clean summary. Both attempts share the
+// caller's deadline and cancellation. The gate still binds the result to
+// the exact checkout snapshot independently.
+export async function diagnosticSummary(cwd, file, signal, runtime, request = query, attemptMs = [4000, 6500]) {
+  let last;
+  for (const ms of attemptMs) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(ms);
+    const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const input = { action: "diagnostics", file, timeout: Math.max(1, Math.floor(ms / 1000)) };
+    try {
+      const result = await request(cwd, input, attemptSignal);
+      attemptSignal.throwIfAborted();
+      const report = lspObservation({ ...result, input, toolName: "lsp" }, runtime);
+      if (report && ["FAIL", "PASS", "WARNING"].includes(report.status)) return report;
+      last = report;
+    } catch (error) {
+      signal?.throwIfAborted();
+      last = { source: "omp:lsp", file, status: "INCONCLUSIVE", reason: "Native LSP diagnostics: " + error.message };
+    }
+  }
+  signal?.throwIfAborted();
+  return last ?? {source:"omp:lsp", file, status:"INCONCLUSIVE", reason:"No complete diagnostic observation"};
+}
+
 export async function diagnostics(cwd, file, signal, runtime) {
   if (file.endsWith(".rs")) {
     const native = await nativeRustDiagnostics(cwd, file, signal, runtime);
@@ -90,9 +117,7 @@ export async function diagnostics(cwd, file, signal, runtime) {
       return summary?.status === "FAIL" ? {...summary, nativeAttempt:native.reason} : native;
     } catch { return native; }
   }
-  const input = { action: "diagnostics", file, timeout: 4 };
-  const result = await query(cwd, input, signal);
-  return lspObservation({ ...result, input, toolName: "lsp" }, runtime);
+  return diagnosticSummary(cwd, file, signal, runtime);
 }
 
 export async function servers(cwd) {

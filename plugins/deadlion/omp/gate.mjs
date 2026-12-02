@@ -56,10 +56,15 @@ async function checkSemantics(task, files, source, checks, options, probe) {
 
 async function probeSemantic(task, { file, p, item, source, probe, timeout, signal }) {
   try {
-    const budget = AbortSignal.timeout(Math.max(1, Math.min(p.endsWith(".rs") ? 12000 : 5000, timeout)));
-    const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget, task.tools?.omp);
+    const deadline = Date.now() + timeout;
+    // Allow two bounded pulls for cold/busy native servers, while leaving
+    // time for the source snapshot and honoring the parent budget.
+    const budget = AbortSignal.timeout(Math.max(1, Math.min(12000, timeout - 1000)));
+    const probeSignal = signal ? AbortSignal.any([signal, budget]) : budget;
+    const report = await probe(task.cwd, file, probeSignal, task.tools?.omp);
+    probeSignal.throwIfAborted();
     if (!report) return item;
-    const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) })));
+    const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.max(1, Math.min(3000, deadline - Date.now())) })));
     if (latest !== source) return { status: "NOT VERIFIED", reason: "Source changed during semantic probe" };
     if (p.endsWith(".rs") && ["PASS","WARNING"].includes(report.status) &&
         !boundRustReport(report,task.cwd,file,task.tools?.omp))
@@ -71,7 +76,9 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
       return {...observed,freshnessAttempt:{status:report.status,reason:report.reason}};
     return observed;
   } catch (error) {
-    return { status: "NOT VERIFIED", sourceHash: source, reason: error.message };
+    return { status: "NOT VERIFIED", sourceHash: source, reason: error.message,
+      server: item?.server, required: item?.required || item?.status === "FAIL",
+      requiredServers: item?.requiredServers ?? (item?.status === "FAIL" ? item.server?.split(/,\s*/) : undefined) };
   }
 }
 
