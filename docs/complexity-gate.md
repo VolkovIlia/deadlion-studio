@@ -43,9 +43,12 @@ This is additional to the exact finding ID, file scope, dimension and the frozen
 native performance contract. It requires confirmation evidence at four or more
 distinct coordinates, at least a fourfold span ending at maxInput, all approved
 distributions, independent dimension variation, correct outputs and a declared
-growth ratio no greater than the cubic envelope of the span. An ordinary scaling
-pass, an exit-zero command or exploration data cannot discharge the risk. A
-coupled-dimensional witness cannot be discharged by the current one-axis check.
+growth ratio no greater than the cubic envelope of the span. The metric must be
+instructions, CPU time or wall time, with an additional verified absolute budget
+at the maximum coordinate in every distribution. A memory-only measurement is
+not evidence of acceptable work. An ordinary scaling pass, an exit-zero command
+or exploration data cannot discharge the risk. A coupled-dimensional witness or
+multi-axis contract cannot be discharged by the current one-axis review.
 
 This is finite-workload acceptance, not proof of polynomial asymptotics or a
 runtime enforcement of maxInput. If deployment requires a hard cap, implement the

@@ -71,10 +71,12 @@ test("a generic functional or scaling pass is not approval for high growth",()=>
 test("bounded-workload review requires explicit policy and a real isolated sweep",()=>{
   const dim=[1,2,4,8];
   const limit={implementation:"candidate",metric:"wall_ns",from:{n:1},to:{n:8},max_ratio:8};
+  const requirement={implementation:"candidate",metric:"wall_ns",max:20};
   const scaling={status:"MEASURED",correctness:"VERIFIED",complete:true,choice:"candidate",
-    settings:{dimensions:{n:dim},distributions:["uniform"],growth_limits:[limit]},
+    settings:{dimensions:{n:dim},distributions:["uniform"],growth_limits:[limit],requirements:[requirement]},
     rows:dim.map(n=>({phase:"confirmation",implementation:"candidate",distribution:"uniform",dimensions:{n},wall_ns:n})),
-    checks:[{...limit,distribution:"uniform",status:"VERIFIED",interval:[7,8]}]};
+    checks:[{...limit,distribution:"uniform",status:"VERIFIED",interval:[7,8]},
+      {...requirement,distribution:"uniform",point:[8],status:"VERIFIED",interval:[7,8]}]};
   const result={status:"PASS",coverage:{paths:["algo.py"]},data:{status:"VERIFIED",scaling}};
   const step={type:"algorithmic",name:"review",scope:["algo.py"],findings:["risk"],dimension:"n",
     argv:["dl-perf-gate"]};
@@ -82,6 +84,15 @@ test("bounded-workload review requires explicit policy and a real isolated sweep
   step.complexityReview={kind:"bounded-workload",maxInput:8,reason:"Operator accepts only this tested range"};
   validatePolicy({checks:[step]},["Standard","Performance"],{"algo.py":{}});
   assert.equal(algorithmicCoverage(result,step).reviewedGrowth,true);
+  const absolute = scaling.checks.pop();
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
+  scaling.checks.push(absolute);
+  const ratio = limit.max_ratio;
+  limit.max_ratio = 1e9;
+  scaling.checks[0].max_ratio = limit.max_ratio;
+  assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
+  limit.max_ratio = ratio;
+  scaling.checks[0].max_ratio = ratio;
   scaling.rows.pop();
   assert.equal(algorithmicCoverage(result,step).reviewedGrowth,false);
   scaling.rows.push({phase:"exploration",implementation:"candidate",distribution:"uniform",dimensions:{n:8},wall_ns:8});

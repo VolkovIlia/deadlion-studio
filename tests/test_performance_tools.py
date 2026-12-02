@@ -129,7 +129,8 @@ def test_memory_ceiling_distinguishes_retention_and_reuse():
     assert (code, reused["exceeded"]) == (0, [])
 
 
-def test_structural_complexity_is_informational(tmp_path):
+def test_structural_complexity_is_informational(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS))
     scan = runpy.run_path(str(TOOLS / "dl-analyze"))["inspect"]
     source = tmp_path / "branches.py"
     source.write_text("def f(x, y):\n    if x:\n        if y:\n            return 1\n")

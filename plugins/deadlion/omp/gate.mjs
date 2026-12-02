@@ -564,7 +564,7 @@ function growthSweep(scaling, dimension, review) {
   const dimensions = Object.keys(settings.dimensions ?? {});
   const distributions = settings.distributions ?? [];
   if (!dimensions.includes(dimension) || !distributions.length) return false;
-  if (review && (review.kind !== "bounded-workload" || !Number.isSafeInteger(review.maxInput) ||
+  if (review && (dimensions.length !== 1 || review.kind !== "bounded-workload" || !Number.isSafeInteger(review.maxInput) ||
       review.maxInput < 4 || typeof review.reason !== "string" || !review.reason.trim() ||
       !Array.isArray(settings.dimensions[dimension]) ||
       Math.max(...settings.dimensions[dimension]) !== review.maxInput)) return false;
@@ -577,6 +577,7 @@ function growthSweep(scaling, dimension, review) {
     dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]) &&
     (!review || (limit.to[dimension] === review.maxInput && limit.from[dimension] >= 1 &&
       limit.to[dimension] / limit.from[dimension] >= 4 &&
+      ["instructions", "cpu_time_s", "wall_ns"].includes(limit.metric) &&
       Number.isFinite(limit.max_ratio) &&
       limit.max_ratio <= (limit.to[dimension] / limit.from[dimension]) ** 3)));
   return limits.some(limit => distributions.every(distribution => {
@@ -585,6 +586,14 @@ function growthSweep(scaling, dimension, review) {
       Number.isFinite(row[limit.metric]) && row[limit.metric] >= 0);
     const observed = new Set(cohort.map(row => row.dimensions?.[dimension]).filter(Number.isFinite));
     const inRange = [...observed].filter(n => n >= limit.from[dimension] && n <= limit.to[dimension]);
+    if (review && !(settings.requirements ?? []).some(requirement =>
+      requirement.implementation === scaling.choice && requirement.metric === limit.metric &&
+      Number.isFinite(requirement.max) && requirement.max > 0 &&
+      (scaling.checks ?? []).some(check => check.implementation === scaling.choice &&
+        check.distribution === distribution && check.metric === limit.metric && check.max === requirement.max &&
+        Array.isArray(check.point) && check.point.length === 1 && check.point[0] === review.maxInput &&
+        check.status === "VERIFIED" && Array.isArray(check.interval) && check.interval.length === 2 &&
+        check.interval.every(Number.isFinite) && check.interval[1] <= requirement.max))) return false;
     return inRange.length >= (review ? 4 : 3) && observed.has(limit.from[dimension]) && observed.has(limit.to[dimension]) &&
       (scaling.checks ?? []).some(check => check.implementation === scaling.choice &&
         check.distribution === distribution && check.metric === limit.metric &&
