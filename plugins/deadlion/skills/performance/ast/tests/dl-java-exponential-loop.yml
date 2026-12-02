@@ -1,0 +1,5 @@
+id: dl-java-exponential-loop
+valid:
+  - "class A { void f(int n) { for (int i=0;i<n;i++) { use(i); } } }"
+invalid:
+  - "class A { void f(int n) { for (int i=0;i<(1<<n);i++) { use(i); } } }"

@@ -1,0 +1,6 @@
+id: dl-go-additive-branching
+valid:
+  - "func f(n int) int { return f(n/2)+f(n/2) }"
+  - "func f(n int) int { return g(n-1)+g(n-2) }"
+invalid:
+  - "func f(n int) int { if n<2 { return n }; return f(n-1)+f(n-2) }"

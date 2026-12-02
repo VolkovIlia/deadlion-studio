@@ -429,9 +429,18 @@ def complexity_scenario(source, env, server, policy):
     assert any(c["name"].startswith("algorithmic disposition ") and c["status"] == "NOT VERIFIED"
                and c["risk"]["growth"]["reviewRequired"] for c in rejected["checks"]), rejected
     assert "dl-py-additive-branching" in server.context[1], server.context[1][-3000:]
+    models = next(c["data"]["complexity_models"] for c in rejected["checks"] if c["name"] == "dl-analyze")
+    assert any(m["symbol"] == "fib" and m["family"] == "exponential"
+               and m["status"] == "SOLVED_MODEL" for m in models), models
+    # A native host may perform one extra continuation after the edit.
+    # Check the semantic result, exact candidate and bounded interaction count.
     accepted = trial(source, env, server, {0: ("write", {"path": path.name, "content": linear})},
-                     "VERIFIED", 2)
-    assert accepted["status"] == "PASS"
+                     "VERIFIED", None)
+    assert 2 <= server.calls <= 3, (server.calls, accepted)
+    assert path.read_text() == linear
+    assert path.name in accepted["paths"] and accepted["status"] == "PASS"
+    assert not any(c["name"].startswith("algorithmic disposition ") and c["status"] != "PASS"
+                   for c in accepted["checks"]), accepted
     print("PASSED native complexity gate rejects exponential recursion and accepts repair", flush=True)
 
 

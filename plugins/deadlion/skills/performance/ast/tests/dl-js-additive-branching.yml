@@ -1,0 +1,6 @@
+id: dl-js-additive-branching
+valid:
+  - "function f(n) { return n<2 ? n : f(n/2)+f(n/2); }"
+  - "function f(n) { return g(n-1)+g(n-2); }"
+invalid:
+  - "function f(n) { return n<2 ? n : f(n-1)+f(n-2); }"

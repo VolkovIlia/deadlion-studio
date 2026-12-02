@@ -1,0 +1,6 @@
+id: dl-ts-additive-branching
+valid:
+  - "function f(n: number): number { return f(n/2)+f(n/2); }"
+  - "function f(n: number): number { return g(n-1)+g(n-2); }"
+invalid:
+  - "function f(n: number): number { return n<2 ? n : f(n-1)+f(n-2); }"

@@ -1,0 +1,7 @@
+id: dl-rust-separated-branching
+valid:
+  - "fn f(n: usize) -> usize { let a = f(n / 2); let b = f(n / 2); a + b }"
+  - "fn f(n: usize) -> usize { if n > 2 { let a = f(n - 1); a } else { let b = f(n - 2); b } }"
+  - "fn f(n: usize) -> usize { let a = g(n - 1); let b = g(n - 2); a + b }"
+invalid:
+  - "fn f(n: usize) -> usize { if n < 2 { return n; } let a = f(n - 1); let b = f(n - 2); a + b }"
