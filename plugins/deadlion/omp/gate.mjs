@@ -500,7 +500,8 @@ export function algorithmicDisposition(task, performance, checks = []) {
       (!risk.growth?.dimension || check.coverage.dimension === risk.growth.dimension) &&
       check.coverage.resolution === "VERIFIED" &&
       (!risk.growth?.reviewRequired || (check.coverage.reviewedGrowth === true &&
-        !(risk.growth.coupledDimensions?.length > 1))));
+        !(risk.growth.coupledDimensions?.length > 1) &&
+        (risk.growth.resource !== "memory" || check.coverage.reviewedSpace === true))));
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
       status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
@@ -598,7 +599,7 @@ export function applyRustCompilerEvidence(checks) {
 // Every distribution must contain an isolated sweep of the approved dimension
 // and a matching predeclared growth limit. A correlated multi-axis change cannot
 // certify the claimed axis, and exploration samples never discharge a finding.
-function growthSweep(scaling, dimension, review) {
+function growthSweep(scaling, dimension, review, resource = "work") {
   const settings = scaling.settings ?? {};
   const dimensions = Object.keys(settings.dimensions ?? {});
   const distributions = settings.distributions ?? [];
@@ -616,7 +617,8 @@ function growthSweep(scaling, dimension, review) {
     dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]) &&
     (!review || (limit.to[dimension] === review.maxInput && limit.from[dimension] >= 1 &&
       limit.to[dimension] / limit.from[dimension] >= 4 &&
-      ["instructions", "cpu_time_s", "wall_ns"].includes(limit.metric) &&
+      (resource === "memory" ? limit.metric === "peak_rss_kib" :
+        ["instructions", "cpu_time_s", "wall_ns"].includes(limit.metric)) &&
       Number.isFinite(limit.max_ratio) &&
       limit.max_ratio <= (limit.to[dimension] / limit.from[dimension]) ** 3)));
   return limits.some(limit => distributions.every(distribution => {
@@ -651,9 +653,10 @@ export function algorithmicCoverage(result, step) {
     growthSweep(scaling,step.dimension);
   const reviewedGrowth = !!(measured && step.complexityReview &&
     growthSweep(scaling, step.dimension, step.complexityReview));
+  const reviewedSpace = !!(reviewedGrowth && growthSweep(scaling, step.dimension, step.complexityReview, "memory"));
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED",
-    reviewedGrowth, ...(reviewedGrowth ? { complexityReview: step.complexityReview } : {}) };
+    reviewedGrowth, reviewedSpace, ...(reviewedGrowth ? { complexityReview: step.complexityReview } : {}) };
 }
 
 function bindAlgorithmicChecks(task, checks, area) {
