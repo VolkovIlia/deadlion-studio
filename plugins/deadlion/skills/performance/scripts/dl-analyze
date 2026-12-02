@@ -92,6 +92,14 @@ GROWTH = {
                                   "family": "exponential", "reviewRequired": True},
     "dl-rust-exponential-pow-range": {"operation": "enumerate", "boundary": "input",
                                       "family": "exponential", "reviewRequired": True},
+    **{f"dl-{lang}-additive-branching": {"operation": "branching-recursion", "boundary": "input",
+        "family": "potentially-exponential", "reviewRequired": True}
+       for lang in ("js", "ts", "go", "java", "c", "cpp", "kotlin")},
+    **{f"dl-{lang}-exponential-loop": {"operation": "enumerate", "boundary": "input",
+        "family": "exponential", "reviewRequired": True}
+       for lang in ("js", "ts", "go", "java", "c", "cpp")},
+    "dl-rust-separated-branching": {"operation": "branching-recursion", "boundary": "input",
+                                    "family": "potentially-exponential", "reviewRequired": True},
 }
 
 

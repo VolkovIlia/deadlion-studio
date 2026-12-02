@@ -165,8 +165,9 @@ async function checkAnalyzers(task, sources, options, checks) {
       const data = await nativeReview(task, sources, options());
       const missing = (task.policy.requiredAnalyzers || []).filter(name => name !== "semgrep" && !data.checked_tools.includes(name) &&
         data.native_tools?.[name === "clippy" ? "cargo" : name] !== "selected");
-      // Rust complexity witnesses depend on the trusted structural parser.
-      if (sources.some(path => path.endsWith(".rs")) && !data.checked_tools.includes("ast-grep") &&
+      // Covered non-Python complexity witnesses depend on the trusted structural parser.
+      if (sources.some(path => /\.(rs|c|cc|cpp|cxx|js|ts|java|go|kt)$/.test(path)) &&
+          !data.checked_tools.includes("ast-grep") &&
           !missing.includes("ast-grep")) missing.push("ast-grep");
       checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
         data.diagnostics.length || data.unavailable_tools?.length || data.python_complexity_context_truncated ? "WARNING" : "PASS", missing, data,

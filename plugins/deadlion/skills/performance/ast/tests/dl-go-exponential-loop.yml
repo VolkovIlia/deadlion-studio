@@ -1,0 +1,5 @@
+id: dl-go-exponential-loop
+valid:
+  - "func f(n uint) { for i:=0;i<int(n);i++ { use(i) } }"
+invalid:
+  - "func f(n uint) { for i:=0;i<(1<<n);i++ { use(i) } }"

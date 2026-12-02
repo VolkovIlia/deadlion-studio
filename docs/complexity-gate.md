@@ -22,9 +22,14 @@ independent and cannot resolve this obligation.
   tracked and unignored Python files (128 files / 4 MiB), prioritizing changed
   inputs. Partial context is explicitly reported, not a proof of absence.
 * Rust: ast-grep witnesses cover direct additive branching in sum expressions and
-  exponential bit-mask or integer-power loop bounds. Missing structural analyzer
-  evidence on a changed Rust file blocks verification. Existing bounded Rust
-  call-path analysis remains independent.
+  exponential bit-mask or integer-power loop bounds, and additive recursive
+  assignments in the same statement block. Existing bounded Rust call-path
+  analysis remains independent.
+* C, C++, Go, Java, Kotlin, JavaScript and TypeScript: parsed direct additive
+  recursion witnesses in named functions/methods. C/C++, Go, Java and JS/TS also
+  have explicit bit-mask loop witnesses. Missing structural analyzer evidence on
+  a changed covered non-Python source file blocks verification. These patterns
+  are intentionally limited; no arbitrary-language complexity proof is claimed.
 * These are conservative, explicitly scoped witnesses. Absence of a witness does
   not prove a complexity bound. Unresolved mutual recursion, dynamic dispatch, macro
   expansion, arbitrary library internals, all-language coverage, termination and

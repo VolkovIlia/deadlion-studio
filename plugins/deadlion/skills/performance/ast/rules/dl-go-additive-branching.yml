@@ -1,0 +1,23 @@
+id: dl-go-additive-branching
+language: Go
+severity: warning
+message: "Direct additive branching recursion can cause exponential work. Review the recurrence and input-state cardinality."
+rule:
+  all:
+    - any:
+        - pattern: "$F($N - $A) + $F($N - $B)"
+        - pattern: "$F($N + $A) + $F($N + $B)"
+    - inside:
+        all:
+          - kind: function_declaration
+          - has:
+              field: name
+              pattern: $F
+        stopBy: end
+constraints:
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
+  A:
+    regex: '^[1-9][0-9]*$'
+  B:
+    regex: '^[1-9][0-9]*$'

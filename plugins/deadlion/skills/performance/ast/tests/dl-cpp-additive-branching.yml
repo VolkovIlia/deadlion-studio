@@ -1,0 +1,6 @@
+id: dl-cpp-additive-branching
+valid:
+  - "int f(int n) { return f(n/2)+f(n/2); }"
+  - "int f(int n) { return g(n-1)+g(n-2); }"
+invalid:
+  - "int f(int n) { return n<2 ? n : f(n-1)+f(n-2); }"

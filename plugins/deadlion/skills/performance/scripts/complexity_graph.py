@@ -70,7 +70,7 @@ def context(root, requested):
         listing = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z",
                                            "--cached", "--others", "--exclude-standard", "--", "*.py"], timeout=3)
         paths.update(root / os.fsdecode(p) for p in listing.split(b"\0") if p)
-    if probe is None or probe.returncode != 0:
+    else:
         truncated = True  # explicit inputs only; no project context was enumerated
     sources, total = {}, 0
     for path in sorted(paths, key=lambda p: (p not in requested, str(p))):

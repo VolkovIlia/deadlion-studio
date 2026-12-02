@@ -1,0 +1,20 @@
+id: dl-rust-separated-branching
+language: Rust
+severity: warning
+message: "Multiple additive recursive calls execute in the same statement block. Review the recurrence and state cardinality."
+rule:
+  all:
+    - pattern: "let $X = $F($N - $A);"
+    - precedes:
+        pattern: "let $Y = $F($N - $B);"
+        stopBy: end
+    - inside:
+        pattern: "fn $F($$$PARAMS) -> $RET { $$$BODY }"
+        stopBy: end
+constraints:
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
+  A:
+    regex: '^[1-9][0-9]*$'
+  B:
+    regex: '^[1-9][0-9]*$'
