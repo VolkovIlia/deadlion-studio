@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import inspect
+import textwrap
 
 import pytest
 
@@ -38,7 +38,7 @@ sys.path.remove(str(SCRIPTS))
         return f(k)""",
 ])
 def test_branching_cycles(source):
-    rows = single_findings("candidate.py", inspect.cleandoc(source))
+    rows = single_findings("candidate.py", textwrap.dedent("    " + source))
     assert rows and all(r["rule"] == RULE and r["growth"]["reviewRequired"] for r in rows), rows
     assert all(len(r["witness"]) == 2 and r["callCycle"] for r in rows)
 
@@ -68,7 +68,7 @@ def test_branching_cycles(source):
         return f(k, None)""",
 ])
 def test_nonbranching_or_unresolved(source):
-    assert not single_findings("candidate.py", inspect.cleandoc(source))
+    assert not single_findings("candidate.py", textwrap.dedent("    " + source))
 
 
 def test_changed_helper_and_unchanged_caller(tmp_path):
