@@ -51,11 +51,29 @@ async function query(cwd, input, signal) {
   return (await sessionTool(cwd)).execute("deadlion-" + input.action, input, signal);
 }
 
-export async function hover(cwd, file, target, signal) {
+// A cold or busy native server can fail its first hover. Retry only within
+// the shared analysis deadline; a missing result is not semantic evidence.
+export async function hover(cwd, file, target, signal, request = query) {
   const input = { action: "hover", file, ...target, timeout: 3 };
-  const result = await query(cwd, input, signal);
-  if (!result.details?.success || !result.details.serverName) return;
-  return { source: result.details.serverName, target, text: result.content.filter(c => c.type === "text").map(c => c.text).join("\n") };
+  let failure;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(3000);
+    const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const result = await request(cwd, input, attemptSignal);
+      attemptSignal.throwIfAborted();
+      const text = (result.content ?? []).filter(c => c.type === "text").map(c => c.text).join("\n");
+      if (result.details?.success && result.details.serverName && text.trim())
+        return { source: result.details.serverName, target, text };
+      failure = new Error("Native LSP hover returned no usable evidence" + (text ? ": " + text.slice(0, 400) : ""));
+    } catch (error) {
+      signal?.throwIfAborted();
+      failure = error;
+    }
+  }
+  signal?.throwIfAborted();
+  throw failure;
 }
 
 export async function diagnostics(cwd, file, signal, runtime) {

@@ -410,6 +410,7 @@ def python_hover(source, env, server, policy):
     directory = Path(env["XDG_STATE_HOME"]) / "deadlion" / report["task"]
     rows = [d for p in directory.glob("analysis-*.json") for d in json.loads(p.read_bytes())["diagnostics"]]
     copy = next(d for d in rows if d["rule"] == "dl-py-copy-loop")
+    assert copy.get("typeContext"), copy
     assert copy["evidenceLevel"] == "HEURISTIC" and "list" in copy["typeContext"]["text"].lower()
     assert copy["typeContext"]["source"] == "pylsp" and "typeContext" in server.context[1]
 
