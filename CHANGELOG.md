@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 - Setup displays a reviewable command and scope proposal. Campaign preflight identifies missing checks before edits, and verification results distinguish baseline, unchanged and changed-scope receipts.
 - The controller collects owned verification operations at stop. Use `/deadlion operation status|collect|cancel <id>` without granting shell access.
 - Reopening the same OMP session no longer reruns a qualified benchmark just because the supervisor's reply file changed. Workload inputs and the measured environment remain bound to the receipt.
+- When the time budget aborts a headless prompt, `dl-omp` returns the recorded task ID and refusal so the operator can adjust the budget and resume the same baseline.
 - Growth review now checks additional Python, Rust and native-language recursion and allocation shapes. Bounded-workload exceptions require executed tests at the cap and cap+1. See the fixed [native](plugins/deadlion/skills/performance/references/native-growth-matrix.md) and [Python/Rust](plugins/deadlion/skills/performance/references/python-rust-growth.md) controls for supported cases and limits.
 
 ## [4.6.20] - 2026-12-02
