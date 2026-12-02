@@ -1,0 +1,5 @@
+id: dl-go-exponential-slice
+valid:
+  - "func states(n uint) []byte { return make([]byte, n) }"
+invalid:
+  - "func states(n uint) []byte { return make([]byte, 1<<n) }"

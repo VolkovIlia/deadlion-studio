@@ -237,7 +237,12 @@ def models(path, source):
 def add_witnesses(path, source, diagnostics):
     """Attach solved models to existing same-site witnesses, or create a new risk."""
     from pathlib import Path
-    result = list(models(path, source))
+    from memo_bounds import apply_proofs
+    from space_bounds import annotate_stack, space_findings
+    tree = ast.parse(source, filename=str(path))
+    result = apply_proofs(path, tree, diagnostics, list(models(path, source)))
+    annotate_stack(result)
+    diagnostics.extend(space_findings(path, tree))
     if not any(model["reviewRequired"] for model in result):
         return result
     resolved = Path(path).resolve()

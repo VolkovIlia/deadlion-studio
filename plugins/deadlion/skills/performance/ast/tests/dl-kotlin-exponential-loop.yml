@@ -1,0 +1,6 @@
+id: dl-kotlin-exponential-loop
+valid:
+  - "fun walk(n: Int) { for (i in 0 until n) { consume(i) } }"
+  - "fun walk(n: Int) { val x = 1 shl n; consume(x) }"
+invalid:
+  - "fun walk(n: Int) { for (i in 0 until (1 shl n)) { consume(i) } }"

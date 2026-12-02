@@ -1,0 +1,5 @@
+id: dl-rust-permutation-enumeration
+valid:
+  - "fn scan(xs: Vec<i32>, n: usize) { let p = xs.iter().permutations(n); consume(p); }"
+invalid:
+  - "fn scan(xs: Vec<i32>, n: usize) { for p in xs.iter().permutations(n) { consume(p); } }"

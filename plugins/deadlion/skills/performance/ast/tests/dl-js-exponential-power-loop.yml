@@ -1,0 +1,6 @@
+id: dl-js-exponential-power-loop
+valid:
+  - "function walk(n) { for (let i=0;i<n**2;i++) { consume(i); } }"
+  - "function walk(n) { let x=2**n; consume(x); }"
+invalid:
+  - "function walk(n) { for (let i=0;i<2**n;i++) { consume(i); } }"

@@ -126,7 +126,7 @@ export function recoveryMessage(task, record) {
   const setup = record.cause === "BENCHMARK_SETUP" ?
     " No regression is established by a preparation failure. Supply the missing baseline/candidate input through the approved artifact or contract path; do not execute an unapproved build string or weaken the oracle." : "";
   const growth = task.last.failures?.some(check => check.name.startsWith("algorithmic disposition ")) ?
-    " Inspect the recorded growth witness, state cardinality and worst-case recurrence. Replace the algorithm or request an explicit operator-approved bounded-workload contract. A passing functional test or cache annotation is not proof; do not disable the analyzer." : "";
+    " Inspect the recorded growth witness, state cardinality and worst-case recurrence. Replace the algorithm or request an explicit operator-approved bounded-workload contract. A passing functional test or cache annotation is not proof; do not disable the analyzer. For bounded input domains, dl-scale-plan can propose a grid from operator-supplied caps and budgets; storage risks require peak-memory evidence as well as work." : "";
   return `Deadlion ${task.last.status} · ${record.cause} · ${record.strategy}. ${record.reason.slice(0, 250)}. ` +
     guidance[record.strategy] + semantic + setup + growth + receipts + artifacts + goal + (record.receipt ? " Receipt: " + record.receipt : "");
 }

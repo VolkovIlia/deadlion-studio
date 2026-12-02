@@ -1,0 +1,21 @@
+id: dl-rust-multi-argument-branching
+language: Rust
+severity: warning
+message: "Potentially superpolynomial recursive or enumeration work; inspect input progress and state cardinality."
+rule:
+  all:
+    - any:
+        - pattern: "$F($N - $A, $X) + $F($N - $B, $Y)"
+        - pattern: "$F($N + $A, $X) + $F($N + $B, $Y)"
+        - pattern: "self.$F($N - $A, $X) + self.$F($N - $B, $Y)"
+        - pattern: "self.$F($N + $A, $X) + self.$F($N + $B, $Y)"
+    - inside:
+        pattern: "fn $F($$$PARAMS) -> $RET { $$$BODY }"
+        stopBy: end
+constraints:
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'
+  A:
+    regex: '^[1-9][0-9]*$'
+  B:
+    regex: '^[1-9][0-9]*$'

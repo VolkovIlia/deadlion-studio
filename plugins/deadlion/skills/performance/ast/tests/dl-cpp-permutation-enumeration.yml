@@ -1,0 +1,5 @@
+id: dl-cpp-permutation-enumeration
+valid:
+  - "void scan(std::vector<int>& items) { std::next_permutation(items.begin(),items.end()); }"
+invalid:
+  - "void scan(std::vector<int>& items) { while (std::next_permutation(items.begin(),items.end())) { consume(items); } }"

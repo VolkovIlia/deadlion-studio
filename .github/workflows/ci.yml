@@ -34,6 +34,8 @@ jobs:
         run: ast-grep test --skip-snapshot-tests -c plugins/deadlion/skills/performance/ast/sgconfig.yml
       - name: OMP event adapter contracts
         run: node --test tests/test_*_omp.mjs tests/test_refactor_bundle.mjs tests/test_field_recovery_hotfix.mjs
+      - name: Independent complexity holdout and resource observations
+        run: python3 tests/complexity_holdout.py
       - name: Verify performance contracts on this checkout
         if: github.event_name == 'push'
         shell: bash

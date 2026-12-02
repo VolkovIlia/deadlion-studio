@@ -1,0 +1,5 @@
+id: dl-js-exponential-array
+valid:
+  - "function states(n) { return Array.from({length:n**2}); }"
+invalid:
+  - "function states(n) { return Array.from({length:2**n}); }"

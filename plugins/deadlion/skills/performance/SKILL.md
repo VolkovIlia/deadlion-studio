@@ -26,4 +26,6 @@ Run scripts/dl-analyze --changed from the target Git root using the executable i
 
 For Performance and Research run scripts/dl-contract on the plan contract and scripts/dl-perf against the trusted baseline. For scaling contracts run scripts/dl-perf scale CONTRACT and scripts/dl-perf-gate CONTRACT. Keep the raw JSON outside agent context. Use scripts/dl-profile when a CPU, memory or PMU metric answers the question. Read references/commands.md for workload setup, profiling, evidence interpretation or OMP Evolution.
 
+For detected growth risks, inspect the symbolic recurrence, cache-key and stack/slot models in dl-analyze JSON; do not infer a byte bound or whole-program proof. With operator-supplied input caps, distributions and resource budgets, use scripts/dl-scale-plan INPUT.json to propose a bounded confirmation grid. The proposal requires an independently approved generator, oracle, executable and cap tests before it can discharge a risk.
+
 For profiling choices and limitations by symptom and language, read references/investigation.md.

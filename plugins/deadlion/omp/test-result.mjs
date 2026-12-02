@@ -11,7 +11,18 @@ export function testResult(argv, output, requireCount = false) {
   if (/^# (?:tests|pass) \d+/m.test(text)) return tapSummary(text);
   if (!requireCount && !pytest && command !== "cargo" && !/\bTests(?: run)?:/.test(text) && command !== "go")
     return { source: "operator-attested", incomplete: false };
-  return runnerSummary(text);
+  return pytest ? pytestSummary(text) : runnerSummary(text);
+}
+
+function pytestSummary(text) {
+  const summary = runnerSummary(text);
+  // Pytest -v/-vv emits complete node ids. A quiet run can still provide
+  // general functional counts but never named invariant evidence.
+  const rows = [...text.matchAll(/^([^\r\n]+?::[^\r\n]+?)\s+(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)(?:\s+\[\s*\d+%\])?\s*$/gm)];
+  const passedNames = rows.filter(row=>row[2]==="PASSED").map(row=>row[1].trim());
+  const consistent = passedNames.length===summary.passed && new Set(passedNames).size===passedNames.length &&
+    rows.every(row=>row[2]==="PASSED");
+  return { ...summary, ...(consistent ? {passedNames} : {}) };
 }
 
 function cargoSummary(text) {

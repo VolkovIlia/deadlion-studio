@@ -4,6 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { boundRustReport } from "./rust-diagnostics.mjs";
+import { multiAxisSweep, capEvidence } from "./complexity-review.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
 import { approvalHash, changes, digest, effectivePolicy, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
@@ -158,6 +159,7 @@ async function nativeReview(task, sources, options) {
     report.symbolic_files = [...report.symbolic_files ?? [], ...more.symbolic_files ?? []];
     report.unavailable_tools = [...new Set([...(report.unavailable_tools ?? []), ...(more.unavailable_tools ?? [])])];
     if (more.python_complexity_context_truncated) report.python_complexity_context_truncated = true;
+    if (more.python_complexity_graph_coverage) report.python_complexity_graph_coverage = more.python_complexity_graph_coverage;
     if (more.call_paths_truncated) report.call_paths_truncated = true;
     report.checked_tools.push(...more.checked_tools);
     Object.assign(report.native_tools, more.native_tools);
@@ -500,7 +502,10 @@ export function algorithmicDisposition(task, performance, checks = []) {
       (!risk.growth?.dimension || check.coverage.dimension === risk.growth.dimension) &&
       check.coverage.resolution === "VERIFIED" &&
       (!risk.growth?.reviewRequired || (check.coverage.reviewedGrowth === true &&
-        !(risk.growth.coupledDimensions?.length > 1))));
+        (!(risk.growth.coupledDimensions?.length > 1) ||
+          risk.growth.coupledDimensions.every(d => check.coverage.reviewedAxes?.includes(d))) &&
+        (!check.coverage.reviewedAxes || capEvidence(check.coverage.complexityReview, risk.paths ?? [risk.file], checks)) &&
+        (risk.growth.resource !== "memory" || check.coverage.reviewedSpace === true))));
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
       status: risk.confirmed || risk.requiresInvestigation ? "NOT VERIFIED" : "WARNING",
@@ -598,7 +603,7 @@ export function applyRustCompilerEvidence(checks) {
 // Every distribution must contain an isolated sweep of the approved dimension
 // and a matching predeclared growth limit. A correlated multi-axis change cannot
 // certify the claimed axis, and exploration samples never discharge a finding.
-function growthSweep(scaling, dimension, review) {
+function growthSweep(scaling, dimension, review, resource = "work") {
   const settings = scaling.settings ?? {};
   const dimensions = Object.keys(settings.dimensions ?? {});
   const distributions = settings.distributions ?? [];
@@ -616,7 +621,8 @@ function growthSweep(scaling, dimension, review) {
     dimensions.every(key => key === dimension || limit.from[key] === limit.to[key]) &&
     (!review || (limit.to[dimension] === review.maxInput && limit.from[dimension] >= 1 &&
       limit.to[dimension] / limit.from[dimension] >= 4 &&
-      ["instructions", "cpu_time_s", "wall_ns"].includes(limit.metric) &&
+      (resource === "memory" ? limit.metric === "peak_rss_kib" :
+        ["instructions", "cpu_time_s", "wall_ns"].includes(limit.metric)) &&
       Number.isFinite(limit.max_ratio) &&
       limit.max_ratio <= (limit.to[dimension] / limit.from[dimension]) ** 3)));
   return limits.some(limit => distributions.every(distribution => {
@@ -649,11 +655,16 @@ export function algorithmicCoverage(result, step) {
     step.scope.every(path => result.coverage?.paths?.includes(path)) &&
     scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
     growthSweep(scaling,step.dimension);
-  const reviewedGrowth = !!(measured && step.complexityReview &&
-    growthSweep(scaling, step.dimension, step.complexityReview));
+  const review = step.complexityReview;
+  const multi = review?.kind === "bounded-multi-axis";
+  const reviewedGrowth = !!(measured && review &&
+    (multi ? multiAxisSweep(scaling, review) : growthSweep(scaling, step.dimension, review)));
+  const reviewedSpace = !!(reviewedGrowth &&
+    (multi ? multiAxisSweep(scaling, review, "memory") : growthSweep(scaling, step.dimension, review, "memory")));
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED",
-    reviewedGrowth, ...(reviewedGrowth ? { complexityReview: step.complexityReview } : {}) };
+    reviewedGrowth, reviewedSpace, ...(reviewedGrowth ? { complexityReview: review,
+      ...(multi ? { reviewedAxes: Object.keys(review.maxInputs) } : {}) } : {}) };
 }
 
 function bindAlgorithmicChecks(task, checks, area) {

@@ -1,0 +1,9 @@
+id: dl-kotlin-exponential-loop
+language: Kotlin
+severity: warning
+message: "Potentially superpolynomial recursive or enumeration work; inspect input progress and state cardinality."
+rule:
+  pattern: "for ($I in 0 until (1 shl $N)) { $$$BODY }"
+constraints:
+  N:
+    regex: '^[a-zA-Z_][a-zA-Z_0-9]*$'

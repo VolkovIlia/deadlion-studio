@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { execute } from "./process.mjs";
 import { discover, projectPolicy } from "./setup.mjs";
 import { scopeList, OBLIGATIONS } from "./coverage.mjs";
+import { validMultiReview } from "./complexity-review.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
 import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
@@ -319,11 +320,19 @@ function validateAlgorithmicChecks(policy) {
         /^(?:true|echo|printf|:)$/.test(basename(check.argv[0])))
       throw new Error("algorithmic checks require a scope, unique findings, a growth dimension and an executable measurement");
     const review = check.complexityReview;
-    if (review !== undefined && (!review || review.kind !== "bounded-workload" ||
-        !Number.isSafeInteger(review.maxInput) || review.maxInput < 4 ||
-        typeof review.reason !== "string" || !review.reason.trim() ||
-        check.scope.includes(".")))
-      throw new Error("complexity review requires exact scope, a maximum measured input and operator justification");
+    if (review !== undefined) {
+      const single = review?.kind === "bounded-workload" && Number.isSafeInteger(review.maxInput) &&
+        review.maxInput >= 4 && typeof review.reason === "string" && review.reason.trim();
+      const multi = validMultiReview(review) && Object.hasOwn(review.maxInputs, check.dimension);
+      if ((!single && !multi) || check.scope.includes("."))
+        throw new Error("complexity review requires exact scope, a maximum measured input and operator justification");
+      if (multi) {
+        const cap = policy.checks.find(c=>c.type==="invariant"&&c.name===review.capCheck);
+        if (!cap || !check.scope.every(path=>cap.scope?.includes(path)) ||
+            !review.capInvariants.every(name=>cap.invariants?.includes(name)))
+          throw new Error("multi-axis complexity review requires an independent scoped input-cap invariant check");
+      }
+    }
   }
 }
 

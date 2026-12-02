@@ -100,6 +100,19 @@ GROWTH = {
        for lang in ("js", "ts", "go", "java", "c", "cpp")},
     "dl-rust-separated-branching": {"operation": "branching-recursion", "boundary": "input",
                                     "family": "potentially-exponential", "reviewRequired": True},
+    **{f"dl-{rule}": {"operation": "branching-recursion", "boundary": "input",
+        "family": "potentially-superpolynomial", "reviewRequired": True}
+       for rule in ("rust-multi-argument-branching", "rust-loop-recursion")},
+    **{f"dl-{rule}": {"operation": "enumerate", "boundary": "input",
+        "family": "exponential", "reviewRequired": True}
+       for rule in ("js-exponential-power-loop", "ts-exponential-power-loop", "kotlin-exponential-loop")},
+    "dl-cpp-permutation-enumeration": {"operation": "enumerate", "boundary": "input",
+                                      "family": "factorial", "reviewRequired": True},
+    "dl-rust-permutation-enumeration": {"operation": "enumerate", "boundary": "input",
+                                       "family": "combinatorial", "reviewRequired": True},
+    **{f"dl-{rule}": {"operation": "allocate", "boundary": "input", "resource": "memory",
+        "family": "exponential", "reviewRequired": True}
+       for rule in ("js-exponential-array", "ts-exponential-array", "go-exponential-slice")},
 }
 
 
@@ -221,12 +234,13 @@ def isolated_analyzers(files, args):
             findings.extend(rows)
             checked.append("call-paths")
     graph_truncated = False
+    graph_coverage = None
     if python:
-        from complexity_graph import project_findings
-        rows, graph_truncated = project_findings(Path.cwd(), python)
+        from complexity_graph import project_report
+        rows, graph_truncated, graph_coverage = project_report(Path.cwd(), python)
         findings.extend(rows)
         checked.append("python-complexity-graph")
-    return findings, checked, unavailable, truncated, graph_truncated
+    return findings, checked, unavailable, truncated, graph_truncated, graph_coverage
 
 
 def main():
@@ -254,7 +268,7 @@ def main():
     files = sorted(set(paths))
     if any(not p.is_file() or p.suffix not in SUFFIXES for p in files):
         raise ValueError("unsupported or missing input file")
-    findings, checked, unavailable, truncated, graph_truncated = isolated_analyzers(files, args)
+    findings, checked, unavailable, truncated, graph_truncated, graph_coverage = isolated_analyzers(files, args)
     from recurrence import add_witnesses
     models = []
     for file in files:
@@ -281,6 +295,8 @@ def main():
         report["call_paths_truncated"] = True
     if graph_truncated:
         report["python_complexity_context_truncated"] = True
+    if graph_coverage is not None:
+        report["python_complexity_graph_coverage"] = graph_coverage
     if args.infer_cost:
         report["scope"] += " and Infer Cost"
     if args.native:

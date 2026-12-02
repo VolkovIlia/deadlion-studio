@@ -1,0 +1,8 @@
+id: dl-rust-multi-argument-branching
+valid:
+  - "fn count(n: usize, m: usize) -> usize { count(n / 2, m) + count(n / 2, m) }"
+  - "fn count(n: usize, m: usize) -> usize { if m == 0 { count(n - 1, m) } else { count(n - 2, m) } }"
+  - "fn count(n: usize, m: usize) -> usize { other(n - 1, m) + other(n - 2, m) }"
+invalid:
+  - "fn count(i: usize, n: usize) -> usize { if i >= n { 1 } else { count(i + 1, n) + count(i + 1, n) } }"
+  - "fn count(n: usize, mask: usize) -> usize { if n == 0 { 1 } else { count(n - 1, mask) + count(n - 1, mask | 1) } }"
