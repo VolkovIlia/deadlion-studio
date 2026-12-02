@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       ci_run_id:
-        description: Successful main push CI run ID for the current release commit
+        description: Qualified main CI run ID for the current release commit
         required: true
         type: string
 
@@ -41,10 +41,9 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           current=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
           [[ "$current" =~ ^[0-9a-f]{40}$ ]]
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
+          if [ "$GITHUB_WORKFLOW" = ci ] && [ "$CI_RUN_ID" = "$GITHUB_RUN_ID" ]; then
+            case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
             test "$GITHUB_REF" = refs/heads/main
-            test "$GITHUB_WORKFLOW" = ci
-            test "$CI_RUN_ID" = "$GITHUB_RUN_ID"
             RELEASE_SHA="$GITHUB_SHA"
             if [ "$current" != "$RELEASE_SHA" ]; then
               echo "Superseded main revision; no publication."
@@ -56,7 +55,7 @@ jobs:
             RELEASE_SHA=$(jq -er '.head_sha' "$work/run.json")
             jq -e --arg repo "$GH_REPO" --arg sha "$current" '
               .name == "ci" and .path == ".github/workflows/ci.yml" and
-              .event == "push" and .head_branch == "main" and
+              (.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" and
               .head_repository.full_name == $repo and .head_sha == $sha and
               .status == "completed" and (.conclusion == "success" or .conclusion == "failure")
             ' "$work/run.json" >/dev/null
@@ -70,6 +69,7 @@ jobs:
               length > 3 and all(.[]; .status == "completed" and .conclusion == "success") and
               (map(.name) | index("test") != null and index("omp-matrix") != null and index("fedora-core") != null) and
               any(.[]; .name | startswith("Live OMP ")) and
+              all(.[] | select(.name | startswith("Live OMP ")); any(.steps[]; .name == "Run native harness with scripted transport" and .conclusion == "success")) and
               any(.[]; .name == "test" and any(.steps[]; .name == "Verify performance contracts on this checkout" and .conclusion == "success"))
             ' "$work/jobs.json" >/dev/null
           else
