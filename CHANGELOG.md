@@ -22,7 +22,7 @@ This cumulative release includes all changes described in the 4.6.19 section bel
 
 - Independent 36-case holdout across nine language extensions and synthetic detector resource observations; previous verified corpus had zero false positives or negatives on these fixtures, not a universal accuracy claim.
 - Preserve all existing functional, invariant, semantic and performance obligations. Conditional models do not prove arbitrary programs, Python integer byte complexity, whole-process cache lifetime or arbitrary future OMP APIs.
-- Fix publication dispatch by validating the triggering CI run through the GitHub API inside the privileged release job, and provide explicit run-ID recovery. Only the current main commit with a successful full push CI, matching version manifests and release notes can be published. Never move or replace an existing release tag.
+- Publish as the final dependency-gated job of the exact main push CI, rather than a separate completion event that can refer to an older revision. Keep explicit run-ID recovery with GitHub API evidence. Require matching version manifests and release notes, current main, and post-publication tag verification. Never move or replace an existing release tag.
 
 Includes #57, #60 and #61, with fixes for #58 and #59. The exact #61 head passed 57/57 CI jobs and five additional PR checks; its core test job passed 372 Python tests, 49 AST cases and 138 Node tests, with two skips. Publication requires a new successful full CI for the exact release commit. Broader unresolved analysis scope remains tracked in #56.
 

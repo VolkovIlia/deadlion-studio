@@ -217,3 +217,15 @@ jobs:
           pip install -r requirements-dev.txt
           pytest -q -rs tests/test_dl_budget.py tests/test_dl_contrast.py tests/test_dl_guard.py \
             tests/test_dl_new.py tests/test_dl_size.py tests/test_engineering_core.py tests/test_plugin_layout.py
+
+  # Publication is a dependency of this exact CI run, not a second
+  # workflow_run event which can refer to an earlier revision.
+  publish-release:
+    needs: [test, omp-matrix, live-omp, fedora-core]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && success()
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      ci_run_id: ${{ format('{0}', github.run_id) }}
