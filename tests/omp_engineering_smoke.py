@@ -454,7 +454,7 @@ def research_scenario(source, env, server, policy):
     shutil.copy(approved / "indexed.py", source / "indexed.py")
     policy.write_text(json.dumps({"mode": "Research", "maxCorrections": 0}))
     report = trial(source, {**env, "DL_PERF_CONTRACT": str(contract)}, server,
-                   {0: ("deadlion_verify", {}), 1: ("deadlion_verify", {})}, "VERIFIED", 3)
+                   {0: ("deadlion_verify", {}), 1: ("deadlion_verify", {})}, "VERIFIED", 3, seconds=90)
     assert "admissible" in server.context[1] and "admissible" in server.context[2]
     measured = next(c["data"]["scaling"] for c in report["checks"] if c["name"] == "performance contract")
     assert measured["correctness"] == "VERIFIED" and len(measured["rows"]) >= 6

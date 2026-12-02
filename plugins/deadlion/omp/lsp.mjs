@@ -2,6 +2,7 @@
 // can run without an OMP package installation.
 import { lspObservation } from "./diagnostics.mjs";
 import { relative, resolve } from "node:path";
+import { nativeRustDiagnostics } from "./rust-diagnostics.mjs";
 
 export const diagnosticRequest = event =>
   event.toolName === "lsp" && event.input?.action === "diagnostics" && typeof event.input.file === "string";
@@ -58,6 +59,8 @@ export async function hover(cwd, file, target, signal) {
 }
 
 export async function diagnostics(cwd, file, signal, runtime) {
+  if(file.endsWith(".rs") && runtime==="omp/19.4.0")
+    return nativeRustDiagnostics(cwd,file,signal,runtime);
   const input = { action: "diagnostics", file, timeout: 4 };
   const result = await query(cwd, input, signal);
   return lspObservation({ ...result, input, toolName: "lsp" }, runtime);

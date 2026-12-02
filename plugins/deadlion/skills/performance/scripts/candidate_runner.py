@@ -95,6 +95,15 @@ def require_cgroup(limits):
         raise ValueError("required cpu.max unavailable")
 
 
+def scratch_support():
+    # The service starts with -I; load only the adjacent trusted module.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("deadlion_scratch_service",Path(__file__).with_name("scratch_service.py"))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def worker(directory):
     require_cgroup(json.loads((directory / "limits").read_bytes()))
     argv = json.loads((directory / "argv").read_text())
@@ -215,9 +224,24 @@ def execute(
         ]
         if unit := os.environ.get("DL_EVALUATOR_SLICE"):
             command.insert(2, "--slice=" + unit)
-        result = subprocess.run(
-            command, capture_output=True, timeout=math.ceil(timeout) + 3
-        )
+        support=scratch_support()
+        registered=support.register_service(directory)
+        if registered:
+            unit, record, lease_args=registered
+            command.insert(2,"--unit="+unit)
+            command[2:2]=["-p","KillMode=control-group"]
+            command.extend(lease_args)
+        try:
+            result = subprocess.run(
+                command, capture_output=True, timeout=math.ceil(timeout) + 3
+            )
+            if registered and result.returncode==0:
+                # --wait/--collect observed successful service exit.
+                record.unlink(missing_ok=True)
+        finally:
+            if registered and record.exists():
+                support.stop_service(unit)
+                record.unlink(missing_ok=True)
         if result.returncode or not (directory / "metrics").exists():
             detail = result.stderr.decode(errors="replace").strip()[-600:]
             message = "candidate service failed or exhausted its budget"
@@ -245,4 +269,6 @@ def execute(
 
 
 if __name__ == "__main__":
-    worker(Path(sys.argv[1]))
+    directory=Path(sys.argv[1])
+    with scratch_support().service_lease(directory,sys.argv[2:]):
+        worker(directory)

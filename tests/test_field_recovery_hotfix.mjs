@@ -22,3 +22,10 @@ test("malformed or absent verifier JSON retains infrastructure failure and never
   assert.equal(commandEvidence("contract", {code:2, stdout:'{"status":"VERIFIED"}', stderr:""}, true).status, "NOT VERIFIED");
   assert.equal(commandEvidence("contract", {code:0, stdout:'{"status":"VERIFIED"}', stderr:""}, true).status, "PASS");
 });
+
+
+test("typed infrastructure failure overrides a generic contract name",()=>{
+  const report={failures:[{name:"approved contracts",status:"NOT VERIFIED",
+    failureKind:"INFRASTRUCTURE",stage:"archive_extract",reason:"archive failed"}]};
+  assert.equal(recoveryDecision({},report).cause,"ENVIRONMENT");
+});

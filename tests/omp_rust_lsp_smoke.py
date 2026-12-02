@@ -1,101 +1,110 @@
-"""Exercise the live Rust LSP verdict contract through real OMP."""
+"""Required live Rust freshness regression on the qualified native OMP runtime."""
 from http.server import HTTPServer
 import json
+import os
 from pathlib import Path
-import shutil
+import subprocess
 import tempfile
 import threading
 
-from omp_engineering_smoke import Transport, fixture, trial
+from omp_engineering_smoke import Transport, trial
 from omp_stability_smoke import environment, write
 
-RUST_ANALYZER = shutil.which("rust-analyzer")
 FILE = "src/lib.rs"
-INITIAL = "pub fn answer() -> u32 {\n    42\n}\n"
-BROKEN = "pub fn answer() -> u32 {\n    let value: u32 = \"wrong\";\n    value\n}\n"
-CLEAN = "pub fn answer() -> u32 {\n    let value: u32 = 42;\n    value\n}\n"
-CARGO = """[package]
-name = "fixture"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-path = "src/lib.rs"
-"""
+INITIAL = "pub fn answer() -> u32 { 1 }\n#[cfg(test)] mod tests;\n"
+BROKEN = 'pub fn answer() -> u32 { let value: u32 = "wrong"; value }\n#[cfg(test)] mod tests;\n'
+CLEAN = "pub fn answer() -> u32 { let value: u32 = 42; value }\n#[cfg(test)] mod tests;\n"
 
 
 def cargo_project(root, server):
     source, env = environment(root, server)
     (source / "src").mkdir(exist_ok=True)
-    (source / "Cargo.toml").write_text(CARGO)
+    (source / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
     (source / ".gitignore").write_text("target/\n")
     (source / FILE).write_text(INITIAL)
-    import subprocess
-    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=source, check=True, capture_output=True)
-    (source / ".omp").mkdir(exist_ok=True)
-    (source / ".omp/lsp.json").write_text(json.dumps({"servers": {
-        name: {"disabled": True} for name in ("basedpyright", "pylsp", "ruff", "ty", "clangd", "gopls")
-    }}))
-    return source, env
+    (source / "src/tests.rs").write_text("#[test]\nfn value_positive() { assert!(super::answer()>0); }\n")
+    env = {**env, "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home()/".rustup")),
+           "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home()/".cargo"))}
+    toolchain = subprocess.check_output(["rustup", "show", "active-toolchain"], text=True).split()[0]
+    env["RUSTUP_TOOLCHAIN"] = toolchain
+    subprocess.run(["rust-analyzer","--version"],env=env,check=True)
+    subprocess.run(["cargo","generate-lockfile","--offline"],cwd=source,env=env,check=True)
+    policy = root / "policy.json"
+    policy.write_text(json.dumps({"requireLsp":True, "maxCorrections":0, "protectedPaths":["src/tests.rs"], "checks":[
+        {"name":"lib compiles","type":"functional","scope":[FILE],"argv":["cargo","test","--lib","--offline"]}]}))
+    return source, {**env,"DL_ENGINEERING_POLICY":str(policy)}
 
 
-def diagnostics(source, env, server, steps, expected, calls):
-    report = trial(source, env, server, steps, expected, calls)
-    return report, [item for item in report["checks"] if item["name"] == "lsp " + FILE]
-
-
-def semantic(root, report):
-    task = json.loads((root / "state/deadlion" / report["task"] / "task.json").read_bytes())
-    return task["semantic"][FILE]
+def tool_payload(request):
+    for message in reversed(request["messages"]):
+        if message["role"]!="tool":
+            continue
+        value=message["content"]
+        if isinstance(value,list):
+            value="".join(row.get("text","") for row in value if isinstance(row,dict))
+        try:
+            result=json.loads(value)
+            if isinstance(result,dict) and result.get("receipt"):
+                return json.loads(Path(result["receipt"]).read_bytes())
+        except (ValueError,TypeError,OSError):
+            pass
+        break
 
 
 def rust_verdict(root, server):
     source, env = cargo_project(root, server)
-    policy = root / "policy.json"
-    policy.write_text(json.dumps({"checks": [{"name": "lib compiles", "type": "functional", "scope": [FILE],
-        "argv": ["cargo", "check", "--offline"]}]}))
-    env = {**env, "DL_ENGINEERING_POLICY": str(policy)}
-    inspect = ("lsp", {"action": "diagnostics", "file": FILE})
-    report, checks = diagnostics(source, env, server,
-        {0: write(FILE, BROKEN), 1: inspect, 2: ("deadlion_verify", {})}, "INCOMPLETE", None)
-    check, = checks
-    recorded = semantic(root, report)
-    assert recorded["status"] == "FAIL" and "E0308" in recorded["output"], recorded
-    assert check["status"] == "FAIL", check
+    phase="broken"
+    error_version=None
+    clean_source=None
+    attempts=0
 
-    # A summary-only clean result is not positive freshness evidence.
-    report, checks = diagnostics(source, env, server,
-        {0: write(FILE, CLEAN), 1: inspect, 2: ("deadlion_verify", {})}, "INCOMPLETE", None)
-    check, = checks
-    assert check["status"] in {"INCONCLUSIVE","NOT VERIFIED"}, check
+    def steps(index,request):
+        nonlocal phase,error_version,clean_source,attempts
+        if index==0:
+            return write(FILE,BROKEN)
+        if index==1:
+            return "lsp",{"action":"diagnostics","file":FILE,"timeout":20}
+        evidence=tool_payload(request)
+        if evidence:
+            check=next((row for row in evidence["checks"] if row["name"]=="lsp "+FILE),None)
+            proof=(check or {}).get("freshness",{})
+            if phase=="broken" and check and check["status"]=="FAIL" and proof.get("reportKind")=="full":
+                assert "mismatched types" in check["output"] or "E0308" in check["output"],check
+                error_version=proof["documentVersion"]
+                phase="clean"
+                attempts=0
+                return write(FILE,CLEAN)
+            if phase=="clean" and check and check["status"] in {"PASS","WARNING"}:
+                assert proof.get("documentVersion",0)>error_version,check
+                assert proof["workspace"]==str(source.resolve()),check
+                assert proof["uri"]==(source/FILE).as_uri(),check
+                clean_source=evidence["source"]
+                phase="stale"
+                return write(FILE,BROKEN)
+            if phase=="stale" and check and check["status"]=="FAIL" and proof.get("reportKind")=="full":
+                assert evidence["source"]!=clean_source
+                phase="final"
+                return write(FILE,CLEAN)
+            if phase=="final" and check and check["status"] in {"PASS","WARNING"} and evidence["status"]=="PASS":
+                phase="done"
+                return None
+        if evidence:
+            print("Rust freshness phase",phase,check,flush=True)
+        attempts+=1
+        if attempts>=8:
+            print("Rust freshness acceptance exhausted",phase,flush=True)
+            return None
+        return "deadlion_verify",{}
 
-    # An edit after the diagnostics snapshot invalidates the clean verdict.
-    report, checks = diagnostics(source, env, server,
-        {0: write(FILE, CLEAN), 1: inspect,
-         2: ("bash", {"command": "printf 'pub fn answer() -> u32 { 0 }\\n' > src/lib.rs"}),
-         3: ("deadlion_verify", {})}, "INCOMPLETE", None)
-    assert all(item["status"] != "PASS" for item in checks), checks
+    report=trial(source,env,server,steps,"VERIFIED",None,seconds=180)
+    assert phase=="done",phase
+    check=next(row for row in report["checks"] if row["name"]=="lsp "+FILE)
+    assert check["status"] in {"PASS","WARNING"} and check["freshness"]["reportKind"]=="full",check
+    print("PASSED native Rust error, clean pull, stale edit and corrected pull in one OMP session",flush=True)
 
 
-def pending_response(root, server):
-    source, env = cargo_project(root, server)
-    policy = root / "policy.json"
-    policy.write_text(json.dumps({"checks": [{"name": "lib compiles", "type": "functional", "scope": [FILE],
-        "argv": ["cargo", "check", "--offline"]}]}))
-    env = {**env, "DL_ENGINEERING_POLICY": str(policy)}
-    report, checks = diagnostics(source, env, server,
-        {0: write(FILE, BROKEN), 1: ("lsp", {"action": "diagnostics", "file": FILE}),
-         2: ("deadlion_verify", {})}, "INCOMPLETE", None)
-    assert all(item["status"] in {"FAIL", "INCONCLUSIVE", "NOT VERIFIED"} for item in checks), checks
-
-
-if __name__ == "__main__":
-    if not RUST_ANALYZER:
-        print("SKIPPED live Rust LSP: rust-analyzer is not installed")
-    else:
-        with HTTPServer(("127.0.0.1", 0), Transport) as transport:
-            threading.Thread(target=transport.serve_forever, daemon=True).start()
-            for name, run in (("rust-verdict", rust_verdict), ("rust-pending", pending_response)):
-                with tempfile.TemporaryDirectory(prefix="deadlion-rust-") as directory:
-                    run(Path(directory), transport)
-                    print("PASSED", name)
+if __name__=="__main__":
+    with HTTPServer(("127.0.0.1",0),Transport) as transport:
+        threading.Thread(target=transport.serve_forever,daemon=True).start()
+        with tempfile.TemporaryDirectory(prefix="deadlion-rust-") as directory:
+            rust_verdict(Path(directory),transport)

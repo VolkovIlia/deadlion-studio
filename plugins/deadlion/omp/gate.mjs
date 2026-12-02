@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
+import { boundRustReport } from "./rust-diagnostics.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
 import { approvalHash, changes, digest, effectivePolicy, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
@@ -32,29 +33,39 @@ async function checkSemantics(task, files, source, checks, options, probe) {
     let item = task.semantic?.[p];
     // Older receipts may contain Rust PASS from a summary-only OK response.
     // They are not positive evidence under the current freshness contract.
-    if (p.endsWith(".rs") && ["PASS", "WARNING"].includes(item?.status))
+    if (p.endsWith(".rs") && ["PASS", "WARNING"].includes(item?.status) &&
+        !boundRustReport(item,task.cwd,file))
       item = { ...item, status: "INCONCLUSIVE", reason: "Legacy Rust diagnostic summary lacks document-version and workspace completion evidence" };
     const required = task.policy.requireLsp || item?.required || item?.status === "FAIL";
     const active = probe && !required && await activeForFile(task.cwd, file).catch(() => false);
-    if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL"))
+    if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL" ||
+        p.endsWith(".rs") && !boundRustReport(item,task.cwd,file)))
       item = await probeSemantic(task, { file, p, item, source, probe, ...options() });
     if (item?.sourceHash === source) checks.push({ name: "lsp " + p, ...item,
       status: semanticStatus(item, required), coverage: { type: "semantic", paths: [p] } });
     else if (required) checks.push({ name: "lsp " + p, status: "NOT VERIFIED",
       server:item?.server,requiredServers:item?.requiredServers??(item?.required&&item?.server?[item.server]:[]),
-      reason: "Run native LSP diagnostics for this checkout snapshot with the required server and verify again." });
+      ...(item?.freshnessAttempt && {freshnessAttempt:item.freshnessAttempt}),
+      reason: item?.freshnessAttempt?.reason ??
+        "Run native LSP diagnostics for this checkout snapshot with the required server and verify again." });
   }
 }
 
 async function probeSemantic(task, { file, p, item, source, probe, timeout, signal }) {
   try {
-    const budget = AbortSignal.timeout(Math.max(1, Math.min(5000, timeout)));
+    const budget = AbortSignal.timeout(Math.max(1, Math.min(p.endsWith(".rs") ? 12000 : 5000, timeout)));
     const report = await probe(task.cwd, file, signal ? AbortSignal.any([signal, budget]) : budget, task.tools?.omp);
     if (!report) return item;
     const latest = digest(JSON.stringify(await snapshot(task.cwd, { signal, timeout: Math.min(3000, timeout) })));
     if (latest !== source) return { status: "NOT VERIFIED", reason: "Source changed during semantic probe" };
+    if (p.endsWith(".rs") && ["PASS","WARNING"].includes(report.status) &&
+        !boundRustReport(report,task.cwd,file))
+      return mergeDiagnostic(item,{...report,status:"INCONCLUSIVE",sourceHash:source,
+        reason:"Rust diagnostic freshness evidence missing"});
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
     if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;
+    if (p.endsWith(".rs") && report.status === "INCONCLUSIVE" && observed === item)
+      return {...observed,freshnessAttempt:{status:report.status,reason:report.reason}};
     return observed;
   } catch (error) {
     return { status: "NOT VERIFIED", sourceHash: source, reason: error.message };
@@ -693,7 +704,11 @@ async function record(checks, options, name, argv, json, env = process.env, cwd)
   try { result = await execute(argv, { ...execution, env, cwd: cwd ?? execution.cwd }); }
   catch (error) {
     if (execution.signal?.aborted) throw error;
-    checks.push({ name, status: "NOT VERIFIED", data: { stdout: "", stderr: "" }, reason: error.message });
+    const infrastructure = ["EDQUOT","ENOSPC"].includes(error.code) ||
+      /EDQUOT|ENOSPC|disk quota exceeded|no space left on device|owned verifier scratch cleanup pending/i.test(error.message);
+    checks.push({ name, status: "NOT VERIFIED", data: { stdout: "", stderr: "",
+      ...(infrastructure && {failureKind:"INFRASTRUCTURE",stage:"scratch_supervision",errno:error.code}) },
+      reason: error.message });
     return "NOT VERIFIED";
   }
   const check = commandEvidence(name, result, json);

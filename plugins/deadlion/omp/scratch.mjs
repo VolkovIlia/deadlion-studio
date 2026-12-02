@@ -51,7 +51,7 @@ export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME
   await mkdir(staging,{mode:0o700});
   let published = false;
   try {
-    const lease = {schema:2, name:basename(directory), uid, boot:bootId,
+    const lease = {schema:3, name:basename(directory), uid, boot:bootId,
       parent:{pid:process.pid,start}, root:rootIdentity,
       directory:await privateDir(staging), token};
     await durableCreate(join(staging,"worker.lock"), "");
@@ -64,12 +64,31 @@ export async function withScratch(action, root = join(process.env.XDG_CACHE_HOME
     try { await parent.sync(); } finally { await parent.close(); }
   } catch (error) {
     // No worker has been launched yet.
-    await rm(published ? directory : staging,{recursive:true,force:true});
+    try { await rm(published ? directory : staging,{recursive:true,force:true}); }
+    catch(cleanup) { error.message+="; scratch allocation cleanup: "+cleanup.message; }
     throw error;
   }
   const scratch = {directory, wrap(argv) {
     return ["python3","-I",helper,"run",directory,token,...argv];
   }};
+  let failure;
   try { return await action(scratch); }
-  finally { await reapScratch(root, basename(directory)); }
+  catch(error) { failure=error; throw error; }
+  finally {
+    try {
+      // The guard can still be draining detached children after the host's
+      // local tool timeout. Retry only this lease, not arbitrary directories.
+      const deadline=Date.now()+6000;
+      do {
+        await reapScratch(root,basename(directory));
+        if(!await lstat(directory).catch(error=>{if(error.code!=="ENOENT")throw error;})) break;
+        if(Date.now()>=deadline)throw new Error("Owned verifier scratch cleanup pending: "+directory);
+        await new Promise(resolve=>setTimeout(resolve,100));
+      } while(true);
+    } catch(error) {
+      // Keep the original infrastructure/cancellation diagnosis.
+      if(failure)failure.message+="; "+error.message;
+      else throw error;
+    }
+  }
 }

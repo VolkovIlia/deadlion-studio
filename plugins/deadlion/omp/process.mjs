@@ -22,9 +22,12 @@ function closePipes(child) {
   child.unref();
 }
 
-// Fedora process groups include the analyzer's compiler and worker children.
+const processEnv = () => process.env;
+// The scratch guard owns the evaluator and adopted descendants separately
+// from the local host tool-call process group.
 export function execute(argv, options) {
-  if (options.scratch) return executeChild(argv, options);
+  if (options.scratch) return executeChild(argv, {...options,
+    env:{...options.env??processEnv(),TMPDIR:options.scratch.directory}});
   if (basename(argv[0]) === "dl-perf-gate")
     return withScratch(scratch => executeChild(argv, { ...options, scratch,
       env: { ...options.env ?? process.env, TMPDIR: scratch.directory } }));

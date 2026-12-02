@@ -61,9 +61,9 @@ def exercise(root, server):
                      1: ("lsp", {"action": "definition", "file": path, "line": 3, "symbol": "Value"}),
                      2: steps[0]}
         if language == "Rust":
-            steps = {0: ("lsp", {"action": "hover", "file": path, "line": 1, "symbol": "value", "timeout": 8}),
-                     1: ("bash", {"command": "sleep 3"}), 2: steps[0],
-                     3: ("lsp", {"action": "diagnostics", "file": path, "timeout": 8})}
+            # The required dedicated Rust smoke exercises warmed clean/error
+            # pulls; this wider matrix is observational on older hosts.
+            steps = {0: steps[0], 1: ("lsp", {"action": "diagnostics", "file": path, "timeout": 12})}
         if language in {"Java", "Kotlin"}:
             steps = {0: ("lsp", {"action": "hover", "file": path, "line": 1, "symbol": "value", "timeout": 10}),
                      1: steps[0], 2: ("lsp", {"action": "diagnostics", "file": path, "timeout": 10})}

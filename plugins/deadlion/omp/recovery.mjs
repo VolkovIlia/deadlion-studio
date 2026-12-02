@@ -24,7 +24,8 @@ const guidance = {
 
 function category(failure) {
   const { name = "", reason = "" } = failure;
-  if (/EDQUOT|ENOSPC|disk quota exceeded|no space left on device/i.test(reason)) return "ENVIRONMENT";
+  if (failure.failureKind === "INFRASTRUCTURE" ||
+      /EDQUOT|ENOSPC|disk quota exceeded|no space left on device/i.test(reason)) return "ENVIRONMENT";
   if (/timeout|time slice|output limit/i.test(reason)) return "RESOURCE";
   if (/ENOENT|not found|not installed|unavailable|failed to spawn/i.test(reason)) return "TOOL";
   if (/permission denied|ECONNREFUSED|sandbox|dependency unavailable/i.test(reason)) return "ENVIRONMENT";
