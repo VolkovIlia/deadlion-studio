@@ -9,9 +9,11 @@ All notable changes to this project are documented here. The format follows
 ## [4.6.21] - 2026-12-03
 
 - OMP resumes the owning campaign after a deferred attempt. A waiting campaign preserves the checkpoint and reports the blocker instead of reopening the cancelled task.
+- An operator can restart a cancelled milestone with `refactor begin` after preflight; autonomous selection still excludes it.
 - Verifier changes that require operator consent now pause repair. Status and doctor distinguish the loaded integration, installation on disk and pinned inputs.
 - Setup displays a reviewable command and scope proposal. Campaign preflight identifies missing checks before edits, and verification results distinguish baseline, unchanged and changed-scope receipts.
 - The controller collects owned verification operations at stop. Use `/deadlion operation status|collect|cancel <id>` without granting shell access.
+- Reopening the same OMP session no longer reruns a qualified benchmark just because the supervisor's reply file changed. Workload inputs and the measured environment remain bound to the receipt.
 - Growth review now checks additional Python, Rust and native-language recursion and allocation shapes. Bounded-workload exceptions require executed tests at the cap and cap+1. See the fixed [native](plugins/deadlion/skills/performance/references/native-growth-matrix.md) and [Python/Rust](plugins/deadlion/skills/performance/references/python-rust-growth.md) controls for supported cases and limits.
 
 ## [4.6.20] - 2026-12-02
