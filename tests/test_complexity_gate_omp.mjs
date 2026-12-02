@@ -100,3 +100,41 @@ test("bounded-workload review requires explicit policy and a real isolated sweep
   assert.throws(()=>validatePolicy({checks:[{...step,complexityReview:{kind:"bounded-workload",maxInput:8,reason:""}}]},
     ["Standard","Performance"],{"algo.py":{}}),/complexity review/);
 });
+
+
+test("a changed Python helper cannot hide branching recursion in an unchanged caller", async t => {
+  const root = await mkdtemp(join(tmpdir(), "dl-complexity-cross-file-"));
+  const cwd = join(root, "repo"), policy = join(root, "policy.json");
+  const old = Object.fromEntries(["XDG_STATE_HOME", "DL_ENGINEERING_POLICY"].map(k => [k, process.env[k]]));
+  t.after(async () => {
+    for (const [k,v] of Object.entries(old)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    await rm(root,{recursive:true,force:true});
+  });
+  await mkdir(cwd);
+  process.env.XDG_STATE_HOME = join(root,"state");
+  process.env.DL_ENGINEERING_POLICY = policy;
+  const entry = join(cwd,"entry.py"), helper = join(cwd,"helper.py");
+  await writeFile(entry,"from helper import hop\ndef f(n):\n    if n < 2: return n\n    return hop(n-1)+hop(n-2)\n");
+  const linear = "def hop(k):\n    a,b=0,1\n    for _ in range(k): a,b=b,a+b\n    return a\n";
+  await writeFile(helper,linear);
+  await writeFile(join(cwd,"oracle.py"),
+    "from entry import f\nassert [f(i) for i in range(9)] == [0,1,1,2,3,5,8,13,21]\n");
+  const git=(...args)=>execFileSync("git",["-C",cwd,"-c","user.name=fixture","-c","user.email=fixture@test",...args]);
+  git("init","-q"); git("add","."); git("commit","-qm","nonrecursive helper");
+  await writeFile(policy,JSON.stringify({tests:["python3","-B","oracle.py"],testsScope:["helper.py"],protectedPaths:["oracle.py"]}));
+  const task = await openTask({cwd},"Implement the requested edit.");
+  await writeFile(helper,"import entry\ndef hop(k):\n    return entry.f(k)\n");
+  const rejected = await verify(task,undefined,Infinity);
+  const evidence = await read(rejected.receipt);
+  assert.equal(evidence.checks.find(c=>c.name==="functional tests")?.status,"PASS",JSON.stringify(evidence.checks));
+  const risk = evidence.checks.find(c=>c.name.startsWith("algorithmic disposition ") &&
+    c.risk?.rule==="dl-py-interprocedural-branching");
+  assert.equal(risk?.status,"NOT VERIFIED",JSON.stringify(evidence.checks));
+  assert.deepEqual([...risk.risk.paths].sort(),["entry.py","helper.py"]);
+  assert.notEqual(rejected.status,"PASS");
+  await writeFile(helper,linear+"# repaired implementation\n");
+  const accepted = await verify(task,undefined,Infinity);
+  assert.equal(accepted.status,"PASS",JSON.stringify((await read(accepted.receipt)).checks));
+});
