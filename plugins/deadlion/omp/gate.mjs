@@ -153,11 +153,39 @@ async function nativeReview(task, sources, options) {
   if (others.length) {
     const more = await analyze(others, options, true, false, deep);
     report.diagnostics.push(...more.diagnostics);
+    report.complexity_models = [...report.complexity_models ?? [], ...more.complexity_models ?? []];
+    report.symbolic_files = [...report.symbolic_files ?? [], ...more.symbolic_files ?? []];
+    report.unavailable_tools = [...new Set([...(report.unavailable_tools ?? []), ...(more.unavailable_tools ?? [])])];
+    if (more.python_complexity_context_truncated) report.python_complexity_context_truncated = true;
+    if (more.call_paths_truncated) report.call_paths_truncated = true;
     report.checked_tools.push(...more.checked_tools);
     Object.assign(report.native_tools, more.native_tools);
     report.files += more.files;
   }
   return report;
+}
+
+// Optional strict scope is an operator coverage requirement, not a proof of
+// total program cost. Incomplete bounded context and unsupported direct
+// recursive models cannot be certified in an explicitly selected file.
+export function strictSymbolicCoverage(task, sources, data) {
+  const paths = sources.map(path => relative(task.root, resolve(task.root, path)))
+    .filter(path => task.policy?.complexityStrictPaths?.includes(path));
+  if (!paths.length) return;
+  const scanned = new Set((data.symbolic_files ?? []).map(path => relative(task.root, resolve(task.root, path))));
+  const unavailable = !data.checked_tools?.includes("python-symbolic") ||
+    !data.checked_tools?.includes("python-complexity-graph") ||
+    !Array.isArray(data.complexity_models) || data.python_complexity_context_truncated;
+  const missing = paths.flatMap(path => {
+    if (unavailable || !scanned.has(path))
+      return [{path, reason:"Incomplete symbolic or project call-graph coverage"}];
+    return data.complexity_models.filter(model =>
+      relative(task.root, resolve(task.root, model.file)) === path && model.status !== "SOLVED_MODEL")
+      .map(model => ({path, symbol:model.symbol, line:model.line, reason:model.reason ?? model.order ?? model.status}));
+  });
+  return {name:"symbolic complexity coverage", status:missing.length ? "NOT VERIFIED" : "PASS",
+    coverage:{type:"static", paths, basis:"restricted direct-recurrence model and bounded listed project context"},
+    missing, reason:missing.length ? "Required symbolic model or bounded context incomplete" : undefined};
 }
 
 async function checkAnalyzers(task, sources, options, checks) {
@@ -166,13 +194,19 @@ async function checkAnalyzers(task, sources, options, checks) {
       const data = await nativeReview(task, sources, options());
       const missing = (task.policy.requiredAnalyzers || []).filter(name => name !== "semgrep" && !data.checked_tools.includes(name) &&
         data.native_tools?.[name === "clippy" ? "cargo" : name] !== "selected");
-      // Rust complexity witnesses depend on the trusted structural parser.
-      if (sources.some(path => path.endsWith(".rs")) && !data.checked_tools.includes("ast-grep") &&
+      // Covered non-Python complexity witnesses depend on the trusted structural parser.
+      if (sources.some(path => /\.(rs|c|cc|cpp|cxx|js|ts|java|go|kt)$/.test(path)) &&
+          !data.checked_tools.includes("ast-grep") &&
           !missing.includes("ast-grep")) missing.push("ast-grep");
+      if (sources.some(path => path.endsWith(".py")))
+        for (const analyzer of ["python-symbolic", "python-complexity-graph"])
+          if (!data.checked_tools.includes(analyzer) && !missing.includes(analyzer)) missing.push(analyzer);
       checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
-        data.diagnostics.length || data.unavailable_tools?.length ? "WARNING" : "PASS", missing, data,
+        data.diagnostics.length || data.unavailable_tools?.length || data.python_complexity_context_truncated ? "WARNING" : "PASS", missing, data,
         coverage: { type: "static", paths: sources.map(path => relative(task.root, path)) },
         reason: missing.length ? "Required analyzer not installed or unsuccessful: " + missing.join(", ") : undefined });
+      const strict = strictSymbolicCoverage(task, sources, data);
+      if (strict) checks.push(strict);
     } catch (error) {
       checks.push({ name: "dl-analyze", status: "NOT VERIFIED", reason: error.message });
     }
@@ -303,7 +337,8 @@ export function escalateAlgorithmic(task, checks, area) {
     const file = relative(task.root, resolve(task.root, finding.file));
     const operation = finding.growth?.operation ?? "work";
     const identity = finding.growth?.collection ? ":" + (finding.symbol ?? "site") +
-      (finding.growth.reviewRequired || !finding.symbol ? ":" + (finding.line ?? "unknown") : "") +
+      (finding.growth.reviewRequired || !finding.symbol ? ":" + (finding.line ?? "unknown") +
+        (finding.growth.reviewRequired ? ":" + (finding.range?.startColumn ?? "unknown") : "") : "") +
       ":" + finding.growth.collection : "";
     return {
       id: file + ":" + finding.rule + ":" + operation + identity,

@@ -1,0 +1,6 @@
+id: dl-kotlin-additive-branching
+valid:
+  - "fun f(n: Int): Int { return f(n/2)+f(n/2) }"
+  - "fun f(n: Int): Int { return g(n-1)+g(n-2) }"
+invalid:
+  - "fun f(n: Int): Int { return if (n<2) n else f(n-1)+f(n-2) }"

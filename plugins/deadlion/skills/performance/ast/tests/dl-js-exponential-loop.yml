@@ -1,0 +1,5 @@
+id: dl-js-exponential-loop
+valid:
+  - "function f(n) { for (let i=0;i<n;i++) { use(i); } }"
+invalid:
+  - "function f(n) { for (let i=0;i<(1<<n);i++) { use(i); } }"

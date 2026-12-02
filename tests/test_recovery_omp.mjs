@@ -46,7 +46,7 @@ async function structuralFixture(t) {
 test("unknown OMP versions use active lifecycle evidence without inheriting untested capabilities", () => {
   const unknownVersion = compatibility("omp/19.3.0");
   assert.equal(unknownVersion.lifecycle, "NOT VERIFIED");
-  assert.equal(compatibility("omp/19.3.0", true).lifecycle, "VERIFIED");
+  assert.equal(compatibility("omp/19.3.0", true).lifecycle, "API PRESENT");
   assert.equal(compatibility("omp/19.3.0", true).core, "NOT VERIFIED");
   assert.equal(compatibility("omp/19.3.0", true).rpc, "NOT VERIFIED");
   assert.equal(compatibility("omp/19.2.1", false).lifecycle, "NOT VERIFIED");

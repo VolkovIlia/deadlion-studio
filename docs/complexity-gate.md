@@ -14,12 +14,24 @@ independent and cannot resolve this obligation.
   itertools enumerators. Creating a lazy iterator or calculating a power alone is
   not a high-growth witness. A memoization annotation is not a proof of a bounded
   cache state space.
+* Python interprocedural: a bounded graph of (function, formal parameter) nodes
+  follows explicitly resolved local functions, same-class methods, simple aliases
+  and project imports. Identity, additive-progress and constant floor-division edges form SCCs; two
+  compatible calls on an execution path inside an additive cycle require review.
+  The witness records related files and parameter identities. Context scans
+  tracked and unignored Python files (128 files / 4 MiB), prioritizing changed
+  inputs. Partial context is explicitly reported, not a proof of absence.
 * Rust: ast-grep witnesses cover direct additive branching in sum expressions and
-  exponential bit-mask or integer-power loop bounds. Missing structural analyzer
-  evidence on a changed Rust file blocks verification. Existing bounded Rust
-  call-path analysis remains independent.
+  exponential bit-mask or integer-power loop bounds, and additive recursive
+  assignments in the same statement block. Existing bounded Rust call-path
+  analysis remains independent.
+* C, C++, Go, Java, Kotlin, JavaScript and TypeScript: parsed direct additive
+  recursion witnesses in named functions/methods. C/C++, Go, Java and JS/TS also
+  have explicit bit-mask loop witnesses. Missing structural analyzer evidence on
+  a changed covered non-Python source file blocks verification. These patterns
+  are intentionally limited; no arbitrary-language complexity proof is claimed.
 * These are conservative, explicitly scoped witnesses. Absence of a witness does
-  not prove a complexity bound. General mutual recursion, dynamic dispatch, macro
+  not prove a complexity bound. Unresolved mutual recursion, dynamic dispatch, macro
   expansion, arbitrary library internals, all-language coverage, termination and
   general recurrences remain outside the guarantee. Some legitimate bounded or
   short-circuit paths can require review. No automatic rewrite is applied.
@@ -55,3 +67,11 @@ runtime enforcement of maxInput. If deployment requires a hard cap, implement th
 cap and independently verify boundary behavior; the operator must review those
 assumptions. General proof and stronger cross-language call-graph coverage require
 further work.
+
+## Symbolic work recurrences (Python)
+
+The native analyzer additionally emits `complexity_models` for direct recursive functions, including explicit UNSUPPORTED records. A restricted AST extractor requires one integer input, a returning constant threshold base case, uncached direct recursion, scalar operations and complete range(n) loops. It builds positive recurrences with additive or floor-dividing subproblem sizes, polynomial multiplicities and polynomial local toll. The solver uses exact rational comparisons for Master/Akra-Bazzi cases; additive branching and factorial models have explicit derivations. Mixed shrinking models retain a mandatory superpolynomial-risk obligation without claiming an exact order. For example, n-fold calls to f(n-1) give Theta(n!), and two calls to f(n//2) with a linear toll give Theta(n log n).
+
+These are conditional solutions of a normalized work model, not proven Python execution time, bit complexity, memory use or termination of arbitrary code. Unsupported constructs are reported and never used as positive evidence. Only high-growth models create or enrich mandatory risk witnesses. Existing structural checks remain independent; a cheap symbolic model cannot waive a separate risk or functional check. The model scan runs in normal, deep, cache, Ruff-unavailable and stdin paths. It does not execute candidate code. General CFG, cross-language symbolic extraction, proof of memoized-state cardinality and multi-axis/runtime-cap verification remain future obligations.
+
+An operator can opt into stricter coverage for exact Python paths in the pinned engineering policy: `"complexityStrictPaths": ["src/solver.py"]`. For changed selected files the gate additionally refuses incomplete bounded project context, missing symbolic scan metadata or unsupported direct recursive models. This does not certify unresolved dynamic dispatch or nonrecursive functions; it is a limited coverage requirement, separate from the mandatory high-growth check. Default policy continues to block detected growth risks without rejecting every unsupported source construct across a large repository.

@@ -1,0 +1,6 @@
+id: dl-java-additive-branching
+valid:
+  - "class A { int f(int n) { return f(n/2)+f(n/2); } }"
+  - "class A { int f(int n) { return g(n-1)+g(n-2); } }"
+invalid:
+  - "class A { int f(int n) { return n<2 ? n : f(n-1)+f(n-2); } }"

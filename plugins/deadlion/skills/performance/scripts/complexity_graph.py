@@ -1,0 +1,304 @@
+"""Bounded interprocedural Python growth witnesses; no candidate execution.
+
+Nodes are (resolved function, formal parameter). Edges carry identity,
+additive progress or constant integer division. SCCs with a branching path and an additive edge are
+review obligations, not complexity proofs. Dynamic calls remain unresolved.
+"""
+import ast
+import os
+from collections import defaultdict
+from pathlib import Path
+import subprocess
+import shutil
+import tokenize
+
+from complexity import (FUNCTIONS, MAX_NODES, aliases, best, integer, name, owned,
+                        parameters, report, step, suite)
+
+MAX_FILES = 128
+MAX_BYTES = 4 << 20
+MAX_VERTICES = 8192
+MAX_EDGES = 32768
+MAX_WORK = 2_000_000
+RULE = "dl-py-interprocedural-branching"
+
+
+def components(graph):
+    """Iterative Kosaraju; linear in vertices plus edges, no recursion depth."""
+    reverse = defaultdict(list)
+    for vertex, targets in graph.items():
+        for target in targets:
+            reverse[target].append(vertex)
+    seen, order = set(), []
+    for start in graph:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack = [(start, iter(graph[start]))]
+        while stack:
+            vertex, children = stack[-1]
+            target = next(children, None)
+            if target is None:
+                order.append(vertex)
+                stack.pop()
+            elif target not in seen:
+                seen.add(target)
+                stack.append((target, iter(graph[target])))
+    seen.clear()
+    for start in reversed(order):
+        if start in seen:
+            continue
+        group, pending = [], [start]
+        seen.add(start)
+        while pending:
+            vertex = pending.pop()
+            group.append(vertex)
+            for target in reverse[vertex]:
+                if target not in seen:
+                    seen.add(target)
+                    pending.append(target)
+        yield sorted(group)
+
+
+def context(root, requested):
+    root, requested = Path(root).resolve(), {Path(p).resolve() for p in requested}
+    paths, truncated = set(requested), False
+    probe = (subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                            capture_output=True, text=True, timeout=3) if shutil.which("git") else None)
+    if probe is not None and probe.returncode == 0 and all(p.is_relative_to(Path(probe.stdout.strip()).resolve()) for p in requested):
+        root = Path(probe.stdout.strip()).resolve()
+        listing = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z",
+                                           "--cached", "--others", "--exclude-standard", "--", "*.py"], timeout=3)
+        paths.update(root / os.fsdecode(p) for p in listing.split(b"\0") if p)
+    else:
+        truncated = True  # explicit inputs only; no project context was enumerated
+    sources, total = {}, 0
+    for path in sorted(paths, key=lambda p: (p not in requested, str(p))):
+        if not path.is_file() or path.resolve() != path:
+            if path in requested:
+                raise ValueError(f"unavailable Python complexity input: {path}")
+            continue
+        size = path.stat().st_size
+        if len(sources) >= MAX_FILES or total + size > MAX_BYTES:
+            if path in requested:
+                raise ValueError("requested Python complexity context exceeds resource limits")
+            truncated = True
+            continue
+        try:
+            # tokenize.open honors PEP 263 source encoding.
+            with tokenize.open(path) as stream:
+                tree = ast.parse(stream.read(), filename=str(path))
+            if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
+                raise ValueError("Python complexity AST node limit exceeded")
+        except (SyntaxError, UnicodeError, ValueError, RecursionError):
+            if path in requested:
+                raise
+            truncated = True
+            continue
+        sources[path] = tree
+        total += size
+    return root, requested, sources, truncated
+
+
+def module_names(root, path):
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return ()
+    parts = list(relative.with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    result = [".".join(parts)]
+    if parts and parts[0] == "src":
+        result.append(".".join(parts[1:]))
+    return tuple(filter(None, result))
+
+
+def import_bindings(tree, module, is_package):
+    """Resolve explicit imports only; star imports/dynamic dispatch are not guessed."""
+    modules, functions = {}, {}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.asname or "." not in item.name:
+                    modules[item.asname or item.name] = item.name
+        elif isinstance(node, ast.ImportFrom):
+            target = node.module or ""
+            if node.level:
+                package = module.split(".") if is_package else module.split(".")[:-1]
+                if node.level > len(package):
+                    continue
+                target = ".".join(package[:len(package) - node.level + 1] +
+                                  ([target] if target else []))
+            for item in node.names:
+                if item.name != "*":
+                    functions[item.asname or item.name] = (target, item.name)
+    return modules, functions
+
+
+def unique_index(rows):
+    result = defaultdict(list)
+    for key, value in rows:
+        result[key].append(value)
+    return {key: items[0] for key, items in result.items() if len(items) == 1}
+
+
+def function_table(root, sources):
+    rows, modules = {}, []
+    for path, tree in sources.items():
+        for module in module_names(root, path):
+            modules.append((module, path))
+        for node in tree.body:
+            if isinstance(node, FUNCTIONS):
+                rows[(path, "", node.name, node.lineno)] = node
+            elif isinstance(node, ast.ClassDef):
+                for method in node.body:
+                    if isinstance(method, FUNCTIONS):
+                        rows[(path, node.name, method.name, method.lineno)] = method
+    lookup = unique_index((key[:3], key) for key in rows)
+    return rows, lookup, unique_index(modules)
+
+
+def local_names(fn, nodes):
+    result = set(parameters(fn))
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            result.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            result.update(a.asname or a.name.split(".")[0] for a in node.names)
+    result.update(node.name for node in fn.body if isinstance(node, (*FUNCTIONS, ast.ClassDef)))
+    return result
+
+
+def resolved_call(owner, fn, call, local, bindings, imported, lookup, modules):
+    path, cls, _, _ = owner
+    target = call.func
+    direct = name(target)
+    alias = bindings.get(direct)
+    if alias is not None and getattr(alias, "lineno", 0) < call.lineno and isinstance(alias, ast.Name):
+        direct = alias.id
+        target = alias
+    module_aliases, from_imports = imported
+    if direct and direct not in local:
+        found = lookup.get((path, "", direct))
+        if found:
+            return found, False
+        module, symbol = from_imports.get(direct, ("", ""))
+        return lookup.get((modules.get(module), "", symbol)), False
+    if isinstance(target, ast.Attribute):
+        receiver = name(target.value)
+        formal = parameters(fn)
+        if cls and formal and formal[0] in {"self", "cls"} and receiver == formal[0]:
+            return lookup.get((path, cls, target.attr)), True
+        if receiver not in local:
+            return lookup.get((modules.get(module_aliases.get(receiver)), "", target.attr)), False
+    return None, False
+
+
+def argument_map(fn, call, method):
+    formals = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
+    if method:
+        formals = formals[1:]
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+        return {}
+    result = dict(zip(formals, call.args))
+    result.update({k.arg: k.value for k in call.keywords if k.arg in parameters(fn)})
+    return result
+
+
+def edges_for(root, sources, rows, lookup, modules):
+    graph = {}
+    edges = defaultdict(list)
+    work = edge_count = 0
+    imported_by_path = {}
+    for path, tree in sources.items():
+        names = module_names(root, path)
+        imported_by_path[path] = import_bindings(tree, names[-1] if names else "", path.name == "__init__.py")
+    for owner, fn in rows.items():
+        params = parameters(fn)
+        nodes = list(owned(fn.body))
+        for param in params:
+            graph[(owner, param)] = set()
+        if len(graph) > MAX_VERTICES:
+            raise ValueError("Python complexity call graph exceeds vertex limit")
+        local = local_names(fn, nodes)
+        bindings = aliases(nodes, fn.body, params)
+        path = owner[0]
+        imported = imported_by_path[path]
+        for call in (n for n in nodes if isinstance(n, ast.Call)):
+            callee, method = resolved_call(owner, fn, call, local, bindings, imported, lookup, modules)
+            if callee is None:
+                continue
+            actual = argument_map(rows[callee], call, method)
+            work += len(actual) * len(params)
+            if work > MAX_WORK:
+                raise ValueError("Python complexity call graph exceeds analysis work limit")
+            for target, arg in actual.items():
+                for param in params:
+                    additive = step(arg, param)
+                    divide = (isinstance(arg, ast.BinOp) and name(arg.left) == param and
+                              isinstance(arg.op, ast.FloorDiv) and (integer(arg.right) or 0) >= 2)
+                    if additive or divide or name(arg) == param:
+                        start, end = (owner, param), (callee, target)
+                        spelled = call.func.attr if method else name(call.func)
+                        edges[start].append((end, call, additive, spelled != rows[callee].name))
+                        edge_count += 1
+                        if edge_count > MAX_EDGES:
+                            raise ValueError("Python complexity call graph exceeds edge limit")
+    for start, links in edges.items():
+        graph[start].update(end for end, _, _, _ in links)
+    return graph, edges
+
+
+def scan(root, requested, sources):
+    rows, lookup, modules = function_table(root, sources)
+    graph, edges = edges_for(root, sources, rows, lookup, modules)
+    work = 0
+    for group in components(graph):
+        members = set(group)
+        internal = {v: [(end, call, additive, alias) for end, call, additive, alias in edges[v]
+                        if end in members] for v in group}
+        if not any(additive for links in internal.values() for _, _, additive, _ in links):
+            continue
+        owners = {v[0] for v in group}
+        # Existing direct-recursion pass handles the simple same-function case.
+        if len(owners) == 1 and not any(alias for links in internal.values() for _, _, _, alias in links):
+            continue
+        paths = {owner[0] for owner in owners}
+        if not paths.intersection(requested):
+            continue
+        for vertex, links in internal.items():
+            owner, dim = vertex
+            fn = rows[owner]
+            if not links:
+                continue
+            work += sum(1 for _ in ast.walk(fn))
+            if work > MAX_WORK:
+                raise ValueError("Python complexity witness analysis exceeds work limit")
+            sites = {id(call) for _, call, _, _ in links}
+            witness = best(*suite(fn.body, sites))
+            if not witness or len(witness) < 2:
+                continue
+            row = report(owner[0], fn, ".".join(filter(None, owner[1:3])), dim, RULE,
+                         "potentially-exponential-interprocedural", witness,
+                         "A branching call path returns to the same input-state cycle containing additive progress. "
+                         "Inspect the recurrence and all related functions; replace it or obtain bounded evidence.")
+            row["source"] = "python-complexity-graph"
+            row["growth"]["operation"] = "branching-recursion"
+            row["related_files"] = list(map(str, sorted(paths)))
+            row["callCycle"] = [{"file": str(key[0]), "symbol": ".".join(filter(None, key[1:3])),
+                                 "line": key[3], "dimension": p} for key, p in group]
+            yield row
+
+
+def project_findings(root, requested):
+    root, requested, sources, truncated = context(root, requested)
+    return list(scan(root, requested, sources)), truncated
+
+
+def single_findings(path, source):
+    path = Path(path).resolve()
+    tree = ast.parse(source, filename=str(path))
+    if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
+        raise ValueError("Python complexity AST node limit exceeded")
+    return list(scan(path.parent, {path}, {path: tree}))
