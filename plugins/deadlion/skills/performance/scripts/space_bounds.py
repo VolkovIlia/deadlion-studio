@@ -4,13 +4,11 @@ Only explicit sequence slots and recursion frames are counted. No allocator
 byte claims, output-size lower bounds, or arbitrary alias/lifetime analysis.
 """
 import ast
-from pathlib import Path
 
 from complexity import (FUNCTIONS, MAX_NODES, aliases, dimension, exponent, integer,
                         itertools_names, iterator_risk, name, owned, parameters, report)
 
 RULE = "dl-py-superpolynomial-storage"
-MAX_LOOP_DEPTH = 32
 
 
 def sequence(node):
@@ -33,11 +31,9 @@ def materialization(node, bindings, modules, functions):
             dim = exponent(bindings.get(name(node.args[0]), node.args[0]), bindings)
             if dim:
                 return dim, "exponential"
-    if isinstance(node, ast.ListComp):
-        for gen in node.generators:
-            risk = iterator_risk(gen.iter, bindings, modules, functions)
-            if risk:
-                return risk
+    # Only unfiltered full comprehensions: a filter can bound output size.
+    if isinstance(node, ast.ListComp) and len(node.generators) == 1 and not node.generators[0].ifs:
+        return iterator_risk(node.generators[0].iter, bindings, modules, functions)
     return None
 
 

@@ -4,6 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
 import { boundRustReport } from "./rust-diagnostics.mjs";
+import { multiAxisSweep, capEvidence } from "./complexity-review.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
 import { approvalHash, changes, digest, effectivePolicy, integrationFingerprint, inventory, limits, persist, read, samePython, save, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
@@ -500,7 +501,9 @@ export function algorithmicDisposition(task, performance, checks = []) {
       (!risk.growth?.dimension || check.coverage.dimension === risk.growth.dimension) &&
       check.coverage.resolution === "VERIFIED" &&
       (!risk.growth?.reviewRequired || (check.coverage.reviewedGrowth === true &&
-        !(risk.growth.coupledDimensions?.length > 1) &&
+        (!(risk.growth.coupledDimensions?.length > 1) ||
+          risk.growth.coupledDimensions.every(d => check.coverage.reviewedAxes?.includes(d))) &&
+        (!check.coverage.reviewedAxes || capEvidence(check.coverage.complexityReview, risk.paths ?? [risk.file], checks)) &&
         (risk.growth.resource !== "memory" || check.coverage.reviewedSpace === true))));
     if (accepted) return [];
     return [{ name: "algorithmic disposition " + risk.id,
@@ -651,12 +654,16 @@ export function algorithmicCoverage(result, step) {
     step.scope.every(path => result.coverage?.paths?.includes(path)) &&
     scaling?.status === "MEASURED" && scaling?.correctness === "VERIFIED" && scaling.complete === true &&
     growthSweep(scaling,step.dimension);
-  const reviewedGrowth = !!(measured && step.complexityReview &&
-    growthSweep(scaling, step.dimension, step.complexityReview));
-  const reviewedSpace = !!(reviewedGrowth && growthSweep(scaling, step.dimension, step.complexityReview, "memory"));
+  const review = step.complexityReview;
+  const multi = review?.kind === "bounded-multi-axis";
+  const reviewedGrowth = !!(measured && review &&
+    (multi ? multiAxisSweep(scaling, review) : growthSweep(scaling, step.dimension, review)));
+  const reviewedSpace = !!(reviewedGrowth &&
+    (multi ? multiAxisSweep(scaling, review, "memory") : growthSweep(scaling, step.dimension, review, "memory")));
   return { type: "algorithmic", paths: step.scope, findings: step.findings,
     dimension: step.dimension, resolution: measured ? "VERIFIED" : "NOT VERIFIED",
-    reviewedGrowth, reviewedSpace, ...(reviewedGrowth ? { complexityReview: step.complexityReview } : {}) };
+    reviewedGrowth, reviewedSpace, ...(reviewedGrowth ? { complexityReview: review,
+      ...(multi ? { reviewedAxes: Object.keys(review.maxInputs) } : {}) } : {}) };
 }
 
 function bindAlgorithmicChecks(task, checks, area) {

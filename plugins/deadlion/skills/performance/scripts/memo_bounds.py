@@ -25,6 +25,9 @@ def decorator_bindings(tree, fn):
             continue
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             for item in stmt.names:
+                require((isinstance(stmt, ast.Import) and item.name == "functools") or
+                        (isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "functools"),
+                        "unmodeled import-time effects")
                 key = item.asname or item.name.split(".")[0]
                 require(item.name != "*" and key not in bindings, "ambiguous module binding")
                 bindings.add(key)
@@ -35,8 +38,12 @@ def decorator_bindings(tree, fn):
         elif isinstance(stmt, ast.FunctionDef):
             require(stmt.name not in bindings, "duplicate module function binding")
             bindings.add(stmt.name)
+            require(not stmt.returns and not any(arg.annotation for arg in
+                    (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs)),
+                    "executable annotations outside proof subset")
             if stmt is not fn:
-                require(not stmt.decorator_list and not stmt.args.defaults and not any(stmt.args.kw_defaults),
+                require(not stmt.decorator_list and not stmt.args.defaults and not any(stmt.args.kw_defaults) and
+                        not stmt.args.vararg and not stmt.args.kwarg,
                         "other definition may execute code at import time")
                 require(not any(isinstance(n, ast.Name) and n.id == fn.name for n in ast.walk(stmt)),
                         "other local code accesses the memoized binding")
@@ -93,7 +100,7 @@ def base_thresholds(fn, params):
     return bounds
 
 
-def transitions(tree, fn, params, bounds):
+def transitions(fn, params, bounds):
     calls = []
     def visit(node, allow_calls):
         if isinstance(node, ast.Name):
@@ -138,13 +145,13 @@ def extract(tree, fn):
     kind = cache_kind(tree, fn)
     params = signature(fn)
     bounds = base_thresholds(fn, params)
-    calls = transitions(tree, fn, params, bounds)
+    calls = transitions(fn, params, bounds)
     active = [dim for i, dim in enumerate(params) if any(call[i] for call in calls)]
     cardinality = "*".join(f"({dim}+1)" for dim in active)
     depth = " + ".join(active)
     order = "*".join(active)
     return dict(status="SOLVED_MODEL", family="memoized-polynomial-upper-bound",
-                dimension=params[0], dimensions=params, order=f"O({order}) scalar work",
+                dimension=active[0], dimensions=params, activeDimensions=active, order=f"O({order}) scalar work",
                 recurrence="Memoized state DAG with componentwise decreasing integer keys",
                 reviewRequired=False, cacheKind=kind, baseThresholds=bounds,
                 keyTransitions=calls, stateUpperBound=cardinality,
