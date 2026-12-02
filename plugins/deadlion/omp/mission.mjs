@@ -7,6 +7,8 @@ import { planSource } from "./refactor-plan.mjs";
 import { baselineProblem, missionPreflight, preflightText } from "./mission-preflight.mjs";
 import { recordVerdict } from "./task-input.mjs";
 
+import { standingPlanChecks } from "./plan-check-proposal.mjs";
+
 async function preflightWait(task, missing, action) {
   task.state = "WAITING";
   task.blocker = task.preflightBlocker = preflightText({missing, action});
@@ -35,8 +37,12 @@ export async function startMission(controller, task, ctx, plan, signal) {
     return preflightWait(task, [`Plan → ${plan} → ${error.message}`],
       "Supply a valid project-relative milestone plan and retry the campaign before editing implementation files.");
   }
-  const {eligible, missing, action} = await missionPreflight(task, spec.steps, signal);
-  if (!eligible.some(step => !step.depends.length)) return preflightWait(task, missing, action);
+  const proposal = standingPlanChecks(task,spec);
+  if (proposal?.unsupported.length) return preflightWait(task,proposal.unsupported,
+    "Use a supported native test selector within the pinned campaign grant; do not execute arbitrary plan text.");
+  const projected = proposal ? {...task,policy:{...task.policy,checks:[...task.policy.checks ?? [],...proposal.catalog]}} : task;
+  const {eligible, missing, action} = await missionPreflight(projected, spec.steps, signal);
+  if (!proposal && !eligible.some(step => !step.depends.length)) return preflightWait(task, missing, action);
   delete task.preflightBlocker;
   delete task.blocker;
   task.baselineCapture = true;
@@ -50,7 +56,7 @@ export async function startMission(controller, task, ctx, plan, signal) {
   const message = await startRefactor(ctx, plan, task, report.receipt, true, signal, spec);
   const { directory, current } = await activeRefactor(ctx.cwd);
   const next = await advanceMission(controller, { directory, campaign: current.id, goal: task.goal }, ctx, message, signal);
-  return missing.length ? `${next}\nPreflight gaps (NOT VERIFIED):\n${missing.join("\n")}\nNext for blocked milestones: ${action}` : next;
+  return missing.length && !proposal ? `${next}\nPreflight gaps (NOT VERIFIED):\n${missing.join("\n")}\nNext for blocked milestones: ${action}` : next;
 }
 
 export async function continueAfterFailure(controller, task, ctx, reason, signal) {

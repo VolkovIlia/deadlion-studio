@@ -5,8 +5,9 @@ import { digest, read } from './evidence.mjs';
 import { invariantRisk } from './gate.mjs';
 import { execute } from './process.mjs';
 import { unresolvedConstraints } from './refactor-constraints.mjs';
+import { baseCampaignPolicy, catalogApplies, catalogForSteps, delegatedInvariantStages } from './campaign-check-catalog.mjs';
 
-const newStart = 'Review /deadlion setup, approve the missing scoped checks or contract, then explicitly use /deadlion new to start a new task before editing. Setup cannot replace this task’s pinned policy.';
+const newStart = 'Review /deadlion setup, approve the missing checks or contract and explicitly use /deadlion new to start a new task. Setup cannot replace this task’s pinned policy.';
 const artifactAction = 'On a selected task, existing artifact paths may receive additive checks via /deadlion policy propose and operator approval. Otherwise: ' + newStart;
 const planClaim = check => ({ ...check, paths: check.scope, exact: check.type === 'artifact',
   name:'plan: '+check.name, type:check.type === 'invariant' ? 'functional' : check.type });
@@ -67,17 +68,25 @@ async function stageNeeds(task, steps, step, results, files, classify, oracles, 
     if (!covered) need(row.path,...missingScope(row,delayed));
     for (const claim of required)
       if (!coversPath(claim,row.path)) need(row.path,claim.name+' scope');
-    if (task.policy.performancePaths?.some(p=>contains(p,row.path)) && !supporting.some(c=>c.type==='oracle') ||
-        task.mode && task.mode!=='Standard' && !task.route?.algorithmicOnly && !oracles.length)
-      need(row.path,'approved performance contract');
+    if (needsPerformance(task,row,supporting,oracles)) need(row.path,'approved performance contract');
   }
-  for (const row of await invariantRisk(task,paths,{signal},{declarationsOnly:true}))
-    for (const id of row.obligations) if (!checks.some(c=>c.type==='invariant' && c.scope.some(scope=>contains(scope,row.path)) &&
-      typeof c.obligations?.[id]==='string' && c.invariants.includes(c.obligations[id]))) need(row.path,'named invariant '+id);
+  await needInvariants(task,paths,checks,signal,(path,obligation)=>
+    need(path,'named invariant '+obligation,{milestone:step.id,path,obligation}));
   return missing;
 }
 
-async function planPreflight(task, steps, candidates, results, tree, signal) {
+function needsPerformance(task,row,supporting,oracles) {
+  return task.policy.performancePaths?.some(p=>contains(p,row.path)) && !supporting.some(c=>c.type==='oracle') ||
+    task.mode && task.mode!=='Standard' && !task.route?.algorithmicOnly && !oracles.length;
+}
+
+async function needInvariants(task,paths,checks,signal,need) {
+  for (const row of await invariantRisk(task,paths,{signal},{declarationsOnly:true}))
+    for (const id of row.obligations) if (!checks.some(c=>c.type==='invariant' && c.scope.some(scope=>contains(scope,row.path)) &&
+      typeof c.obligations?.[id]==='string' && c.invariants.includes(c.obligations[id]))) need(row.path,id);
+}
+
+async function planPreflight(task, steps, candidates, results, tree, signal, catalog) {
   try { validateCheckSchedule(task.policy,steps); }
   catch (error) {
     if (!error.milestone) throw error;
@@ -89,15 +98,24 @@ async function planPreflight(task, steps, candidates, results, tree, signal) {
   const eligible=[], gaps=new Map();
   for (const step of candidates) {
     signal?.throwIfAborted();
-    const needs=await stageNeeds(task,steps,step,results,tree.files,classify,oracles,signal);
+    const additions=catalog?.checks.filter(check=>catalogApplies(check,step));
+    const scoped=additions?.length ? {...task,policy:{...task.policy,checks:[...task.policy.checks??[],...additions]}} : task;
+    const needs=await stageNeeds(scoped,steps,step,results,tree.files,classify,oracles,signal);
+    for(const {entry,reason,step:id} of catalog?.missing??[])
+      if(id ? id===step.id : catalogApplies(entry,step))needs.set(`${step.id} → ${entry.scope.join(', ')} → ${reason}`,'requirement');
     if (!needs.size) eligible.push(step);
     for (const [message, kind] of needs) gaps.set(message,kind);
   }
+  return preflightResult(eligible,gaps,catalog);
+}
+
+function preflightResult(eligible,gaps,catalog) {
   const categories=new Set(gaps.values());
   const action=categories.has('scheduled') ?
     'Complete eligible branches first; if the schedule cannot be reached, review the plan prerequisites. '+newStart :
     categories.size===1 && categories.has('artifact') ? artifactAction : newStart;
-  return {eligible,missing:[...gaps.keys()],action};
+  const obligations=catalog ? [...categories].filter(value=>typeof value==='object') : [];
+  return {eligible,missing:[...gaps.keys()],action,...(obligations.length && {obligations})};
 }
 
 export function preflightText({missing,action}) {
@@ -110,8 +128,22 @@ export async function campaignPreflight(current,directory,candidates,tree,signal
   const origin=inputs?.origin ?? await read(join(global.baselineTask,'task.json'));
   if (origin.baselineHash!==current.baseline || global.source!==current.baseline || origin.root!==current.root)
     throw new Error('Original preflight inputs no longer match the campaign');
-  const policy=current.artifactPolicy?.revisions.at(-1)?.after ?? origin.policy;
-  return planPreflight({...origin,policy},current.steps,candidates,current.results,tree,signal);
+  const policy=current.artifactPolicy?.revisions.at(-1)?.after ?? baseCampaignPolicy(origin);
+  const catalog=await catalogForSteps(current,candidates,tree);
+  const {obligations,...proof}=await planPreflight({...origin,policy},current.steps,candidates,current.results,tree,signal,catalog);
+  if(obligations) {
+    const allowed=await delegatedInvariantStages(current,candidates,tree);
+    const bindable=obligations.filter(row=>allowed.has(row.milestone));
+    if(bindable.length)proof.bindable=bindable;
+  }
+  if (proof.missing.length) proof.action=campaignAction(current,proof);
+  return proof;
+}
+
+function campaignAction(current,proof) {
+  if (!current.checkCatalog) return 'Review /deadlion refactor automate or delegate the registered plan checks once with /deadlion refactor run --plan-checks. Unsupported commands or missing contracts remain unverified.';
+  if (proof.bindable) return 'Use deadlion_verify action=bind_invariant with milestone, path, obligation, node (exact delegated baseline pytest identity) and reason. The named test must pass. Other reported gaps still require applicable evidence.';
+  return 'Complete independently eligible milestones. Resolve the listed scope, verifier input or contract gaps within the pinned policy; the existing grant does not authorize broader checks.';
 }
 
 export async function missionPreflight(task,steps,signal) {

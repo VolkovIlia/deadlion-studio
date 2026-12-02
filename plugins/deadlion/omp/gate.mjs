@@ -13,6 +13,7 @@ import { analyze, regular, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
 import { verifyMilestone, prepareMilestoneSchedule } from "./refactor.mjs";
+import { hasMilestoneRequirements } from "./refactor-constraints.mjs";
 import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
@@ -446,7 +447,7 @@ export function invariantRequirement(risk, checks) {
 async function reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools }) {
   const files = await regular(task.root, paths);
   const sources = files.filter(supported);
-  await prepareMilestoneSchedule(task);
+  await prepareMilestoneSchedule(task,current);
   await checkScope(task, baseline, current, paths, files, options, checks, run);
   if (checks.some(check => check.status === "BLOCKED")) return;
   await checkSemantics(task, files, source, checks, options, probe);
@@ -476,7 +477,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
   const paths = area.map(row => row.path);
   const code = paths.filter(p => !documentation(p));
   if (!task.refactorFinal && !task.baselineCapture && !code.length &&
-      (task.route?.readOnly || task.route?.intent === "documentation")) return;
+      (task.route?.readOnly || task.route?.intent === "documentation") && !hasMilestoneRequirements(task)) return;
   await approvedCommands(task, checks, run, area);
   applyRustCompilerEvidence(checks);
   const performance = await checkContracts(task, paths, checks, run, current, tools, options);

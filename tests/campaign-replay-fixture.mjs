@@ -16,7 +16,7 @@ export function milestone(id, depends = '—') {
     `Test: Read the approved note\nVerify: Check its heading\nDepends: ${depends}\n- [x] done\n\n`;
 }
 
-async function workspace(t, plan) {
+async function workspace(t, plan, { policy, ignoredPlan }) {
   const scratch = await mkdtemp(join(tmpdir(), 'dl-replay-'));
   const cwd = join(scratch, 'repo');
   const env = { HOME: join(scratch, 'home'), PI_CODING_AGENT_DIR: join(scratch, 'agent'), PI_CONFIG_DIR: join(scratch, '.omp'),
@@ -35,11 +35,12 @@ async function workspace(t, plan) {
   const checks = notes.map(path => ({ name: 'check ' + path, type: 'artifact', scope: [path],
     requirement: 'Note must start with its milestone heading.', argv: ['python3', '-I', '-c',
       `from pathlib import Path; assert Path('${path}').read_text().splitlines()[0] == '# ${path.slice(0, 2)}'`] }));
-  await writeFile(env.DL_ENGINEERING_POLICY, JSON.stringify({ checks, isolatedCheckout: cwd, tokens: 1000 }));
+  await writeFile(env.DL_ENGINEERING_POLICY, JSON.stringify({ checks, isolatedCheckout: cwd, tokens: 1000, ...policy }));
   const git = (...args) => execFileSync('git', ['-C', cwd, ...args]);
   git('init', '-q');
   for (const path of notes) await writeFile(join(cwd, path), '# ' + path.slice(0, 2) + '\n');
   await writeFile(join(cwd, 'plan.md'), plan);
+  if (ignoredPlan) await writeFile(join(cwd, '.gitignore'), 'plan.md\n');
   git('add', '.');
   git('-c', 'user.name=fixture', '-c', 'user.email=fixture@test', 'commit', '-qm', 'base');
   return cwd;
@@ -59,9 +60,9 @@ export function host(cwd, branch = [], session = cwd) {
 }
 
 export async function campaign(t, options = {}) {
-  const plan = 'Status: active\n\n' + milestone('T1') + (options.single ? '' : milestone('T2', 'T1')) +
-    (options.independent ? milestone('T3') : '');
-  const cwd = await workspace(t, plan);
+  const plan = options.plan ?? ('Status: active\n\n' + milestone('T1') + (options.single ? '' : milestone('T2', 'T1')) +
+    (options.independent ? milestone('T3') : ''));
+  const cwd = await workspace(t, plan, options);
   const client = host(cwd);
   const { controller, ctx, prompt } = client;
   if (options.start === 'manual' || options.start === 'run') {

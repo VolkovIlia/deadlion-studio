@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { optional, ownerAlive, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { saveDurable } from "./candidate-bundle.mjs";
 import { campaignPolicyHash, invalidatePolicyEvidence, synchronizeCampaignPolicy } from "./campaign-policy.mjs";
+import { baseCampaignPolicy } from "./campaign-check-catalog.mjs";
 
 const modes = ["Standard", "Performance", "Research", "Evolution"];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -15,6 +16,7 @@ export function additivePolicy(task, additions, files) {
       additions.some(check => check?.type !== "artifact"))
     throw new Error("Provide a nonempty JSON array of artifact checks");
   for (const check of additions) {
+    if (check.campaignCatalog || check.catalogInputs) throw new Error("Campaign check bindings cannot be authored as artifact revisions");
     if (!Array.isArray(check.scope) || check.scope.some(path => !Object.hasOwn(files, path) || files[path]?.[1] == null))
       throw new Error("Additional artifact checks require exact existing artifact paths");
   }
@@ -98,20 +100,13 @@ async function revise(task, value, campaign) {
   if (!same(observed, proposal.tools)) throw new Error("Proposed verification inputs changed");
   if (digest(JSON.stringify(await snapshot(task.cwd))) !== source) throw new Error("Checkout changed during approval");
   const revision = {
-    before:task.policy,after:policy,beforeTools:previous,afterTools:observed,
+    before:baseCampaignPolicy(task),after:baseCampaignPolicy(task,policy),beforeTools:previous,afterTools:observed,
     challenge:arg,at:Date.now(),baseline:task.baselineHash,
     previousReceipt:task.last?.receipt,previousReceiptHash:task.last?.receiptHash,
     ...(binding&&{campaign:binding.id,campaignBaseline:binding.baseline,
       checkpoint:binding.checkpoint,planHash:binding.planHash,source})
   };
-  if (campaign) {
-    const current=campaign.current;
-    const history=current.artifactPolicy??{initial:task.policy,revisions:[]};
-    current.artifactPolicy={...history,revisions:[...history.revisions,revision]};
-    // The campaign record is authoritative. If the task write is interrupted,
-    // activation or final verification reapplies this additive revision.
-    await saveDurable(state(campaign.directory),current);
-  }
+  if (campaign) await appendArtifactRevision(campaign,revision,proposal.additions);
   task.policyRevisions=[...task.policyRevisions??[],revision];
   task.policy=policy;
   task.tools=observed;
@@ -119,4 +114,14 @@ async function revise(task, value, campaign) {
   invalidatePolicyEvidence(task);
   await persist(task);
   return "Artifact checks approved for existing task " + task.id;
+}
+
+async function appendArtifactRevision({current,directory},revision,additions) {
+  const catalog=[...current.checkCatalog?.revision.catalog??[],...current.checkCatalog?.bindings??[]];
+  if (additions.some(check=>catalog.some(c=>c.name===check.name)))
+    throw new Error("Additional check conflicts with the approved campaign catalog");
+  const history=current.artifactPolicy??{initial:revision.before,revisions:[]};
+  current.artifactPolicy={...history,revisions:[...history.revisions,revision]};
+  // Activation replays this authoritative addition if the subsequent task save is interrupted.
+  await saveDurable(state(directory),current);
 }

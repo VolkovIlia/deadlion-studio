@@ -36,6 +36,14 @@ Commits happen only on user request via `/deadlion:commit`.
 5. A pending operation belongs to the controller. Leave the checkout unchanged while it collects. A restart reopens the same session; a requalification challenge needs the operator, not another code change.
 6. Deliver milestone receipts and the final receipt for the current bytes. An unchanged checkout, baseline capture or checked plan box is not evidence of implementation. State external acceptance separately.
 
+**Delegated plan checks.** On an existing campaign, plain `refactor run` schedules checks already granted. The owner can instead use `/deadlion refactor run --plan-checks` once: it delegates supported commands from the registered `Verify:` fields and narrowly scoped named pytest checks. `/deadlion refactor automate` previews the proposal without executing it. Keep the same session, campaign and baseline; do not request `/new` or ask the operator to enter each test command.
+
+For unattended startup, the external operator policy may pin `autonomousPlanChecks` to `{"root":"/absolute/checkout","plan":".dev-docs/features/example/plan.md"}`. In that mode `action=campaign` binds supported native test commands itself. Standalone script commands require exact argv in the optional `scripts` list; no shell evaluation. A project-local policy or an edited policy file is not a standing grant.
+
+When preflight names a missing invariant, inspect the relevant behavior and an existing baseline test. Call `deadlion_verify` with `action=bind_invariant`, the milestone ID, affected path, obligation, exact pytest node ID and a reason. The controller supplies the pinned runner and verifies the named result. Repair failed tests or implementation and verify again. A quiet suite count, a suggested mapping or a skipped test does not establish an invariant.
+
+An incidental note or `done` checkbox is not a technical plan revision. On an owned attempt the controller can archive these annotations, restore the registered Markdown and require a fresh gate. Leave code and test edits intact; do not reset the checkout.
+
 Technical autonomy does not authorize a new policy, changed oracle, release or work outside the approved scope.
 
 ## Interactive review procedure

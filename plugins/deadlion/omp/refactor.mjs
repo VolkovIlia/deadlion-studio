@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, realpath, readdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { changedArea, contains, documentation, scopeList } from "./coverage.mjs";
-import { changes, digest, openTask, persist, read, save, snapshot, toolIdentity } from "./evidence.mjs";
+import { changes, digest, openTask, persist, read, save, snapshot, toolIdentity, verificationContext } from "./evidence.mjs";
 import { execute } from "./process.mjs";
 import { discover } from "./setup.mjs";
 import { ratchet } from "./ratchet.mjs";
@@ -24,6 +24,8 @@ import { planSource, revisePlan } from "./refactor-plan.mjs";
 import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 import { scheduledChecks, validateCheckSchedule, eligibleScheduledNames } from "./check-schedule.mjs";
 import { campaignPreflight } from "./mission-preflight.mjs";
+import { installStandingGrant } from "./campaign-automation.mjs";
+import { standingPlanChecks } from "./plan-check-proposal.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
 
 const maxPatchBytes = 32 * 1024 * 1024;
@@ -48,7 +50,7 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
   const id = randomUUID();
   await withCampaignLock(directory, async () => {
     if (await optional(state(directory))) throw new Error("A campaign is already present");
-    if (digest(JSON.stringify(await snapshot(root))) !== checkpointHash)
+    if (digest(JSON.stringify(await snapshot(root))) !== checkpointHash || (await planSource(root, spec.path)).text !== spec.text)
       throw new Error("The original checkout changed before baseline acceptance");
     ensureStructuralBudget(task, signal);
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -58,9 +60,15 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
     const checkpointPath = checkpointHash !== source ? "checkpoint-plan-1.json" : undefined;
     if (checkpointPath) await save(join(directory, checkpointPath), checkout);
     await save(join(directory, "plans", "1.json"), { ...spec, reason: autonomous ? "Initial technical plan" : "Original approval" });
-    await save(state(directory), { ...spec, id, goal: task.goal, status: "ACTIVE", revision: 1, root, execution: executionSnapshot(task),
+    const registered = { ...spec, id, goal: task.goal, status: "ACTIVE", revision: 1, root, execution: executionSnapshot(task),
       selection: { kind: autonomous ? "campaign" : "manual", session: ctx.sessionManager?.getSessionId() },
-      baseline: source, checkpoint: checkpointHash, checkpointPath, results: {}, milestones: {} });
+      baseline: source, checkpoint: checkpointHash, checkpointPath, results: {}, milestones: {} };
+    const proposal = autonomous && standingPlanChecks(task, spec);
+    if (proposal) {
+      if (proposal.unsupported.length) throw new Error(proposal.unsupported.join("\n"));
+      await installStandingGrant(task, registered, baseline, proposal, signal);
+    }
+    await save(state(directory), registered);
   });
   return `Campaign ${id} · snapshot ${baseline.base ?? "unborn Git worktree"} · verification ${baselineStatus}`;
 }
@@ -81,21 +89,34 @@ async function initialCheckpoint(task, root, plan, autonomous) {
 
 // Validate the live reservation and approved DAG before any scheduled command
 // can execute, including resumed tasks created by an older plugin.
-export async function prepareMilestoneSchedule(task) {
-  if (!task.refactor || task.refactorFinal || !scheduledChecks(task.policy).length) return;
+export async function prepareMilestoneSchedule(task,tree) {
+  if (task.refactorFinal) return prepareFinalSchedule(task,tree);
+  if (!task.refactor) return;
   const milestone = task.refactor;
   const current = await read(state(milestone.directory));
   const spec = await planSource(task.root, current.path);
   const active = await read(reservation(milestone.directory));
-  if (!matchesReservation(current, active, task) || spec.planHash !== milestone.planHash ||
+  if (!matchesReservation(current, active, task) || spec.planHash !== milestone.planHash || spec.text !== current.text ||
+      active.annotationRecovery !== milestone.annotationRecovery || current.pendingRestore ||
       active.owner?.pid !== process.pid || current.results[milestone.id] ||
       JSON.stringify(current.steps[milestone.id]) !== JSON.stringify(milestone.step))
     throw new Error("Cannot verify scheduled checks: milestone reservation or approved plan changed");
+  await synchronizeCampaignPolicy(task,current,milestone.id,tree,true);
+  if (!scheduledChecks(task.policy).length) return;
   validateCheckSchedule(task.policy, current.steps);
   const eligible = eligibleScheduledNames(task.policy, current.steps, milestone.id, current.results);
   if (milestone.eligibleChecks && JSON.stringify(milestone.eligibleChecks) !== JSON.stringify(eligible))
     throw new Error("Milestone check schedule changed since binding");
   milestone.eligibleChecks = eligible;
+}
+
+async function prepareFinalSchedule(task,tree) {
+  const current=await read(state(task.refactorFinal));
+  const plan=await planSource(task.root,current.path);
+  if (!sameFinalCampaign(current,task) || current.checkpoint!==task.finalCheckpoint ||
+      plan.text!==current.text || plan.planHash!==current.planHash)
+    throw new Error("Final comparison no longer matches the registered plan, campaign or checkpoint");
+  if (current.checkCatalog || task.catalogRevision) await synchronizeCampaignPolicy(task,current,undefined,tree,true);
 }
 
 export async function verifyMilestone(task, paths, checks, options, tree) {
@@ -105,6 +126,7 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
     const baseline = await read(join(task.refactorFinal, "global.json"));
     await verifyRatchet(baseline.structure, task, paths, checks, options, tree);
     const current = await read(state(task.refactorFinal));
+    await synchronizeCampaignPolicy(task,current,undefined,tree.current,true);
     for (const step of Object.values(current.steps)) verifyConstraints(step, task, paths, checks);
     return;
   }
@@ -112,7 +134,8 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
   const spec = await planSource(task.root, current.path);
   const active = await read(reservation(milestone.directory));
   if (active.task !== task.id || active.owner?.pid !== process.pid || current.id !== milestone.campaign ||
-      current.status !== "ACTIVE" || spec.planHash !== milestone.planHash || current.checkpoint !== task.baselineHash)
+      current.status !== "ACTIVE" || spec.planHash !== milestone.planHash || spec.text !== current.text ||
+      active.annotationRecovery !== milestone.annotationRecovery || current.checkpoint !== task.baselineHash)
     throw new Error("Refactoring baseline, plan or active milestone changed");
   const changed = paths;
   const outside = changed.filter(path => !milestone.step.scope.some(scope => contains(scope, path)));
@@ -147,7 +170,7 @@ async function prepareFinal(ctx, { directory, root }, expected) {
     throw new Error("Complete the milestones before verifying the global comparison");
   const plan = await planSource(root, current.path);
   const source = digest(JSON.stringify(await snapshot(root)));
-  if (plan.planHash !== current.planHash || source !== current.checkpoint)
+  if (plan.planHash !== current.planHash || plan.text !== current.text || source !== current.checkpoint)
     throw new Error("Plan or checkout changed since the final checkpoint");
   await checkMilestoneReceipts(current);
   const baseline = await read(join(directory, "global.json"));
@@ -182,10 +205,11 @@ async function commitMilestone(task, report) {
   const { directory, id, campaign, planHash } = task.refactor;
   const current = await read(state(directory));
   const lock = reservation(directory);
-  if (current.id !== campaign || current.status !== "ACTIVE" || (await planSource(task.root, current.path)).planHash !== planHash)
+  const spec = await planSource(task.root, current.path);
+  if (current.id !== campaign || current.status !== "ACTIVE" || spec.planHash !== planHash || spec.text !== current.text)
     throw new Error("The approved campaign changed before checkpoint acceptance");
   if (current.results[id]?.task === task.id && current.checkpoint === report.source) {
-    const active = await read(lock).catch(error => { if (error.code !== "ENOENT") throw error; });
+    const active = await optional(lock);
     if (active?.task === task.id) await unlink(lock);
     return;
   }
@@ -194,6 +218,7 @@ async function commitMilestone(task, report) {
     throw new Error("Cannot advance a changed refactoring checkpoint");
   const tree = await snapshot(task.root);
   if (digest(JSON.stringify(tree)) !== report.source) throw new Error("Working tree changed after milestone verification");
+  await verifyAcceptanceInputs(current,active,task,report,tree);
   current.results[id] = { task: task.id, receipt: report.receipt, receiptHash: report.receiptHash,
     source: report.source, paths: report.paths };
   current.checkpoint = report.source;
@@ -203,6 +228,24 @@ async function commitMilestone(task, report) {
   await save(join(directory, current.checkpointPath), tree);
   await save(state(directory), current);
   await unlink(lock);
+}
+
+async function verifyAcceptanceInputs(current,active,task,report,tree) {
+  await assertCatalogReceipt(current,task,report,tree);
+  if (active.annotationRecovery !== task.refactor.annotationRecovery || active.annotationRecovery &&
+      (await read(report.receipt)).verificationContext !== verificationContext(task))
+    throw new Error("Run a fresh gate for the recovered plan before accepting this milestone");
+}
+
+async function assertCatalogReceipt(current,task,report,tree) {
+  if (!current.checkCatalog && !task.catalogRevision) return;
+  await synchronizeCampaignPolicy(task,current,task.refactor?.id,tree,true);
+  const evidence=await read(report.receipt);
+  if (current.checkCatalog?.challenge!==task.catalogRevision ||
+      current.checkCatalog?.bindingHash!==task.catalogBindings || evidence.status!=="PASS" || !evidence.stableInputs ||
+      evidence.task!==task.id || evidence.source!==report.source || digest(JSON.stringify(evidence))!==report.receiptHash ||
+      evidence.verificationContext!==verificationContext(task))
+    throw new Error("Run a fresh gate under the campaign check grant before accepting this receipt");
 }
 
 
@@ -231,9 +274,7 @@ export async function refactorStatus(ctx, report = false, validate, signal) {
   const tree = await snapshot(root);
   const files = changes(baseline.baseline, tree);
   const source = digest(JSON.stringify(tree));
-  const final = await read(join(directory, "final-receipt.json")).catch(error => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const final = await optional(join(directory, "final-receipt.json"));
   const evidence = final?.receipt && await read(final.receipt);
   const { structure, structureIssue } = await reportStructure({ baseline, current, final, evidence, source, root, signal });
   const plan = await planSource(root, current.path);
@@ -351,11 +392,13 @@ export async function saveCampaignFinal(task, report) {
   const directory = task.refactorFinal;
   const current = await read(state(directory));
   const plan = await planSource(task.root, current.path);
+  const tree=await snapshot(task.root);
   if (!sameFinalCampaign(current, task) || await optional(reservation(directory)) ||
-      current.planHash !== plan.planHash || current.checkpoint !== task.finalCheckpoint ||
-      digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint ||
+      current.planHash !== plan.planHash || current.text !== plan.text || current.checkpoint !== task.finalCheckpoint ||
+      digest(JSON.stringify(tree)) !== current.checkpoint ||
       report.status === "PASS" && current.checkpoint !== report.source)
     throw new Error("Plan or checkpoint changed during final verification");
+  if (report.status==="PASS") await assertCatalogReceipt(current,task,report,tree);
   await save(join(directory, "final-receipt.json"), report);
   current.status = report.status === "PASS" ? "COMPLETED" : "ACTIVE";
   current.finalPlanHash = plan.planHash;

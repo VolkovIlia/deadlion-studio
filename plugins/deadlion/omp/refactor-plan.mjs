@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contains, scopeList } from "./coverage.mjs";
 import { changes, digest, read, save, snapshot } from "./evidence.mjs";
@@ -74,7 +75,12 @@ export async function planSource(root, path) {
   const name = relative(root, fullPath);
   if (!scopeList([name]) || isAbsolute(name) || await realpath(fullPath) !== fullPath)
     throw new Error("Refactoring plan must be a regular file inside the project");
-  const text = await readFile(fullPath, "utf8");
+  const handle = await open(fullPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let text;
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error("Refactoring plan must be a regular file");
+    text = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(await handle.readFile());
+  } finally { await handle.close(); }
   const steps = parsePlan(text);
   return { path: name, steps, text, planHash: digest(JSON.stringify(steps)) };
 }
@@ -156,7 +162,8 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
     validateTechnicalRevision(current, proposed);
     validateCheckSchedule(task.policy, proposed.steps);
     const prior = await checkpoint(directory, current);
-    if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint || before.planHash !== current.planHash)
+    if (before.text !== current.text || before.planHash !== current.planHash ||
+        digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
       throw new Error("Restore owned candidate changes to the last verified checkpoint before replanning");
     await writeTechnicalPlan(task, current, proposed, before, prior, { id, cause: attempt.signature, reason });
   });

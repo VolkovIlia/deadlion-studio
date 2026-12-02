@@ -1,0 +1,233 @@
+import {lstat,realpath,stat} from 'node:fs/promises';
+import {basename,isAbsolute,join,resolve} from 'node:path';
+import {executablePath} from './blocker-inputs.mjs';
+import {contains,scopeList} from './coverage.mjs';
+import {digest,read,snapshot,validatePolicy} from './evidence.mjs';
+import {freezeSuites,invariantFile,invariantPin} from './catalog-invariants.mjs';
+import {validateArtifactTargets} from './catalog-artifacts.mjs';
+import {verifyToolInputs} from './gate.mjs';
+import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
+import {observeCampaignPolicy} from './campaign-policy.mjs';
+
+const hash=value=>digest(JSON.stringify(value));
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const overlap=(a,b)=>contains(a,b)||contains(b,a);
+const fields=new Set(['name','type','argv','cwd','scope','milestones','requirement','invariants','obligations']);
+const modes=['Standard','Performance','Research','Evolution'];
+// Prerequisites may be added autonomously. They do not authorize new checks.
+const declaration=({depends,...step})=>hash(step);
+const namesStage=(entry,step)=>entry.milestones ? entry.milestones.includes(step.id) : catalogApplies(entry,step);
+
+export function catalogApplies(check,step){
+  return (!check.milestones || check.milestones.includes(step.id)) &&
+    check.scope.some(path=>step.scope.some(target=>overlap(path,target)));
+}
+
+function validateEntry(check,current){
+  if(!check || Object.keys(check).some(k=>!fields.has(k)) || !['artifact','functional','invariant'].includes(check.type) ||
+     typeof check.name!=='string' || !check.name.trim() || /[\x00-\x1f]/.test(check.name) ||
+     !scopeList(check.scope) || !scopeList([check.cwd??'.']) || !Array.isArray(check.argv) ||
+     !check.argv.length || check.argv.some(a=>typeof a!=='string' || !a || /[\x00-\x1f]/.test(a)))
+    throw new Error('Campaign catalog requires an exact scoped executable specification');
+  validateEntryScopes(check,current);
+  validateProgram(check);
+}
+
+function validateEntryScopes(check,current){
+  if(check.milestones!==undefined && (!Array.isArray(check.milestones) || !check.milestones.length ||
+      check.milestones.some(id=>!Object.hasOwn(current.steps,id) || !catalogApplies(check,current.steps[id]))))
+    throw new Error('Catalog milestone or scope mismatch: '+check.name);
+  if(!Object.values(current.steps).some(step=>catalogApplies(check,step)))throw new Error('No matching campaign scope: '+check.name);
+}
+
+function validateProgram(check){
+  const [program,...args]=check.argv, cmd=basename(program);
+  if(args.some(isAbsolute))throw new Error('Use project-relative catalog command arguments: '+check.name);
+  if(check.type==='invariant')invariantFile(check);
+  if(/^(?:true|echo|printf|:|env|eval|exec)$/.test(cmd))throw new Error('Not an executable check: '+check.name);
+  if(/^(?:sh|bash|dash|zsh|fish|ksh)$/.test(cmd) && (check.type!=='artifact' || !scopeList([args[0]]) || args[0].startsWith('-')))
+    throw new Error('Catalog shell checks require an exact approved script path');
+  if(/^(?:python[\d.]*|node|ruby|perl)$/.test(cmd) && (args.includes('-c') || args.includes('-e') || args.includes('--eval')))
+    throw new Error('Catalog interpreter checks require a script or native suite, not inline code');
+}
+
+async function inputs(check,root){
+  const [argv0,...args]=check.argv, cmd=basename(argv0), cwd=check.cwd??'.';
+  const names=[];
+  if(check.type==='invariant')names.push(invariantFile(check));
+  if(/^(?:sh|bash|dash|zsh|fish|ksh|python[\d.]*|node|ruby|perl)$/.test(cmd) && args[0] && !args[0].startsWith('-'))
+    names.push(join(cwd,args[0]));
+  if(cmd==='npm'){
+    const prefix=args.indexOf('--prefix');
+    names.push(join(cwd,prefix<0?'.':args[prefix+1],'package.json'));
+  }
+  if(cmd==='make'){
+    const option=args.indexOf('-C');
+    names.push(await makefile(root,join(cwd,option<0?'.':args[option+1])));
+  }
+  return names;
+}
+
+async function makefile(root,directory){
+  for(const name of ['GNUmakefile','makefile','Makefile']){
+    const path=join(directory,name);
+    try {await lstat(join(root,path));return path;}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  throw new Error('approved makefile unavailable: '+directory);
+}
+
+// The checkout snapshot supplies file bytes. Resolve executables without ever running them.
+// Share directory/executable observations across selectors from the same suite.
+async function pin(check,root,tree,cache){
+  const cwd=resolve(root,check.cwd??'.'), argv0=check.argv[0], key=JSON.stringify([cwd,argv0]);
+  if(!cache.has(key))cache.set(key,(async()=>{
+    if(await realpath(cwd)!==cwd || !(await stat(cwd)).isDirectory())throw new Error('directory changed');
+    const path=executablePath(argv0,cwd);
+    if(!path)throw new Error('executable unavailable');
+    const info=await stat(path,{bigint:true});
+    return {path,real:await realpath(path),identity:[info.dev,info.ino,info.size,info.ctimeNs].map(String)};
+  })());
+  const executable=await cache.get(key);
+  const files={};
+  for(const path of await inputs(check,root)){
+    if(!scopeList([path]) || !Number.isInteger(tree.files[path]?.[1]?.[0]) || await realpath(join(root,path))!==join(root,path))
+      throw new Error('approved script or manifest unavailable: '+path);
+    files[path]=tree.files[path][1];
+  }
+  return {executable,files};
+}
+
+const binding=current=>({campaign:current.id,root:current.root,baseline:current.baseline,checkpoint:current.checkpoint,
+  planHash:current.planHash,revision:current.revision,history:hash(current.artifactPolicy??null)});
+
+export async function prepareCatalogGrant(task,current,catalog,{signal,invariantSuites=[]}={}){
+  if(current.checkCatalog)throw new Error('Campaign already has a check catalog grant');
+  if(!Array.isArray(catalog))throw new Error('Campaign catalog must be an array');
+  if(task.root!==current.root || (task.refactor ? task.refactor.campaign!==current.id || task.baselineHash!==current.checkpoint :
+    task.baselineHash!==current.baseline))throw new Error('Campaign catalog approval task or checkpoint changed');
+  const {policy,observed}=await observeCampaignPolicy(task,current,await verifyToolInputs(task,{signal}));
+  const {baseline,verified}=await originalAuthority(task,current,policy,observed);
+  const tree=await snapshot(task.root,{signal}), cache=new Map(), pins=[], unavailable=[];
+  for(const entry of catalog){
+    validateEntry(entry,current);
+    await validateArtifactTargets(entry,current,tree);
+    try {
+      const pinned=await pin(entry,task.root,tree,cache);
+      for(const [path,identity] of Object.entries(pinned.files))
+        if(!same(verified.files[path]?.[1],identity))throw new Error('input differs from the verified checkpoint: '+path);
+      pins.push(pinned);
+    } catch(error){
+      pins.push(null);
+      unavailable.push({name:entry.name,reason:error.message});
+    }
+  }
+  validatePolicy({...policy,checks:[...policy.checks??[],...catalog]},modes,tree.files);
+  const suites=await freezeSuites(current,invariantSuites,baseline,async suite=>{
+    try {return (await pin({type:'functional',cwd:suite.cwd,argv:suite.argvPrefix},task.root,tree,cache)).executable;}
+    catch(error){
+      unavailable.push({name:'Named invariants: '+suite.argvPrefix[0],reason:error.message});
+      return null;
+    }
+  });
+  const declarations=Object.fromEntries(Object.values(current.steps).map(step=>[step.id,declaration(step)]));
+  const revision={...binding(current),source:hash(tree),policyHash:hash(policy),verifier:hash(observed),
+    reservedNames:(policy.checks??[]).map(c=>c.name),declarations,catalog,pins,invariantSuites:suites,unavailable};
+  return {revision,challenge:hash(revision)};
+}
+
+async function originalAuthority(task,current,policy,observed){
+  const {directory}=await campaignWorkspace(task.root);
+  const global=await read(join(directory,'global.json'));
+  const origin=await read(join(global.baselineTask,'task.json'));
+  const baseline=global.baseline;
+  if(origin.root!==current.root || origin.baselineHash!==current.baseline || hash(baseline)!==current.baseline ||
+      global.source!==current.baseline || !task.refactor && task.directory!==origin.directory)
+    throw new Error('Original campaign baseline changed');
+  const approved=current.artifactPolicy?.revisions.at(-1)?.after??origin.policy;
+  if(!same(policy,approved) || task.policyHash!==origin.policyHash)throw new Error('Catalog approval requires the pinned campaign policy');
+  for(const path of origin.tools.protected??[])
+    if(!same(origin.tools.inputs[path],observed.inputs[path]))throw new Error('Original protected verification input changed: '+path);
+  return {baseline,verified:await checkpoint(directory,current)};
+}
+
+export function attachCatalogGrant(current,grant){
+  if(current.checkCatalog || grant.challenge!==hash(grant.revision) ||
+    Object.entries(binding(current)).some(([k,v])=>grant.revision[k]!==v))throw new Error('Stale campaign catalog grant');
+  current.checkCatalog=grant;
+}
+
+export function catalogRevision(current){
+  const grant=current.checkCatalog;
+  if(!grant)return;
+  const {revision,challenge}=grant;
+  if(challenge!==hash(revision) || revision.campaign!==current.id || revision.baseline!==current.baseline || revision.root!==current.root)
+    throw new Error('Campaign check grant fingerprint changed');
+  if(grant.bindings && grant.bindingHash!==hash(grant.bindings))throw new Error('Campaign invariant bindings changed');
+  return revision;
+}
+
+// The caller holds the campaign lock and verifies the session and the named risk.
+// A binding selects a frozen baseline oracle; it cannot introduce a command.
+export async function bindCatalogInvariant(current,entry,tree){
+  const revision=catalogRevision(current);
+  if(!revision || !revision.invariantSuites.length)throw new Error('No delegated invariant suites for this campaign');
+  validateEntry(entry,current);
+  validatePolicy({checks:[entry]},modes,tree.files);
+  const step=current.steps[entry.milestones?.[0]];
+  if(!step || revision.declarations[step.id]!==declaration(step) || current.results?.[step.id])
+    throw new Error('Invariant grant requires the original, unfinished milestone');
+  const expected=invariantPin(revision,entry);
+  if(!same(await pin(entry,current.root,tree,new Map()),expected))throw new Error('Delegated invariant oracle or runner changed');
+  const bindings=current.checkCatalog.bindings??[];
+  if(bindings.some(row=>same(row,entry)))return;
+  if(revision.reservedNames.includes(entry.name) || revision.catalog.some(row=>row.name===entry.name) ||
+      current.artifactPolicy?.revisions.at(-1)?.after.checks.some(row=>row.name===entry.name) ||
+      bindings.some(row=>row.name===entry.name))throw new Error('Conflicting campaign check name: '+entry.name);
+  current.checkCatalog.bindings=[...bindings,entry];
+  current.checkCatalog.bindingHash=hash(current.checkCatalog.bindings);
+}
+
+export async function catalogForSteps(current,steps,tree,requireArtifacts=false){
+  const revision=catalogRevision(current);
+  const checks=[],missing=[],cache=new Map();
+  const entries=revision ? [...revision.catalog,...current.checkCatalog.bindings??[]] : [];
+  for(const [i,entry] of entries.entries()){
+    const targets=steps.filter(step=>namesStage(entry,step));
+    if(!targets.length)continue;
+    for(const step of targets){
+      if(entry.milestones && revision.declarations[step.id]!==declaration(step))
+        missing.push({entry,step:step.id,reason:`${entry.name}: registered milestone declaration changed`});
+    }
+    try {
+      await validateArtifactTargets(entry,current,tree,requireArtifacts);
+      const expected=i<revision.pins.length ? revision.pins[i] : invariantPin(revision,entry);
+      if(!expected)throw new Error(revision.unavailable.find(row=>row.name===entry.name).reason);
+      if(!same(await pin(entry,current.root,tree,cache),expected))throw new Error('approved input changed');
+      checks.push({...entry,campaignCatalog:true,catalogInputs:Object.keys(expected.files),
+        ...(entry.type==='functional' && {requireTestCount:'catalog'})});
+    } catch(error){missing.push({entry,reason:`${entry.name}: ${error.message}`});}
+  }
+  return {checks,missing};
+}
+
+export async function delegatedInvariantStages(current,steps,tree) {
+  const grant=catalogRevision(current), eligible=new Set(), cache=new Map();
+  for(const suite of grant?.invariantSuites??[]){
+    if(!Object.entries(suite.files).some(([p,bytes])=>same(tree.files[p]?.[1],bytes)))continue;
+    const runner={argv:suite.argvPrefix,cwd:suite.cwd,type:'functional'};
+    try { if(!same((await pin(runner,current.root,tree,cache)).executable,suite.executable))continue; }
+    catch { continue; } // A missing runner cannot bind an executable invariant.
+    for(const step of steps)if(Object.hasOwn(suite.scopes,step.id) && declaration(step)===grant.declarations[step.id])eligible.add(step.id);
+  }
+  return eligible;
+}
+
+export function baseCampaignPolicy(task,policy=task.policy){
+  if(!task.catalogRevision)return policy;
+  const {campaignGrant,campaignBindings,...rest}=policy;
+  const base=(rest.checks??[]).filter(c=>!c.campaignCatalog);
+  if(base.length||task.catalogHadChecks)return {...rest,checks:base};
+  delete rest.checks;
+  return rest;
+}

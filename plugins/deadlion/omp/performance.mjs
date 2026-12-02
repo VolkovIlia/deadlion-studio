@@ -22,6 +22,8 @@ import { dispatchRecovery, recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
 import { showCampaign } from "./campaign-context.mjs";
+import { automateCampaign } from "./campaign-automation.mjs";
+import { planningTurn } from "./campaign-planning-turn.mjs";
 import { loadTask, taskEntry as entry, terminal } from "./task-selection.mjs";
 import { hashTree, measureBaseline, registerVerifier, requiresLongOperation, reusableReceipt, verifierOperation } from "./task-verification.mjs";
 import { activeOperation, foreignOperation, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
@@ -51,7 +53,7 @@ export class EngineeringSession {
   blockingContinuations = new Map();
   session(ctx) { return ctx.sessionManager?.getSessionId() ?? ctx.cwd; }
 
-  async taskFor(ctx, prompt = "", newRequest = false, existingOnly = false) {
+  async taskFor(ctx, prompt = "", newRequest = false, existingOnly = false, verify = false) {
     const key = this.session(ctx);
     if (!newRequest && !existingOnly && this.unavailable.has(key)) return;
     const prior = this.tasks.get(key);
@@ -63,7 +65,7 @@ export class EngineeringSession {
       this.selections.delete(key);
       this.pi.appendEntry?.(transitionEntry, { command: null });
     }
-    const pending = loadTask(this, ctx, { prior, selection, expected: chosen?.expected, newRequest, existingOnly, prompt });
+    const pending = loadTask(this, ctx, { prior, selection, expected: chosen?.expected, newRequest, existingOnly, prompt, verify });
     this.tasks.set(key, pending);
     try {
       const task = await pending;
@@ -118,6 +120,19 @@ export class EngineeringSession {
 
   async transition(command, ctx) {
     const key = this.session(ctx);
+    if (command === "refactor run --plan-checks" || /^refactor automate(?:\s|$)/.test(command)) {
+      const delegate = command === "refactor run --plan-checks";
+      const approval = delegate ? undefined : command.slice("refactor automate".length).trim();
+      if ((delegate || approval) && ctx.isIdle?.() === false) throw new Error("Stop the active turn before delegating campaign checks");
+      const result = await automateCampaign(ctx, {delegate, approval}, this.signal(ctx));
+      if (result.status === "DELEGATED") {
+        this.release(ctx, await this.tasks.get(key));
+        this.tasks.delete(key);
+        this.campaigns.delete(key);
+        this.rememberTask({campaign:result.campaign,directory:result.directory});
+      }
+      return result;
+    }
     if (command === "refactor" || command.startsWith("refactor ")) {
       const current = await this.taskFor(ctx, "", false, true);
       if (activeOperation(current)) throw new Error("Collect or cancel the pending verification operation first");
@@ -394,12 +409,18 @@ export class EngineeringSession {
       return {block:true,reason:"Checkout review required. Conversation and read-only inspection remain available. "+conflict};
     }
     let task;
-    try { task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx); }
+    try {
+      const retryView = event.toolName === "deadlion_verify" && this.campaigns.get(this.session(ctx))?.decision.kind === "diverged" &&
+        (!event.input?.action || event.input.action === "verify");
+      task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx, "", false, false, retryView);
+    }
     catch (error) {
       if (error.checkoutConflict && !["read","grep","find","ls"].includes(event.toolName)) return {block:true, reason:error.message};
       return { additionalContext: "Deadlion verification unavailable: " + error.message };
     }
     const view = this.campaigns.get(this.session(ctx));
+    if (view?.decision.kind === "waiting" && !task && ctx.agent?.kind !== "sub" &&
+        event.toolName === "deadlion_verify" && ["plan_checks","bind_invariant"].includes(event.input?.action)) return;
     if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName)) return {block: true, reason: view.text};
     if (!task) return;
     const waiting = waitReason(task);
@@ -497,6 +518,7 @@ export class EngineeringSession {
     if (this.unavailable.has(this.session(ctx))) return;
     const sub = ctx.agent?.kind === "sub";
     const task = sub ? locateParent(ctx) : await this.tasks.get(this.session(ctx));
+    if (!task && !sub) return planningTurn(ctx, this.campaigns.get(this.session(ctx))?.decision, event, true);
     if (!task || terminal.has(task.state)) return;
     const reason = chargeTokens(task, event.message?.usage);
     if (reason) {
@@ -560,10 +582,12 @@ export class EngineeringSession {
     if (ctx.agent?.kind === "sub" || this.unavailable.has(this.session(ctx))) return;
     let task;
     try {
-      task = await this.taskFor(ctx, "", false, !!ctx.sessionManager);
+      const verify = !event.signal?.aborted && !["error", "aborted"].includes(event.last_assistant_message?.stopReason);
+      task = await this.taskFor(ctx, "", false, !!ctx.sessionManager, verify);
       if (!task && this.campaigns.has(this.session(ctx))) {
-        await showCampaign(ctx, this.campaigns.get(this.session(ctx)));
-        return;
+        const view = this.campaigns.get(this.session(ctx));
+        await showCampaign(ctx, view);
+        return await planningTurn(ctx, view.decision, event);
       }
       if (!task) throw new Error("session has no recorded task baseline");
       const waiting = waitReason(task);

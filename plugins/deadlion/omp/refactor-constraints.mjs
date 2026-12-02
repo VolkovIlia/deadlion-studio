@@ -1,7 +1,13 @@
 import { basename } from "node:path";
 import { contains, documentation } from "./coverage.mjs";
+import { catalogApplies } from "./campaign-check-catalog.mjs";
 
 export { unresolvedConstraints, verifyConstraints };
+
+export function hasMilestoneRequirements(task) {
+  return task.refactor && (task.refactor.step.checks.length || task.policy.checks?.some(check=>check.campaignCatalog));
+}
+
 function unresolvedConstraints(step, task) {
   const checks = new Set((task.policy.checks ?? []).map(check => "plan: " + check.name));
   if (task.policy.tests && task.policy.testsScope) checks.add("functional tests");
@@ -34,11 +40,30 @@ function verifyConstraints(step, task, paths, checks) {
       checks.find(item => item.name === name && item.status === "PASS");
     if (!matchesConstraint(name, check, scope.length ? scope : step.scope, task)) missing.push(name);
   }
+  const requirements=new Set(step.checks);
+  for(const command of task.policy.checks??[]) {
+    if (!command.campaignCatalog || !catalogApplies(command,step)) continue;
+    const name="plan: "+command.name;
+    requirements.add(name);
+    const row=checks.find(c=>c.name===name && c.status==="PASS" && c.executed && c.data?.code===0);
+    if (!matchesCatalogEvidence(command,row)) missing.push(name);
+  }
   const unique = [...new Set(missing)];
   if (unique.length) checks.push({ name: "required constraints " + step.id, status: "NOT VERIFIED",
     reason: unique.join(", ") });
-  else if (step.checks.length) checks.push({ name: "required constraints " + step.id, status: "PASS",
-    requirements: step.checks, paths: paths.filter(path => step.scope.some(scope => contains(scope, path))) });
+  else if (requirements.size) checks.push({ name: "required constraints " + step.id, status: "PASS",
+    requirements: [...requirements], paths: paths.filter(path => step.scope.some(scope => contains(scope, path))) });
+}
+
+function matchesCatalogEvidence(command,row) {
+  const proof=row?.coverage;
+  const type=command.type==="invariant" ? "functional" : command.type;
+  if (proof?.type!==type || JSON.stringify(proof.argv)!==JSON.stringify(command.argv) ||
+      JSON.stringify(proof.paths)!==JSON.stringify(command.scope)) return false;
+  if (command.type==="artifact") return proof.exact===true && proof.requirement===command.requirement && proof.execution?.exitCode===0;
+  if (command.type==="invariant" && (JSON.stringify(proof.obligations)!==JSON.stringify(command.obligations) ||
+      JSON.stringify(proof.execution?.passedNames)!==JSON.stringify(command.invariants))) return false;
+  return Number.isSafeInteger(proof.execution?.passed) && proof.execution.passed>0 && !proof.execution.incomplete;
 }
 
 function matchesConstraint(name, check, paths, task) {

@@ -88,6 +88,10 @@ def approved_commands(policy, root):
 
 def command_paths(policy, root, include_executable=True):
     """Yield (path, protected) for every approved command, script and interpreter."""
+    for check in policy.get("checks", []):
+        if check.get("campaignCatalog"):
+            for name in check["catalogInputs"]:
+                yield root / name, True
     for argv, cwd in command_specs(policy, root):
         command = command_location(argv, cwd)
         for raw in argv[1:]:

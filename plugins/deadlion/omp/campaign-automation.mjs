@@ -1,0 +1,138 @@
+import { basename, join } from 'node:path';
+import { digest, read, snapshot, stateHome } from './evidence.mjs';
+import { activeOperation } from './operations.mjs';
+import { attachCatalogGrant, bindCatalogInvariant, catalogRevision, prepareCatalogGrant } from './campaign-check-catalog.mjs';
+import { saveDurable } from './candidate-bundle.mjs';
+import { planCheckProposal } from './plan-check-proposal.mjs';
+import { planSource } from './refactor-plan.mjs';
+import { campaignWorkspace, loadReservedTask, matchesReservation, optional, ownerAlive, readyMilestones, reservation, state, withCampaignLock } from './refactor-state.mjs';
+import { contains, scopeList, OBLIGATIONS } from './coverage.mjs';
+import { invariantRisk } from './gate.mjs';
+import { exhausted } from './execution.mjs';
+
+// Only immutable original test modules can be independently nominated for
+// an invariant. Group by runner instead of copying the file list per stage.
+function invariantSuites(current, policy, baseline) {
+  const testFiles = Object.keys(baseline.files).filter(p => /^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/.test(p) &&
+    (baseline.files[p]?.[1]?.[0] & 0o170000) === 0o100000);
+  const stages = Object.values(current.steps).filter(s => /^(?:python3? -m )?pytest\s/.test(s.verify));
+  if (!stages.length || !testFiles.length) return [];
+  const runners = [...new Set([policy.tests, ...(policy.checks ?? []).map(c => c.argv)].filter(argv =>
+    argv?.[1] === '-m' && argv[2] === 'pytest').map(argv => argv[0]))];
+  if (runners.length > 1) return [];
+  return [{milestones:stages.map(s => s.id), cwd:'.', argvPrefix:[runners[0] ?? 'python3','-m','pytest','-v'], testFiles}];
+}
+// Called under the lock before the new campaign is made visible. The
+// global baseline is already saved, but no milestone has been reserved.
+export async function installStandingGrant(task, current, baseline, proposal, signal) {
+  const grant = await prepareCatalogGrant(task,current,proposal.catalog,
+    {signal,invariantSuites:invariantSuites(current,task.policy,baseline)});
+  if (grant.revision.source !== current.checkpoint) throw new Error('Checkout changed while binding the campaign grant');
+  attachCatalogGrant(current,grant);
+}
+
+
+async function grantTask(ctx, current, directory, active) {
+  const session = ctx.sessionManager?.getSessionId();
+  if (!session || current.selection?.session !== session || active && active.session !== session)
+    throw new Error('Open the owning OMP session to delegate campaign checks');
+  if (active) {
+    if (await ownerAlive(active.owner) && active.owner.pid !== process.pid)
+      throw new Error('Another OMP process owns the reserved milestone');
+    const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
+    if (!matchesReservation(current, active, task) || current.results[active.id] || current.retired?.[task.id])
+      throw new Error('The milestone reservation no longer matches the campaign');
+    return task;
+  }
+  const global = await read(join(directory, 'global.json'));
+  const id = basename(global.baselineTask);
+  if (join(stateHome(), id) !== global.baselineTask) throw new Error('Invalid original campaign task path');
+  const task = await read(join(global.baselineTask, 'task.json'));
+  if (task.id !== id || task.directory !== global.baselineTask || task.root !== current.root ||
+      task.cwd !== ctx.cwd || task.baselineHash !== current.baseline || global.source !== current.baseline)
+    throw new Error('Original campaign baseline changed');
+  return task;
+}
+
+// Only an explicit operator slash command supplies approval or direct delegation.
+export async function automateCampaign(ctx, {approval, delegate = false} = {}, signal) {
+  if (ctx.agent?.kind === 'sub') throw new Error('Only the owning main session can inspect or delegate this campaign');
+  const {directory,root} = await campaignWorkspace(ctx.cwd);
+  return withCampaignLock(directory, async () => {
+    const current = await read(state(directory));
+    if (current.root !== root || current.status !== 'ACTIVE' || current.pendingRestore)
+      throw new Error('Campaign must be active in this checkout with no restoration in progress');
+    const active = await optional(reservation(directory));
+    if (exhausted(current.execution ?? {})) throw new Error('Campaign budget exhausted');
+    const task = await grantTask(ctx, current, directory, active);
+    if (activeOperation(task) || ['COMPLETE','PENDING'].includes(task.lastOperation?.status) && !task.lastOperation.collected)
+      throw new Error('Collect the verification operation before delegating checks');
+    if (current.checkCatalog) return {campaign:current.id, revision:current.revision, status:'ALREADY DELEGATED', next:'Continue.'};
+    if (!active && digest(JSON.stringify(await snapshot(root,{signal}))) !== current.checkpoint)
+      throw new Error('Working checkout differs from the registered checkpoint; no grant issued');
+    const plan = await planSource(root, current.path);
+    if (plan.planHash !== current.planHash || digest(JSON.stringify(current.steps)) !== current.planHash)
+      throw new Error('Working Verify declarations differ from the registered plan; no grant issued');
+    const policy = current.artifactPolicy?.revisions.at(-1)?.after ?? task.policy;
+    const {catalog,unsupported} = planCheckProposal(current.steps, policy);
+    if (unsupported.length) return {campaign:current.id, status:'NOT VERIFIED', unsupported, reason:'No partial plan grant was issued.'};
+    const global = await read(join(directory, 'global.json'));
+    if (digest(JSON.stringify(global.baseline)) !== current.baseline) throw new Error('Original baseline changed');
+    const suites = invariantSuites(current, policy, global.baseline);
+    const grant = await prepareCatalogGrant(task, current, catalog, {signal, invariantSuites:suites});
+    if (!approval && !delegate) return {campaign:current.id, revision:current.revision, status:'PROPOSAL', checks:catalog,
+      unavailable:grant.revision.unavailable,
+      invariantSuites:suites.map(({testFiles,...s}) => ({...s,baselineTests:testFiles.length,root:'tests/'})),
+      next:'/deadlion refactor automate '+grant.challenge};
+    if (!delegate && approval !== grant.challenge) throw new Error('Stale campaign delegation; no changes written. Review /deadlion refactor automate');
+    attachCatalogGrant(current, grant);
+    current.selection = {kind:'run', session:ctx.sessionManager.getSessionId()};
+    await saveDurable(state(directory), current);
+    return {campaign:current.id, directory, revision:current.revision, status:'DELEGATED', unavailable:grant.revision.unavailable, next:'Continue.'};
+  });
+}
+
+// Agents supply a node identity, never a command, executable, cwd or new scope.
+export async function bindInvariant(ctx, reference, args, signal) {
+  const {directory,root} = await campaignWorkspace(ctx.cwd);
+  if (!reference?.campaign || reference.directory !== directory || ctx.agent?.kind === 'sub')
+    throw new Error('Select the owning campaign before binding a test');
+  return withCampaignLock(directory, async () => {
+    const current = await read(state(directory)), id = args.milestone;
+    if (current.id !== reference.campaign || current.root !== root || current.status !== 'ACTIVE' || current.pendingRestore ||
+        !ctx.sessionManager?.getSessionId() || current.selection?.session !== ctx.sessionManager.getSessionId() ||
+        !['run','campaign'].includes(current.selection.kind)) throw new Error('No autonomous test delegation for this session');
+    if (exhausted(current.execution ?? {}) || current.planningStop?.checkpoint === current.checkpoint)
+      throw new Error('Campaign planning budget unavailable or exhausted');
+    const active = await optional(reservation(directory));
+    if (active) {
+      if (active.id !== id) throw new Error('Cannot bind evidence on behalf of another reservation');
+      const task = await grantTask(ctx,current,directory,active);
+      if (exhausted(task) || activeOperation(task) || task.lastOperation && !task.lastOperation.collected)
+        throw new Error('Finish the pending verification operation within budget before binding an invariant');
+    } else if (!readyMilestones(current).some(step => step.id === id)) {
+      throw new Error('Select a ready, unfinished milestone to bind an invariant');
+    }
+    const step = Object.hasOwn(current.steps, id) && current.steps[id];
+    if (!step || current.results[id] || !step.depends.every(dep => current.results[dep]) ||
+        !scopeList([args.path]) || !step.scope.some(scope => contains(scope,args.path)) || !OBLIGATIONS.includes(args.obligation))
+      throw new Error('Select a required obligation on an unfinished eligible milestone path');
+    if (!args.reason?.trim() || args.reason.length > 1000 || !/^tests\/[\w./-]+\.py(?:::\w+)*::test_\w+$/.test(args.node ?? ''))
+      throw new Error('Supply an exact pytest test node and the behavior it establishes');
+    const tree = await snapshot(root,{signal});
+    const file = args.node.split('::')[0];
+    const suite = catalogRevision(current)?.invariantSuites?.find(s => Object.hasOwn(s.scopes,id) && Object.hasOwn(s.files,file));
+    if (!suite || !Object.hasOwn(tree.files, args.path)) throw new Error('No matching delegated test suite or target path');
+    if (!active && digest(JSON.stringify(tree)) !== current.checkpoint) throw new Error('Checkout changed before invariant binding');
+    const paths = Object.keys(tree.files).filter(p => step.scope.some(scope => contains(scope,p)));
+    const risk = await invariantRisk({root},paths,{signal},{declarationsOnly:true});
+    if (!risk.some(row => row.path === args.path && row.obligations.includes(args.obligation)))
+      throw new Error('No such invariant obligation for this scoped path');
+    const entry = {name:`${id} ${args.obligation} ${args.path}`, type:'invariant', milestones:[id], cwd:suite.cwd,
+      scope:[args.path], argv:[...suite.argvPrefix,args.node], requirement:args.reason.trim(),
+      invariants:[args.node], obligations:{[args.obligation]:args.node}};
+    await bindCatalogInvariant(current, entry, tree);
+    await saveDurable(state(directory), current);
+    return {campaign:current.id, directory, active:!!active, milestone:id, check:entry.name, node:args.node};
+  });
+}

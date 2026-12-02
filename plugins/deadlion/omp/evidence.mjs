@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ export function verificationContext(task) {
     candidate: task.candidate, contract: task.contract, semantic: task.semantic ?? {}, experiment: task.experiment,
     mode:task.mode, baselineReceipt:task.baselineReceipt, designIssue:task.designIssue,
     plan:task.refactor?.planHash, eligibleChecks:task.refactor?.eligibleChecks,
+    annotationRecovery:task.refactor?.annotationRecovery,
     refactorFinal:task.refactorFinal, baselineCapture:task.baselineCapture,
     mission: task.refactor?.campaign ?? task.missionId ?? task.id, milestone: task.refactor?.id }));
 }
@@ -143,6 +144,8 @@ export async function openTask(ctx, prompt) {
   const policy = await selectPolicy(baseline.root, approvedPolicy);
   const modes = ["Standard", "Performance", "Research", "Evolution"];
   validatePolicy(policy, modes, baseline.files);
+  if (policyFile && policy.autonomousPlanChecks && (await realpath(policyFile)).startsWith(baseline.root + "/"))
+    throw new Error("An unattended campaign grant must come from outside the project checkout");
   const route = classify(prompt, policy, Boolean(process.env.DL_PERF_CONTRACT));
   const { intent: kind, mode } = route;
   const contracts = Object.keys(baseline.files).filter(p => /^\.performance\/.*\/contract\.json$/.test(p));
@@ -243,6 +246,13 @@ export function validatePolicy(policy, modes, files) {
     throw new Error("isolatedCheckout must name the operator-owned absolute checkout path");
   if (policy.mode && !modes.includes(policy.mode)) throw new Error("invalid engineering mode");
   const argv = a => Array.isArray(a) && a.length && a.every(s => typeof s === "string" && s.length);
+  if (policy.autonomousPlanChecks !== undefined) {
+    const g = policy.autonomousPlanChecks;
+    if (!g || typeof g.root !== "string" || !g.root.startsWith("/") || !scopeList([g.plan]) ||
+        !g.plan.endsWith(".md") || Object.keys(g).some(k => !["root","plan","scripts"].includes(k)) ||
+        g.scripts !== undefined && (!Array.isArray(g.scripts) || !g.scripts.every(argv)))
+      throw new Error("autonomousPlanChecks requires a checkout root, an exact Markdown plan path and optional script argv arrays");
+  }
   if (policy.tests && !argv(policy.tests)) throw new Error("tests must be argv");
   if (policy.checks && (!Array.isArray(policy.checks) || !policy.checks.every(c => c?.name && argv(c.argv))))
     throw new Error("plan checks require names and executable argv");

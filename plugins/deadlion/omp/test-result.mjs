@@ -9,9 +9,17 @@ export function testResult(argv, output, requireCount = false) {
   if (command === "cargo") return cargoSummary(text);
   if (command === "go" && argv.includes("-json")) return goSummary(text);
   if (/^# (?:tests|pass) \d+/m.test(text)) return tapSummary(text);
-  if (!requireCount && !pytest && command !== "cargo" && !/\bTests(?: run)?:/.test(text) && command !== "go")
+  if (pytest) return selectedPytestSummary(text,argv,requireCount);
+  if (!requireCount && !/\bTests(?: run)?:/.test(text) && command !== "go")
     return { source: "operator-attested", incomplete: false };
-  return pytest ? pytestSummary(text) : runnerSummary(text);
+  return runnerSummary(text);
+}
+
+function selectedPytestSummary(text,argv,requireCount) {
+  const select=argv.indexOf("-k");
+  if (requireCount === "catalog" && select>=0 && argv[select+1])
+    return pytestSummary(text.replace(/\b\d+ deselected\b/g, ""));
+  return pytestSummary(text);
 }
 
 function pytestSummary(text) {

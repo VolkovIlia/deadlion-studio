@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { reconsiderDeferredLocked } from "./deferred-inputs.mjs";
 import { planSource } from "./refactor-plan.mjs";
+import { recoverAnnotations } from "./plan-annotations.mjs";
 import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
 import { campaignAuthorized, campaignWorkspace, checkpoint, loadReservedTask, optional, ownerAlive,
   readyMilestones, reservation, state, withCampaignLock } from "./refactor-state.mjs";
@@ -39,7 +40,7 @@ function legacyOwner(ctx, current, task, active) {
   return task.refactor.session === session || active?.task === task.id && active.id === task.refactor.id && active.session === session;
 }
 
-async function planProblem(current) {
+async function planProblem(current, recover) {
   if (digest(JSON.stringify(current.steps)) !== current.planHash)
     throw new Error("Registered milestone graph does not match its fingerprint");
   let spec;
@@ -48,8 +49,9 @@ async function planProblem(current) {
     const reason = error.code === "ENOENT" ? "file missing" : error.message;
     return `Registered plan ${current.path} is unavailable or invalid: ${reason}`;
   }
-  if (spec.planHash !== current.planHash || spec.text !== current.text)
-    return `Working plan ${current.path} differs from registered revision ${current.revision}: ${planDelta(current.steps, spec.steps)}`;
+  if (spec.planHash === current.planHash && spec.text === current.text) return;
+  if (recover && await recover(spec)) return;
+  return `Working plan ${current.path} differs from registered revision ${current.revision}: ${planDelta(current.steps, spec.steps)}`;
 }
 
 function planDelta(before, after) {
@@ -78,8 +80,14 @@ function obsoleteReservation(current, active) {
     current.milestones?.[active.id] === "DEFERRED" && current.blockers?.[active.id]?.task === active.task;
 }
 
-async function reserved(ctx, current, directory, input, active) {
+async function reserved(ctx, current, directory, input, active, repair, signal) {
   const session = ctx.sessionManager?.getSessionId();
+  const problem=await reservationProblem(current,active,input,session);
+  if(problem)return problem;
+  return reservedPlan(ctx,current,directory,input,active,repair,signal);
+}
+
+async function reservationProblem(current,active,input,session) {
   const live = await ownerAlive(active.owner);
   if (!session || active.session !== session || live && active.owner.pid !== process.pid)
     return { ...stop("foreign", `Milestone ${active.id} is reserved by another OMP session or process.`,
@@ -90,13 +98,20 @@ async function reserved(ctx, current, directory, input, active) {
     return { ...stop("obsolete", `Reservation for ${active.id} outlived the recorded attempt.`, recover), milestone: active.id };
   if (current.results[active.id]) return corrupt("reserved milestone has a result from another attempt");
   if (current.status !== "ACTIVE") return stop("waiting", "Campaign is " + current.status, "/deadlion refactor resume");
-  const planIssue = await planProblem(current);
-  if (planIssue) return stop("diverged", planIssue, "Review the working plan against its registered revision.");
   if (input?.refactor && input.id !== active.task && !alreadyReleased(current, input))
     return corrupt("reservation does not match the selected attempt");
+}
+
+async function reservedPlan(ctx,current,directory,input,active,repair,signal) {
   const task = input?.id === active.task && input.refactor ? input :
     await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
-  return validateReserved(ctx, current, directory, active, task);
+  const valid = validateReserved(ctx, current, directory, active, task);
+  if (valid.kind !== "active") return valid;
+  const owned = campaignAuthorized(ctx, current) || legacyOwner(ctx, current, task, active) || !task.autonomous;
+  const canRepair = repair && owned && (!task.refactor.session || task.refactor.session === active.session);
+  const issue = await planProblem(current, canRepair && (spec => recoverAnnotations(current, task, active, spec, signal)));
+  if (issue) return stop("diverged", issue, "Review the working plan against its registered revision.");
+  return valid;
 }
 
 function validateReserved(ctx, current, directory, active, task) {
@@ -146,7 +161,8 @@ async function released(ctx, current, directory, input, authorized, signal, reco
   const proof = await campaignPreflight(current, directory, ready, checkout.tree, signal);
   const first = proof.eligible[0];
   if (!first && proof.missing.length)
-    return { ...stop("waiting", proof.missing.join("\n"), proof.action), milestone: ready[0].id };
+    return { ...stop("waiting", proof.missing.join("\n"), proof.action), milestone: ready[0].id,
+      ...(authorized && proof.bindable && {bindable:proof.bindable}) };
   const finished = Object.keys(current.steps).every(id => Object.hasOwn(current.results, id));
   if (!first && !finished) return waiting(current, input?.refactor?.id, directory);
   if (!authorized) return { ...stop("waiting", "This session has no authorization to run the campaign.", run), milestone: first?.id };
@@ -165,12 +181,12 @@ async function validateFinal(ctx, current, task, finished) {
   return { kind: "active", task };
 }
 
-export async function classifyCampaign(ctx, input, signal, { reconsider = true } = {}) {
+export async function classifyCampaign(ctx, input, signal, { reconsider = true, repairAnnotations = reconsider } = {}) {
   const ref = reference(input);
   if (!ref && !(input?.baselineCapture && input.git && input.cwd === ctx.cwd)) return;
   try {
     const workspace = await campaignWorkspace(ctx.cwd);
-    return await classifyInWorkspace(workspace, ctx, input, ref, signal, reconsider);
+    return await classifyInWorkspace(workspace, ctx, input, ref, signal, { reconsider, repairAnnotations });
   } catch (error) {
     if (signal?.aborted) throw error;
     const reason = error.code === "ENOENT" ? "missing campaign evidence" : error.message;
@@ -178,7 +194,7 @@ export async function classifyCampaign(ctx, input, signal, { reconsider = true }
   }
 }
 
-async function classifyInWorkspace({ directory, root }, ctx, input, ref, signal, reconsider) {
+async function classifyInWorkspace({ directory, root }, ctx, input, ref, signal, options) {
   if (ref && ref.directory !== directory) return { ...stop("obsolete", "Campaign belongs to a different checkout."), campaign: ref.campaign, directory: ref.directory };
   return withCampaignLock(directory, async () => {
     const current = await optional(state(directory));
@@ -189,7 +205,7 @@ async function classifyInWorkspace({ directory, root }, ctx, input, ref, signal,
     const explicit = ref === input && ref.revision !== undefined;
     if (explicit && staleSelection(current, ref))
       return { ...stop("obsolete", "Explicit campaign selection is stale; review the current revision.", run), campaign: current.id, directory };
-    return classifyLocked(ctx, current, directory, input, ref, signal, reconsider, explicit);
+    return classifyLocked(ctx, current, directory, input, ref, signal, options, explicit);
   });
 }
 
@@ -201,13 +217,13 @@ async function baselineReference(current, directory, root, task) {
   return { campaign: current.id, directory };
 }
 
-async function classifyLocked(ctx, current, directory, input, ref, signal, reconsider, explicit) {
+async function classifyLocked(ctx, current, directory, input, ref, signal, { reconsider, repairAnnotations }, explicit) {
     const advance = reconsider && !explicit;
     const active = await optional(reservation(directory));
     const implied = legacyOwner(ctx, current, input, active);
     const authorized = campaignAuthorized(ctx, current) || implied;
     const common = { ...selection(current, directory), authorized, milestone: ref.id };
-    const result = active ? await reserved(ctx, current, directory, input, active) :
+    const result = active ? await reserved(ctx, current, directory, input, active, repairAnnotations && !explicit, signal) :
       await released(ctx, current, directory, input, authorized, signal, advance);
     if (explicit && changedHandoff(ref, result))
       return { ...common, ...stop("obsolete", "Selected milestone is no longer the ready handoff.", run) };

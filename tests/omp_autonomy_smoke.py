@@ -199,7 +199,7 @@ def empty_run(source, env, inst, server, skipped):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    cases = ['discovery', 'campaign', 'none', 'scope', 'invariant', 'skip', 'zero', 'operation', 'piano']
+    cases = ['discovery', 'campaign', 'delegated', 'delegated_resume', 'standing', 'none', 'scope', 'invariant', 'skip', 'zero', 'operation', 'piano']
     parser.add_argument('cases', nargs='*', help='run only the named boundary cases')
     parser.add_argument('--campaign-root', type=Path,
                         help='retain the isolated campaign and evidence.json in this empty directory')
@@ -215,34 +215,42 @@ def main():
     with HTTPServer(('127.0.0.1', 0), Transport) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         server.steps, server.context, server.calls, server.contracts = {}, [], 0, False
-        for case in selected:
-            if case == 'piano':
-                from omp_frozen_baseline_smoke import run_frozen_controls
-                run_frozen_controls()
-                continue
-            retained = case == 'campaign' and args.campaign_root
-            scratch = nullcontext(retained) if retained else tempfile.TemporaryDirectory(
-                prefix='deadlion-autonomy-', dir=os.environ.get('TMPDIR', '/var/tmp'))
-            with scratch as tmp:
-                source, env, inst = installed(Path(tmp), server)
-                if case == 'discovery':
-                    components(source)
-                    discovery(source, env)
-                    unchanged = run(inst, source, env, server, {0: VERIFY}, 'Implement the backend change.')
-                    report = unchanged['report']
-                    assert unchanged['state'] != 'VERIFIED' and report['receiptScope']['kind'] == 'UNCHANGED_CHECKOUT', unchanged
-                    assert report['executedRequiredChecks'] == 0 and load(report['receipt'])['policySource'] == 'none'
-                    assert not Path(env['HOME'], 'invocations').exists()
-                elif case == 'campaign':
-                    campaign(source, env, inst, server)
-                elif case in {'none', 'scope', 'invariant'}:
-                    preflight(source, env, inst, server, case)
-                elif case in {'skip', 'zero'}:
-                    empty_run(source, env, inst, server, case == 'skip')
-                else:
-                    from omp_autonomy_operations import operation
-                    operation(source, env, server)
-                print('PASSED autonomy ' + case, flush=True)
+        run_cases(selected, args.campaign_root, server)
+
+
+def run_cases(selected, campaign_root, server):
+    from omp_delegated_campaign import delegated
+    from omp_delegated_resume import delegated_resume
+    from omp_standing_campaign import standing
+    campaigns = {fn.__name__: fn for fn in (campaign, delegated, delegated_resume, standing)}
+    for case in selected:
+        if case == 'piano':
+            from omp_frozen_baseline_smoke import run_frozen_controls
+            run_frozen_controls()
+            continue
+        retained = case == 'campaign' and campaign_root
+        scratch = nullcontext(retained) if retained else tempfile.TemporaryDirectory(
+            prefix='deadlion-autonomy-', dir=os.environ.get('TMPDIR', '/var/tmp'))
+        with scratch as tmp:
+            source, env, inst = installed(Path(tmp), server)
+            if case in campaigns:
+                campaigns[case](source, env, inst, server)
+            elif case == 'discovery':
+                components(source)
+                discovery(source, env)
+                unchanged = run(inst, source, env, server, {0: VERIFY}, 'Implement the backend change.')
+                report = unchanged['report']
+                assert unchanged['state'] != 'VERIFIED' and report['receiptScope']['kind'] == 'UNCHANGED_CHECKOUT', unchanged
+                assert report['executedRequiredChecks'] == 0 and load(report['receipt'])['policySource'] == 'none'
+                assert not Path(env['HOME'], 'invocations').exists()
+            elif case in {'none', 'scope', 'invariant'}:
+                preflight(source, env, inst, server, case)
+            elif case in {'skip', 'zero'}:
+                empty_run(source, env, inst, server, case == 'skip')
+            else:
+                from omp_autonomy_operations import operation
+                operation(source, env, server)
+            print('PASSED autonomy ' + case, flush=True)
 
 
 if __name__ == '__main__':

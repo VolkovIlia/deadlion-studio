@@ -1,8 +1,10 @@
-import { digest, inventory, persist } from "./evidence.mjs";
+import { digest, inventory, persist, snapshot } from "./evidence.mjs";
+import { baseCampaignPolicy, catalogForSteps, catalogRevision } from "./campaign-check-catalog.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 export function campaignPolicyHash(current) {
+  if (current.checkCatalog) return digest(JSON.stringify([current.artifactPolicy,current.checkCatalog]));
   return current.artifactPolicy ? digest(JSON.stringify(current.artifactPolicy)) : null;
 }
 
@@ -37,7 +39,7 @@ export function invalidatePolicyEvidence(task) {
   // Do not change the original baseline or erase prior receipt files.
   delete task.baselineReceipt;
   task.state="INCOMPLETE";
-  task.last={status:"NOT VERIFIED",reason:"New artifact checks require verification in this same task"};
+  task.last={status:"NOT VERIFIED",reason:"The approved checks require fresh verification in this task"};
   for(const item of Object.values(task.semantic??{})){
     if(item.status==="FAIL")item.required=true;
     delete item.sourceHash;
@@ -45,11 +47,78 @@ export function invalidatePolicyEvidence(task) {
   delete task.semgrep;
 }
 
-export async function synchronizeCampaignPolicy(task,current) {
-  const revisions=pendingRevisions(task,current);
-  if (!revisions.length) return;
-  const final=revisions.at(-1).after;
+export async function synchronizeCampaignPolicy(task,current,id=task.refactor?.id,tree,requireArtifacts=false) {
+  const base=baseCampaignPolicy(task);
+  const revisions=pendingRevisions({policy:base},current);
+  const grant=catalogRevision(current);
+  if (!grant && !revisions.length && !task.catalogRevision) return;
+  const latest=revisions.at(-1)?.after??base;
+  let final=latest;
+  if (grant) {
+    const selection=await taskChecks(task,current,id,tree,requireArtifacts);
+    final=projectGrant(task,current,latest,selection);
+    if (!revisions.length && same(final,task.policy) && task.catalogRevision===current.checkCatalog.challenge) {
+      if (promoteOwner(task,current)) await persist(task);
+      return;
+    }
+  } else if (task.catalogRevision) throw new Error("Bound campaign grant was removed");
   const observed=await inventory(task.root,final);
+  validateRevisedInputs(task,revisions,observed);
+  if (grant) recordGrant(task,current,latest,final);
+  task.policy=final;
+  task.tools={...observed,integration:task.tools.integration};
+  task.policySource="operator-approved campaign additions";
+  const seen=new Set((task.policyRevisions??[]).map(row=>row.challenge));
+  task.policyRevisions=[...task.policyRevisions??[],...revisions.filter(row=>!seen.has(row.challenge))];
+  invalidatePolicyEvidence(task);
+  await persist(task);
+}
+
+async function taskChecks(task,current,id,tree,requireArtifacts) {
+  const steps=id ? [current.steps[id]] : task.refactorFinal ? Object.values(current.steps) : [];
+  return catalogForSteps(current,steps,tree??await snapshot(task.root),requireArtifacts);
+}
+
+export async function observeCampaignPolicy(task,current,observed) {
+  const revisions=pendingRevisions(task,current);
+  if (!revisions.length) return {policy:task.policy,observed};
+  const policy=revisions.at(-1).after;
+  observed=await inventory(task.root,policy);
+  validateRevisedInputs(task,revisions,observed);
+  return {policy,observed};
+}
+
+function projectGrant(task,current,base,{checks,missing}) {
+  const approved=current.artifactPolicy?.revisions.at(-1)?.after;
+  if (approved ? !same(base,approved) : digest(JSON.stringify(base))!==current.checkCatalog.revision.policyHash)
+    throw new Error("Campaign base policy differs from the catalog grant");
+  if (missing.length) throw new Error(missing.map(row=>row.reason).join("; "));
+  if (task.catalogRevision) {
+    const previous=task.policy.checks?.filter(c=>c.campaignCatalog)??[];
+    if (task.catalogRevision!==current.checkCatalog.challenge || !same(previous,checks.slice(0,previous.length)) ||
+        digest(JSON.stringify(previous))!==task.catalogSelection)
+      throw new Error("Bound campaign catalog selection changed");
+  }
+  return {...base,...(checks.length && {checks:[...base.checks??[],...checks]}),
+    campaignGrant:current.checkCatalog.challenge,campaignBindings:current.checkCatalog.bindingHash};
+}
+
+function promoteOwner(task,current) {
+  if (task.autonomous || current.selection?.kind!=="run" || !task.refactor?.session ||
+      task.refactor.session!==current.selection.session) return false;
+  task.autonomous=true;
+  return true;
+}
+
+function recordGrant(task,current,base,final) {
+  task.catalogHadChecks=Object.hasOwn(base,"checks");
+  task.catalogRevision=current.checkCatalog.challenge;
+  task.catalogBindings=current.checkCatalog.bindingHash;
+  task.catalogSelection=digest(JSON.stringify(final.checks?.filter(c=>c.campaignCatalog)??[]));
+  promoteOwner(task,current);
+}
+
+function validateRevisedInputs(task,revisions,observed) {
   const old=task.tools;
   if (!same(pinnedInputs(old).tools,pinnedInputs(observed).tools) || old.core!==observed.core)
     throw new Error("Requalify existing verifier inputs before applying campaign policy");
@@ -57,6 +126,11 @@ export async function synchronizeCampaignPolicy(task,current) {
     if (!same(value,observed.inputs?.[path]))
       throw new Error("Existing approved input changed: "+path);
   for (const revision of revisions) {
+    validateArtifactRevision(task,revision,observed);
+  }
+}
+
+function validateArtifactRevision(task,revision,observed) {
     for (const [path,value] of Object.entries(revision.afterTools.inputs??{})) {
       if (!same(value,revision.beforeTools.inputs?.[path]) && !same(value,observed.inputs?.[path]))
         throw new Error("Approved campaign artifact input changed: "+path);
@@ -68,12 +142,4 @@ export async function synchronizeCampaignPolicy(task,current) {
       if (!row?.path || !same(revision.afterTools.inputs?.[row.path],observed.inputs?.[row.path]))
         throw new Error("Approved campaign artifact executable changed: "+check.name);
     }
-  }
-  task.policy=final;
-  task.tools={...observed,integration:old.integration};
-  task.policySource="operator-approved campaign additions";
-  const seen=new Set((task.policyRevisions??[]).map(row=>row.challenge));
-  task.policyRevisions=[...task.policyRevisions??[],...revisions.filter(row=>!seen.has(row.challenge))];
-  invalidatePolicyEvidence(task);
-  await persist(task);
 }

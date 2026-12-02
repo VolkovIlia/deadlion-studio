@@ -10,6 +10,7 @@ import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
 import { adoptTechnicalPlan } from "./refactor-plan.mjs";
 import { advanceMission, continueAfterFailure, startMission } from "./mission.mjs";
+import { automateCampaign, bindInvariant } from "./campaign-automation.mjs";
 import { completeMilestone } from "./refactor.mjs";
 import { recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
@@ -195,14 +196,27 @@ export function registerVerifier(pi, controller) {
   const running = new WeakSet();
   pi.registerTool({
     name: "deadlion_verify", label: "Deadlion verification",
-    description: "Run engineering checks. import_receipt attaches scoped test evidence from another run in the same checkout and verifies the active task. Start a campaign with action campaign and a project-relative Markdown plan path (path, or plan as an alias). verify advances a passing milestone, defer selects independent work, replan adds prerequisites, characterize_imports prepares a native import test check, and operation starts, polls, collects or cancels an approved long measurement (op, id).",
-    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "characterize_imports", "operation"]).optional(),
+    description: "Verify the current bytes. campaign starts a scoped DAG from a plan; replan adds prerequisites; defer selects independent work. plan_checks previews the registered plan commands without authorizing them. In a delegated campaign bind_invariant attaches an existing named pytest node using milestone, path, obligation, node and reason, then resumes eligible work. import_receipt attaches independently verified evidence; characterize_imports groups import checks; operation starts, polls, collects or cancels a long verifier job.",
+    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation"]).optional(),
       op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
+      milestone: pi.zod.string().optional(), obligation: pi.zod.string().optional(), node: pi.zod.string().optional(),
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
     async execute(_id, args, signal, _update, ctx) {
       if (ctx.agent.kind === "sub") throw new Error("The main session owns verification.");
-      const task = await controller.taskFor(ctx);
+      if (args?.action === "plan_checks") return result(await automateCampaign(ctx, {}, signal));
+      const verify = !signal?.aborted && (!args?.action || ["verify", "import_receipt"].includes(args.action) ||
+        args.action === "operation" && args.op === "start");
+      const task = await controller.taskFor(ctx, "", false, false, verify);
+      if (args?.action === "bind_invariant") {
+        const view = controller.campaigns.get(controller.session(ctx));
+        if (activeOperation(task) || operatorWait(task) || task && running.has(task) || view && view.decision.kind !== "waiting")
+          throw new Error("Cannot change an invariant binding while verification or checkout recovery is pending");
+        const bound = await bindInvariant(ctx, task?.refactor ?? view?.reference, args, signal);
+        const next = bound.active ? "Run deadlion_verify on the same milestone." :
+          await advanceMission(controller, bound, ctx, "Bound named invariant "+bound.check, signal);
+        return result({status:"NOT VERIFIED", ...bound, next});
+      }
       if (!task) {
         const view = controller.campaigns?.get(controller.session(ctx));
         if (view) return result({state:"WAITING",status:"NOT VERIFIED",mission:view.decision.campaign,reason:view.text,next:view.decision.action});

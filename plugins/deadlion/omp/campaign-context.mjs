@@ -22,10 +22,10 @@ export async function showCampaign(ctx, view) {
 }
 
 // History is a locator. Only the locked classifier and checked handoff grant ownership.
-export async function selectCampaign(controller, ctx, input, advance, signal) {
+export async function selectCampaign(controller, ctx, input, advance, signal, repairAnnotations = advance) {
   const key = controller.session(ctx);
   let d;
-  try { d = await classifyCampaign(ctx, input, signal, { reconsider: advance }); }
+  try { d = await classifyCampaign(ctx, input, signal, { reconsider: advance, repairAnnotations }); }
   catch (error) {
     d = { kind: 'corrupt', campaign: input.refactor?.campaign ?? input.missionId ?? input.campaign,
       reason: error.message, action: '/deadlion refactor status' };

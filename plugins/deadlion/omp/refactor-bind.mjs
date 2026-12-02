@@ -79,10 +79,12 @@ async function bind(ctx, request) {
     try {
       task.autonomous = request.autonomous;
       if (task.baselineHash !== selected.source) throw new Error("Milestone checkout changed during task initialization");
-      await bindInputs(task, selected.origin, current, request.id);
+      await bindInputs(task, selected.origin, current, request.id, tree);
       await saveBase(task, current, selected, tree, request.id);
       ensureStructuralBudget(task, request.signal);
       await save(join(task.directory, "structural-baseline.json"), structure);
+      if (!tree.files[current.path] && (await planSource(task.root, current.path)).text !== current.text)
+        throw new Error("Ignored plan changed during milestone handoff");
       await reserve(ctx, directory, current, task, request.id);
       return task;
     } catch (error) {
@@ -107,11 +109,16 @@ async function chargeCapture(selected) {
   });
 }
 
-async function bindInputs(task, origin, current, id) {
+async function bindInputs(task, origin, current, id, tree) {
   if (origin.policyHash !== task.policyHash || JSON.stringify(current.artifactPolicy?.initial ?? origin.policy) !== JSON.stringify(task.policy))
     throw new Error("Campaign engineering policy changed");
   Object.assign(task, current.execution);
-  await synchronizeCampaignPolicy(task, current);
+  if (current.checkCatalog) {
+    for (const path of origin.tools.protected??[])
+      if (JSON.stringify(origin.tools.inputs[path])!==JSON.stringify(task.tools.inputs[path]))
+        throw new Error("Original protected verification input changed: "+path);
+  }
+  await synchronizeCampaignPolicy(task, current, id, tree);
   validateCheckSchedule(task.policy, current.steps);
   const missing = unresolvedConstraints(current.steps[id], task);
   if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));

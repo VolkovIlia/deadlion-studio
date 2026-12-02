@@ -13,7 +13,8 @@ export async function loadTask(controller, ctx, request) {
   const [transition, milestone] = selection?.split(' ') ?? [];
   if (transition === 'recover') return controller.resumeReserved(ctx, milestone);
   const view = controller.campaigns.get(controller.session(ctx));
-  if (view && !newRequest && !existingOnly) return;
+  const verify = request.verify && (!view || view.decision.kind === 'diverged');
+  if (view && !newRequest && !existingOnly && !verify) return;
   let task = await prior ?? view?.reference ?? await restoreTask(ctx, taskEntry, { allowMoved: newRequest && ctx.mode === 'tui' });
   if (foreignOperation(task, ctx.sessionManager?.getSessionId()))
     throw Object.assign(new Error("Open the owning session for this verification operation"), {checkoutConflict:true});
@@ -22,8 +23,10 @@ export async function loadTask(controller, ctx, request) {
     controller.release(ctx, task);
     return child;
   }
-  if ((newRequest || existingOnly || !prior) && (task?.refactor || task?.refactorFinal || task?.baselineCapture || task?.campaign || expected)) {
-    const replay = await selectCampaign(controller, ctx, expected ?? task, (newRequest && !milestone) || !!expected, controller.signal(ctx));
+  if ((newRequest || existingOnly || !prior || verify && task?.refactor) &&
+      (task?.refactor || task?.refactorFinal || task?.baselineCapture || task?.campaign || expected)) {
+    const advance = (newRequest && !milestone) || !!expected;
+    const replay = await selectCampaign(controller, ctx, expected ?? task, advance, controller.signal(ctx), advance || verify);
     const manual = transition === 'milestone' && ['waiting', 'ready'].includes(replay?.view?.decision.kind);
     if (replay?.next || expected || (replay?.view && !manual)) return replay?.task;
     if (replay) task = replay.task;
