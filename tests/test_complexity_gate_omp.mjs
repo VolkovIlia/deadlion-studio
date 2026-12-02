@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { openTask, read, validatePolicy } from "../plugins/deadlion/omp/evidence.mjs";
-import { verify, escalateAlgorithmic, algorithmicDisposition, algorithmicCoverage, strictSymbolicCoverage } from "../plugins/deadlion/omp/gate.mjs";
+import { verify, escalateAlgorithmic, algorithmicDisposition, algorithmicCoverage, strictSymbolicCoverage, bindInvariantEvidence } from "../plugins/deadlion/omp/gate.mjs";
+import { testResult } from "../plugins/deadlion/omp/test-result.mjs";
+import { capEvidence } from "../plugins/deadlion/omp/complexity-review.mjs";
 
 test("correct exponential Python candidate cannot pass Standard verification; linear repair can", async t => {
   const root = await mkdtemp(join(tmpdir(), "dl-complexity-gate-"));
@@ -231,7 +233,7 @@ function gridReview() {
     argv:["dl-perf-gate"],complexityReview:review};
   const cap={name:"bounds",type:"invariant",scope:["algo.py"],invariants:review.capInvariants,argv:["pytest","-q"]};
   const result={status:"PASS",coverage:{paths:["algo.py"]},data:{status:"VERIFIED",scaling}};
-  const evidence={name:"plan: bounds",status:"PASS",coverage:{type:"functional",paths:["algo.py"],
+  const evidence={name:"plan: bounds",status:"PASS",data:{code:0},coverage:{type:"functional",paths:["algo.py"],
     invariants:review.capInvariants,execution:{passedNames:review.capInvariants,passed:2,incomplete:false}}};
   return {task,step,cap,result,evidence,scaling};
 }
@@ -283,4 +285,30 @@ test("real gate accepts restricted memo proof but refuses exponential storage ev
   assert.equal(rejected.checks.find(c=>c.name==="functional tests")?.status,"PASS");
   assert.ok(rejected.checks.some(c=>c.name.startsWith("algorithmic disposition ")&&c.status==="NOT VERIFIED"&&c.risk?.growth.resource==="memory"));
   assert.notEqual(bad.status,"PASS");
+});
+
+
+test("approved cap tests use real named pytest evidence, not a count or quiet output",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"dl-runtime-cap-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const argv=["python3","-m","pytest","-vv","-p","no:cacheprovider","test_bounds.py"];
+  const invariants=["test_bounds.py::test_at_cap","test_bounds.py::test_above_cap"];
+  const step={name:"bounds",type:"invariant",scope:["algo.py"],invariants,argv};
+  const review={kind:"bounded-multi-axis",maxInputs:{n:8,m:8},reason:"operator review",
+    capCheck:step.name,capInvariants:invariants};
+  await writeFile(join(root,"algo.py"),"def f(n,m):\n if not 0<=n<=8 or not 0<=m<=8: raise ValueError('cap')\n return n*m\n");
+  await writeFile(join(root,"test_bounds.py"),
+    "import pytest\nfrom algo import f\ndef test_at_cap(): assert f(8,8)==64\n"+
+    "def test_above_cap():\n for args in [(9,8),(8,9)]:\n  with pytest.raises(ValueError): f(*args)\n");
+  const output=execFileSync(argv[0],argv.slice(1),{cwd:root,encoding:"utf8"});
+  const stats=testResult(argv,output,true);
+  assert.deepEqual(stats.passedNames,invariants,output);
+  const check={name:"plan: bounds",status:"PASS",data:{code:0}};
+  bindInvariantEvidence(check,step,stats);
+  assert.equal(check.status,"PASS");
+  assert.ok(capEvidence(review,["algo.py"],[check]));
+  const quiet=testResult(argv,"2 passed in 0.1s",true);
+  bindInvariantEvidence(check,step,quiet);
+  assert.equal(check.status,"NOT VERIFIED");
+  assert.equal(capEvidence(review,["algo.py"],[check]),false);
 });

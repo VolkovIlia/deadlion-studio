@@ -69,7 +69,7 @@ export function capEvidence(review, paths, checks) {
   if (!validMultiReview(review)) return false;
   return checks.some(c=>c.name==="plan: "+review.capCheck&&c.status==="PASS"&&
     c.coverage?.type==="functional"&&paths.every(p=>c.coverage.paths?.includes(p))&&
-    c.coverage.execution?.incomplete!==true&&review.capInvariants.every(name=>
+    c.data?.code===0&&c.coverage.execution?.passed>0&&c.coverage.execution?.incomplete===false&&review.capInvariants.every(name=>
       c.coverage.invariants?.includes(name)&&
       (c.coverage.execution?.passedNames??[]).filter(x=>x===name).length===1));
 }
