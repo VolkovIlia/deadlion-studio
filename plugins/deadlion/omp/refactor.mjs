@@ -17,6 +17,7 @@ import { applicationTarget, checkRestoreTemps, classifyCandidatePaths, loadCheck
 
 import { planSource, revisePlan } from "./refactor-plan.mjs";
 import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
+import { scheduledChecks, validateCheckSchedule, eligibleScheduledNames } from "./check-schedule.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
 
 const metricsHelper = fileURLToPath(new URL("structural.py", import.meta.url));
@@ -57,6 +58,7 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
   const { root, directory, current } = await activeRefactor(ctx.cwd);
   if (current) throw new Error("A refactoring baseline already exists. See /deadlion refactor report.");
   const spec = await planSource(root, plan);
+  validateCheckSchedule(task.policy, spec.steps);
   const { baseline, source, checkout, checkpointHash } = await initialCheckpoint(task, root, spec.path, autonomous);
   const structure = await captureStructure(task, signal).catch(async error => { await persist(task); throw error; });
   const architecture = await discover(root);
@@ -127,6 +129,7 @@ export async function bindMilestone(ctx, id, task, signal) {
     if (await optional(reservation(directory))) throw new Error("A milestone is reserved. Resume or recover it.");
     Object.assign(task, latest.execution);
     await synchronizeCampaignPolicy(task,latest);
+    validateCheckSchedule(task.policy, latest.steps);
     const missing = unresolvedConstraints(step, task);
     if (missing.length) throw new Error("Milestone constraints NOT VERIFIED: " + missing.join(", "));
     const structure = applied ? await read(join(pending.directory, "structural-baseline.json")) :
@@ -146,7 +149,8 @@ export async function bindMilestone(ctx, id, task, signal) {
     task.goal = latest.goal ?? task.goal;
     ensureStructuralBudget(task, signal);
     await save(join(task.directory, "structural-baseline.json"), structure);
-    const milestone = { directory, campaign: latest.id, id, step, planHash: latest.planHash };
+    const milestone = { directory, campaign: latest.id, id, step, planHash: latest.planHash,
+      ...(scheduledChecks(task.policy).length && {eligibleChecks: eligibleScheduledNames(task.policy, latest.steps, id, latest.results)}) };
     await save(join(task.directory, "task.json"), { ...task, refactor: milestone });
     await save(reservation(directory), { id, task: task.id, session: ctx.sessionManager?.getSessionId(),
       checkpoint: latest.checkpoint, status: "PAUSED" });
@@ -163,6 +167,27 @@ async function captureMilestoneStructure(task, current, directory, signal) {
       await save(state(directory), current);
     }
   }
+}
+
+// Validate the live reservation and approved DAG before any scheduled command
+// can execute, including resumed tasks created by an older plugin.
+export async function prepareMilestoneSchedule(task) {
+  if (!task.refactor || task.refactorFinal || !scheduledChecks(task.policy).length) return;
+  const milestone = task.refactor;
+  const current = await read(state(milestone.directory));
+  const spec = await planSource(task.root, current.path);
+  const active = await read(reservation(milestone.directory));
+  if (current.id !== milestone.campaign || current.status !== "ACTIVE" ||
+      current.planHash !== milestone.planHash || spec.planHash !== milestone.planHash ||
+      active.task !== task.id || active.id !== milestone.id || active.owner?.pid !== process.pid ||
+      current.checkpoint !== task.baselineHash || current.results[milestone.id] ||
+      JSON.stringify(current.steps[milestone.id]) !== JSON.stringify(milestone.step))
+    throw new Error("Cannot verify scheduled checks: milestone reservation or approved plan changed");
+  validateCheckSchedule(task.policy, current.steps);
+  const eligible = eligibleScheduledNames(task.policy, current.steps, milestone.id, current.results);
+  if (milestone.eligibleChecks && JSON.stringify(milestone.eligibleChecks) !== JSON.stringify(eligible))
+    throw new Error("Milestone check schedule changed since binding");
+  milestone.eligibleChecks = eligible;
 }
 
 export async function verifyMilestone(task, paths, checks, options, tree) {
@@ -224,6 +249,7 @@ export async function finalRefactorTask(ctx) {
   const final={...task,...current.execution,refactorFinal:directory,missionId:current.id,
     finalPlanHash:current.planHash,finalCheckpoint:current.checkpoint};
   await synchronizeCampaignPolicy(final,current);
+  validateCheckSchedule(final.policy, current.steps);
   return final;
 }
 

@@ -11,7 +11,8 @@ import { projectPolicy } from "./setup.mjs";
 import { analyze, gateFindings, regular, scalingSummary, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
-import { verifyMilestone } from "./refactor.mjs";
+import { verifyMilestone, prepareMilestoneSchedule } from "./refactor.mjs";
+import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks, publishFunctionalReceipt } from "./functional-receipts.mjs";
@@ -277,7 +278,7 @@ export async function verify(task, signal, budget = 20000, probe) {
     paths = source === task.baselineHash ? [] : changes(baseline, current);
     area = paths.length ? changedArea(paths, { ...baseline.files, ...current.files }) : [];
     observeRoute(task, paths, area);
-    const readOnly = !paths.length && task.route?.readOnly && !task.refactor;
+    const readOnly = !paths.length && task.route?.readOnly && !task.refactor && !task.refactorFinal && !task.baselineCapture;
     if (!readOnly) {
       await reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools });
       if (!checks.some(check => check.status === "BLOCKED")) {
@@ -438,6 +439,7 @@ export function invariantRequirement(risk, checks) {
 async function reviewChanges(task, { baseline, current, paths, area, source, checks, options, probe, run, tools }) {
   const files = await regular(task.root, paths);
   const sources = files.filter(supported);
+  await prepareMilestoneSchedule(task);
   await checkScope(task, baseline, current, paths, files, options, checks, run);
   if (checks.some(check => check.status === "BLOCKED")) return;
   await checkSemantics(task, files, source, checks, options, probe);
@@ -466,7 +468,8 @@ async function reviewChanges(task, { baseline, current, paths, area, source, che
 async function checkRequirements(task, area, { source, workspaceHash, checks, run, options, current, tools }) {
   const paths = area.map(row => row.path);
   const code = paths.filter(p => !documentation(p));
-  if (!code.length && (task.route?.readOnly || task.route?.intent === "documentation")) return;
+  if (!task.refactorFinal && !task.baselineCapture && !code.length &&
+      (task.route?.readOnly || task.route?.intent === "documentation")) return;
   await approvedCommands(task, checks, run, area);
   applyRustCompilerEvidence(checks);
   const performance = await checkContracts(task, paths, checks, run, current, tools, options);
@@ -688,7 +691,9 @@ function projectAlgorithmicMeasurement(task, checks, path) {
   return {status:"PASS",data:report,coverage};
 }
 
-function neededInMilestone(task, check, area) {
+export function neededInMilestone(task, check, area) {
+  if (!checkEligible(task, check)) return false;
+  if (task.refactorFinal) return true;
   const stage = task.refactor?.step;
   if (!stage || !check.scope || stage.checks.includes("plan: " + check.name)) return true;
   const targets = [...stage.scope, ...area.flatMap(row => row.interface ? row.affectedComponents : [row.path])];

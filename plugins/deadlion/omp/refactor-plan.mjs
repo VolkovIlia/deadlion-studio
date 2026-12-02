@@ -5,6 +5,7 @@ import { contains, scopeList } from "./coverage.mjs";
 import { changes, digest, read, save, snapshot } from "./evidence.mjs";
 import { checkpoint, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { executionSnapshot } from "./execution.mjs";
+import { validateCheckSchedule } from "./check-schedule.mjs";
 
 const entries = value => value.split(",").map(s => s.trim().replace(/^\x60|\x60$/g, "")).filter(s => s && s !== "—");
 
@@ -91,6 +92,10 @@ export async function revisePlan({ directory, root }, value) {
       if (JSON.stringify(spec.steps[id]) !== JSON.stringify(current.steps[id]))
         throw new Error("Keep verified milestones unchanged. Add a follow-up milestone for new requirements.");
     }
+    const global = await read(join(directory, "global.json"));
+    const origin = await read(join(global.baselineTask, "task.json"));
+    const policy = current.artifactPolicy?.revisions?.at(-1)?.after ?? origin.policy;
+    validateCheckSchedule(policy, spec.steps);
     const prior = await checkpoint(directory, current);
     const tree = await snapshot(root);
     if (changes(prior, tree).some(path => path !== current.path))
@@ -151,6 +156,7 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
     const proposed = { ...before, text, steps: parsePlan(text) };
     proposed.planHash = digest(JSON.stringify(proposed.steps));
     validateTechnicalRevision(current, proposed);
+    validateCheckSchedule(task.policy, proposed.steps);
     const prior = await checkpoint(directory, current);
     if (digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint || before.planHash !== current.planHash)
       throw new Error("Restore owned candidate changes to the last verified checkpoint before replanning");
