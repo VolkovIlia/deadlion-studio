@@ -51,8 +51,9 @@ export async function receiptFor(task, checks, area, source, workspaceHash, star
     failures: failures.map(c => ({ name:c.name, status:c.status, missing:c.missing?.slice(0, 8), restartRequired:c.restartRequired,
       requalification:c.requalification,
       reason:String(c.reason ?? c.output ?? c.data?.reason ?? "").slice(0, 360),
-      ...(c.data?.failureKind && {failureKind:c.data.failureKind, stage:c.data.stage,
+      ...(c.data?.failureKind && c.data.failureKind !== "TEST_ASSERTION" && {failureKind:c.data.failureKind, stage:c.data.stage,
         errno:c.data.errno, leg:c.data.leg}),
+      ...(stableInputs && c.failureKind === "TEST_ASSERTION" && {failureKind:c.failureKind}),
       ...(c.data?.status === "PERFORMANCE REGRESSION" && {measuredRegression:true}) })) };
 }
 

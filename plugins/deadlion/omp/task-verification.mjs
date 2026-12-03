@@ -12,7 +12,7 @@ import { adoptTechnicalPlan } from "./refactor-plan.mjs";
 import { advanceMission, continueAfterFailure, startMission } from "./mission.mjs";
 import { automateCampaign, bindInvariant } from "./campaign-automation.mjs";
 import { completeMilestone } from "./refactor.mjs";
-import { recoveryDecision } from "./recovery.mjs";
+import { implementationInstruction, recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
 import { activeOperation, cancelOperation, collectOperation, operationStatus, restoreCompletedOperation, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
@@ -271,8 +271,9 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
       if (status === "PASS" && task.refactor && task.autonomous) {
         next = await advanceVerified(controller, task, ctx, report, signal);
       }
-      const guidance = failures?.length ? "Resolve these checks and verify again, or continue independent work. " +
-        "Use import_receipt for a passing scoped run in this checkout. Use characterize_imports for import test grouping." : undefined;
+      const repair = status === "FAIL" && failures?.some(f => f.failureKind === "TEST_ASSERTION") && implementationInstruction(task);
+      const guidance = repair || (failures?.length ? "Resolve these checks and verify again, or continue independent work. " +
+        "Use import_receipt for a passing scoped run in this checkout. Use characterize_imports for import test grouping." : undefined);
       return result({ status, receipt, receiptScope, executedRequiredChecks, coveredPaths, uncoveredPaths, scaling,
         guidance, failures: failures?.slice(0, 5), receiptNotes, next });
     }
@@ -319,7 +320,9 @@ export async function verifierOperation(controller, task, ctx, args, signal, mis
   }
   if (op !== "collect") throw new Error("Unknown operation action");
   const report = await collectVerificationOperation(controller, task, args.id, signal, waitMs);
-  if (report.operation) return { ...report, next:`The controller will collect ${args.id} on the next lifecycle event; /deadlion operation status ${args.id}` };
+  if (report.operation) return { ...report, next:task.autonomous && (task.refactor || task.refactorFinal) ?
+    `The controller is collecting ${args.id} automatically. No operator action is needed.` :
+    `The controller will collect ${args.id} on the next lifecycle event; /deadlion operation status ${args.id}` };
   if (await pauseForOperator(task, report, ctx)) return operatorWait(task);
   if (report.purpose) return { ...report, next:"Baseline collected. Verify the candidate on the same task." };
   task.last = report;

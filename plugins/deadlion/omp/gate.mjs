@@ -21,7 +21,7 @@ import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
 import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
-import { regressionCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
+import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -474,7 +474,7 @@ async function checkRequirements(task, area, { source, workspaceHash, checks, ru
   const code = paths.filter(p => !documentation(p));
   if (!task.refactorFinal && !task.baselineCapture && !code.length &&
       (task.route?.readOnly || task.route?.intent === "documentation") && !hasMilestoneRequirements(task)) return;
-  await approvedCommands(task, checks, run, area, revisions, options);
+  await approvedCommands(task, checks, run, area, current, revisions, options);
   revisionDeficit(revisions,checks);
   applyRustCompilerEvidence(checks);
   const performance = await checkContracts(task, paths, checks, run, current, tools, options);
@@ -528,7 +528,7 @@ function functionalGap(area, checks) {
       missing.slice(0, 5).map(row => row.interface ? row.path + " [" + row.affectedComponents.join(", ") + "]" : row.path).join(", ") };
 }
 
-async function approvedCommands(task, checks, run, area, revisions, options) {
+async function approvedCommands(task, checks, run, area, current, revisions, options) {
   if (task.policy.profile) {
     const spec = task.policy.profile;
     const argv = [join(scripts, "dl-profile"), ...Object.entries(spec.max ?? {}).flatMap(([k,v]) => ["--max", k + "=" + v]),
@@ -545,8 +545,8 @@ async function approvedCommands(task, checks, run, area, revisions, options) {
     const cwd = resolve(task.root, step.cwd ?? ".");
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
     if (step.type === "algorithmic") continue;
-    const differential = await regressionCheck(task,step,revisions,options);
-    if (differential) checks.push(differential);
+    const pytest = await campaignPytestCheck(task,step,current,revisions,options);
+    if (pytest) checks.push(pytest);
     else await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
@@ -699,9 +699,10 @@ export function neededInMilestone(task, check, area) {
 function bindTestEvidence(check, step) {
   // Quiet project defaults can suppress the console summary despite complete native phase records.
   const revision = check.testRevision;
-  const stats = revision ? {source:"pytest phase report",passed:revision.green.executed,incomplete:false,
+  const stats = check.execution ?? (revision ? {source:"pytest phase report",passed:revision.green.executed,incomplete:false,
     passedNames:[...revision.original.nodes,...revision.green.nodes]} : testResult(step.argv, check.data.stdout + "\n" + check.data.stderr,
-    step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped));
+    step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped)));
+  delete check.execution; // Persist structured counts once, under coverage.execution.
   if (step.type === "invariant") return bindInvariantEvidence(check, step, stats);
   if (step.expectedSkipped) return bindExpectedSkipped(check, step, stats);
   if (step.verifiesSkipped) return bindIgnoredAudit(check, step, stats);
@@ -717,6 +718,7 @@ export function bindInvariantEvidence(check, step, stats) {
   check.coverage = { type: "functional", paths: step.scope ?? [], scopeBasis: "operator-attested",
     argv: step.argv, execution: stats, invariants: step.invariants,
     ...(step.obligations && { obligations: step.obligations }) };
+  if (check.status !== "PASS" && stats.source === "pytest phase report") return;
   const verified = (step.invariants ?? []).every(name =>
     (stats.passedNames ?? []).filter(item => item === name).length === 1);
   if (check.status === "PASS" && stats.passed > 0 && !stats.incomplete && verified) return;

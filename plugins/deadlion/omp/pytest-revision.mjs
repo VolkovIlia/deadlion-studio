@@ -45,22 +45,46 @@ function parseRows(rows) {
   });
 }
 
+const validItem=row=>row && typeof row.definition==='string' && row.definition &&
+  row.phases && typeof row.phases==='object' && !Array.isArray(row.phases) &&
+  Object.entries(row.phases).every(([phase,outcome])=>['setup','call','teardown'].includes(phase) &&
+    ['passed','skipped','failed'].includes(outcome));
+
+function validReport(report,code){
+  return report?.version===1 && report.exit===code && report.items && typeof report.items==='object' &&
+    !Array.isArray(report.items) && Array.isArray(report.deselected);
+}
+
 function reportItems(result,variant,added) {
   const report = result?.pytestReport;
-  if (!report || report.version !== 1 || report.exit !== result.code || !report.items ||
-      typeof report.items !== 'object' || Array.isArray(report.items) || !Array.isArray(report.deselected))
-    throw new Error(`${variant}: no complete structured pytest report`);
+  if (!validReport(report,result?.code))
+    throw new Error(`${variant}: no complete structured pytest report (exit ${result?.code}); inspect runner diagnostics`);
   if (report.rejected) throw new Error(`${variant}: ${report.rejected}`);
-  if (report.deselected.some(name=>added.has(name)))
+  if (added && report.marked) throw new Error(`${variant}: skip/xfail marker: ${report.marked}`);
+  if (added && report.deselected.some(name=>added.has(name)))
     throw new Error(`${variant}: approved selection excludes added test cases`);
   const items = new Map(Object.entries(report.items));
   if (!items.size) throw new Error(`${variant}: no selected pytest nodes`);
+  for(const [id,row] of items)
+    if(!id || !validItem(row))throw new Error(`${variant}: invalid structured pytest item`);
   return items;
 }
 
+function failedCall(items,code){
+  if(code!==1)return;
+  for(const {phases:p,failedCall,definition} of items.values())
+    if(failedCall===true && p?.setup==='passed' && p.call==='failed' && p.teardown==='passed')
+      return definition;
+}
+
+const complete=p=>p.setup==='passed' && p.call==='passed' && p.teardown==='passed';
+
 function passedRun(items,code,variant) {
+  const failed=failedCall(items,code);
+  if(failed)throw Object.assign(new Error(`${variant}: test call failed: ${failed}`),
+    {status:'FAIL',failureKind:'TEST_ASSERTION'});
   for (const [id,{phases:p}] of items) {
-    if (p?.setup !== 'passed' || p.call !== 'passed' || p.teardown !== 'passed')
+    if (!complete(p))
       throw Object.assign(new Error(`${variant}: ${id} did not pass setup, call and teardown`),
         {status:Object.values(p ?? {}).includes('failed') ? 'FAIL' : 'NOT VERIFIED'});
   }
@@ -103,6 +127,24 @@ function addedCases(original,revised,added) {
   return nodes;
 }
 
+export function candidateEvidence(result,step){
+  const {code,stdout,stderr}=result;
+  const data={code,stdout,stderr};
+  let items;
+  try {
+    items=reportItems(result,'candidate');
+    if(result.pytestReport.deselected.length && !(step.requireTestCount==='catalog' && step.argv.includes('-k')))
+      throw new Error('candidate: unexpected deselected pytest nodes');
+    passedRun(items,code,'candidate');
+    return {status:'PASS',data,execution:{source:'pytest phase report',passed:items.size,incomplete:false,passedNames:[...items.keys()]}};
+  } catch(error){
+    const passedNames=[];
+    if(items)for(const [id,{phases}] of items)if(complete(phases))passedNames.push(id);
+    const execution={source:'pytest phase report',passed:passedNames.length,incomplete:true,passedNames};
+    return {status:error.status??'NOT VERIFIED',reason:error.message,failureKind:error.failureKind,data,execution};
+  }
+}
+
 export async function provePytestRevision({step,tests,before,after,run}) {
   const evidence = {};
   let last, phase;
@@ -133,6 +175,6 @@ export async function provePytestRevision({step,tests,before,after,run}) {
     return {status:'PASS',data:{code,stdout,stderr},...evidence};
   } catch (error) {
     const data=last && {code:last.code,stdout:last.stdout,stderr:last.stderr};
-    return {status:error.status === 'FAIL' ? 'FAIL' : 'NOT VERIFIED',reason:error.message,phase,data,...evidence};
+    return {status:error.status === 'FAIL' ? 'FAIL' : 'NOT VERIFIED',reason:error.message,failureKind:error.failureKind,phase,data,...evidence};
   }
 }

@@ -18,7 +18,7 @@ import { authorizeRefactorTool, createBoundMilestone, completeMilestone, milesto
 import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
 import { acknowledgeCheckout, interrupted, movedCheckout, observeVerifiedCommit, outcome, recordVerdict, rejectPrompt, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
-import { dispatchRecovery, recoveryContext } from "./recovery.mjs";
+import { dispatchRecovery, handoffDetails, recoveryContext } from "./recovery.mjs";
 import { correction } from "./correction.mjs";
 import { advanceMission, commitMission } from "./mission.mjs";
 import { showCampaign } from "./campaign-context.mjs";
@@ -715,7 +715,9 @@ export class EngineeringSession {
     if (!owner || this.session(ctx) !== key || exhausted(owner) || terminal.has(owner.state)) return;
     const campaign = task.refactor?.campaign ?? task.missionId;
     if (owner !== task && (!campaign || (owner.refactor?.campaign ?? owner.missionId) !== campaign)) return;
-    await this.pi.sendMessage({customType:"deadlion.operation", display:false, content:next},
+    const details = handoffDetails(task, owner, key, next);
+    if (!details) return;
+    await this.pi.sendMessage({customType:"deadlion.operation", attribution:"agent", display:false, content:next, details},
       {deliverAs:"nextTurn", triggerTurn:true});
   }
 

@@ -36,6 +36,7 @@ class Reporter:
         self.path = path
         self.items = {}
         self.rejected = None
+        self.marked = None
         self.unselected = {}
 
     def pytest_collectreport(self, report):
@@ -48,12 +49,18 @@ class Reporter:
         self.unselected[item.nodeid] = definition(item)
 
     def pytest_collection_finish(self, session):
+        config = session.config
+        approved = config.invocation_params.args
+        if any(target in approved for target in config.args) and any(target not in approved for target in config.args):
+            self.rejected = 'configuration expanded the approved pytest targets'
+        if config.getoption('runxfail', default=False):
+            self.rejected = 'xfail handling disabled'
         for item in session.items:
             name = definition(item)
             if self.unselected.pop(item.nodeid, None) != name:
                 self.rejected = f'changed or repeated collected node: {item.nodeid}'
             if any(item.get_closest_marker(kind) for kind in ('skip', 'skipif', 'xfail')):
-                self.rejected = f'skip/xfail marker: {item.nodeid}'
+                self.marked = name
             self.items[item.nodeid] = {'definition': name, 'phases': {}}
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -66,10 +73,12 @@ class Reporter:
             self.rejected = f'repeated phase or xfail: {item.nodeid}'
         phases[report.when] = report.outcome
         if report.when == 'call' and report.failed:
+            if call.excinfo and not call.excinfo.errisinstance(ImportError):
+                record['failedCall'] = True
             record['assertSpan'] = assert_span(item, call)
 
     def pytest_sessionfinish(self, session, exitstatus):
-        data = {'version': 1, 'exit': int(exitstatus), 'rejected': self.rejected,
+        data = {'version': 1, 'exit': int(exitstatus), 'rejected': self.rejected, 'marked': self.marked,
                 'items': self.items, 'deselected': sorted(set(self.unselected.values()))}
         self.path.write_text(json.dumps(data, separators=(',', ':')), encoding='utf-8')
 

@@ -200,7 +200,7 @@ def empty_run(source, env, inst, server, skipped):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cases = ['discovery', 'campaign', 'delegated', 'delegated_resume', 'standing', 'worker_wake', 'supervised_wake',
-             'none', 'scope', 'invariant', 'skip', 'zero', 'operation', 'piano']
+             'quiet_repair', 'none', 'scope', 'invariant', 'skip', 'zero', 'operation', 'piano']
     parser.add_argument('cases', nargs='*', help='run only the named boundary cases')
     parser.add_argument('--campaign-root', type=Path,
                         help='retain the isolated campaign and evidence.json in this empty directory')
@@ -224,7 +224,8 @@ def run_cases(selected, campaign_root, server):
     from omp_delegated_resume import delegated_resume
     from omp_standing_campaign import standing
     from omp_worker_wake import worker_wake, supervised_wake
-    campaigns = {fn.__name__: fn for fn in (campaign, delegated, delegated_resume, standing, worker_wake, supervised_wake)}
+    from omp_quiet_repair import quiet_repair
+    campaigns = {fn.__name__: fn for fn in (campaign, delegated, delegated_resume, standing, worker_wake, supervised_wake, quiet_repair)}
     for case in selected:
         if case == 'piano':
             from omp_frozen_baseline_smoke import run_frozen_controls

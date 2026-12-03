@@ -1,8 +1,8 @@
-import {isAbsolute,join} from 'node:path';
+import {basename,isAbsolute,join} from 'node:path';
 import {contains,documentation} from './coverage.mjs';
 import {stateHome} from './evidence.mjs';
-import {withPytestTrials} from './pytest-workspace.mjs';
-import {provePytestRevision} from './pytest-revision.mjs';
+import {runCandidatePytest,withPytestTrials} from './pytest-workspace.mjs';
+import {candidateEvidence,provePytestRevision} from './pytest-revision.mjs';
 
 // A test-only task or a check of unchanged tests does not need a differential proof.
 export function revisionContext(task,baseline,current,paths,testInput,final){
@@ -37,26 +37,36 @@ function trial(task,step,ctx){
   if(tests.length)return {current,directory:task.directory,checkpoint:task.baselineHash,tests,production:ctx.production};
 }
 
-export async function regressionCheck(task,step,ctx,options){
-  const spec=trial(task,step,ctx);
-  if(!spec)return;
+async function regressionCheck(task,step,ctx,spec,python,options){
+  const name='plan: '+step.name;
+  if(!spec.tests.every(p=>/^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/.test(p) && step.argv.slice(3).some(arg=>arg.split('::')[0]===p)) ||
+     !spec.production.length || !spec.production.every(p=>p.endsWith('.py') && step.scope.some(s=>contains(s,p))))
+    throw new Error('Differential proof needs an explicit pytest target and scoped Python production changes');
+  const result=await withPytestTrials({...spec,task,python,options}, inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
+  const {status,data,reason,failureKind,phase,...trials}=result;
+  const prior=ctx.final?.get(name);
+  if(prior && status==='PASS'){
+    const observed=new Set(trials.red.nodes);
+    if(!prior.red.nodes.every(id=>observed.has(id)))throw new Error('Final comparison lost a previously verified regression: '+name);
+  }
+  const testRevision=status==='PASS' ? {files:Object.fromEntries(spec.tests.map(p=>[p,spec.current.files[p][1]])),
+    production:spec.production,...trials} : undefined;
+  return {name,status,reason,failureKind,phase,executed:!!data && (!phase || phase==='candidate'),data:data??{stdout:'',stderr:''},testRevision};
+}
+
+export async function campaignPytestCheck(task,step,current,ctx,options){
+  if(!task.catalogRevision || !step.campaignCatalog || !['functional','invariant'].includes(step.type) ||
+      (step.cwd??'.')!=='.' || !/^python(?:3(?:\.\d+)?)?$/.test(basename(step.argv[0])) ||
+      step.argv[1]!=='-m' || step.argv[2]!=='pytest')return;
   const name='plan: '+step.name;
   try {
-    if(!spec.tests.every(p=>/^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/.test(p) && step.argv.slice(3).some(arg=>arg.split('::')[0]===p)) ||
-       !spec.production.length || !spec.production.every(p=>p.endsWith('.py') && step.scope.some(s=>contains(s,p))))
-      throw new Error('Differential proof needs an explicit pytest target and scoped Python production changes');
     const python=task.tools.approvedCommands.find(c=>c.command===step.argv[0] && c.cwd===task.root)?.path;
     if(!python || !isAbsolute(python))throw new Error('Missing pinned pytest executable');
-    const result=await withPytestTrials({...spec,task,python,options}, inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
-    const {status,data,reason,phase,...trials}=result;
-    const prior=ctx.final?.get(name);
-    if(prior && status==='PASS'){
-      const observed=new Set(trials.red.nodes);
-      if(!prior.red.nodes.every(id=>observed.has(id)))throw new Error('Final comparison lost a previously verified regression: '+name);
-    }
-    const testRevision=status==='PASS' ? {files:Object.fromEntries(spec.tests.map(p=>[p,spec.current.files[p][1]])),
-      production:spec.production,...trials} : undefined;
-    return {name,status,reason,phase,executed:!!data && (!phase || phase==='candidate'),data:data??{stdout:'',stderr:''},testRevision};
+    const spec=trial(task,step,ctx);
+    if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
+    const paths=Object.keys(current.files).filter(p=>!current.files[p][0] && step.scope.some(s=>contains(s,p)));
+    const result=await runCandidatePytest({task,current,python,options},paths,step.argv.slice(3));
+    return {name,executed:true,...candidateEvidence(result,step)};
   } catch(error){
     if(options().signal?.aborted)throw error;
     return {name,status:'NOT VERIFIED',reason:error.message,data:{stdout:'',stderr:''}};

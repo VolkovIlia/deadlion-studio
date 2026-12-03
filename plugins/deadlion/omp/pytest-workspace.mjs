@@ -24,9 +24,9 @@ async function inputs(frozen,current,work,paths){
   return {before,after};
 }
 
-export async function withPytestTrials({task,current,directory,checkpoint,tests,production,python,options},prove){
-  const frozen=await loadCheckpointBytes(directory,checkpoint);
-  const paths=[...tests,...production];
+// The ordinary candidate and all differential variants share the same offline,
+// hash-checked view; the latter alone need checkpoint bytes and substitutions.
+async function withWorkspace({task,current,python,options},paths,action){
   const cache=resolve(process.env.XDG_CACHE_HOME || join(homedir(),'.cache'),'deadlion','scratch'), rel=relative(task.root,cache);
   if(!rel.startsWith('..'+sep) && rel!=='..')throw new Error('Capsule scratch must be outside the working checkout');
   return withScratch(async scratch=>{
@@ -36,6 +36,21 @@ export async function withPytestTrials({task,current,directory,checkpoint,tests,
     const copied=await execute(['python3','-I',copier,task.root,spec,work],{...options(),scratch});
     if(copied.code!==0)throw new Error('Cannot freeze regression workspace: '+copied.stderr.slice(-1000));
     const images=await testImages(work);
+    const executePytest=args=>withTestServices(images,work,options,services=>
+      runPytestCapsule({root:work,python,args,options:{...options(),scratch},services}));
+    return action(work,executePytest);
+  },cache);
+}
+
+export function runCandidatePytest(spec,paths,args){
+  return withWorkspace(spec,paths,(_work,run)=>run(args));
+}
+
+export async function withPytestTrials(spec,prove){
+  const {current,directory,checkpoint,tests,production}=spec;
+  const frozen=await loadCheckpointBytes(directory,checkpoint);
+  const paths=[...tests,...production];
+  return withWorkspace(spec,paths,async(work,executePytest)=>{
     const {before,after}=await inputs(frozen,current,work,paths);
     const oldPaths=new Set();
     const run=async(variant,args)=>{
@@ -45,9 +60,8 @@ export async function withPytestTrials({task,current,directory,checkpoint,tests,
         await writeFile(join(work,p),(restore.has(p)?before:after).get(p));
         if(restore.has(p))oldPaths.add(p);else oldPaths.delete(p);
       }
-      return withTestServices(images,work,options,services=>
-        runPytestCapsule({root:work,python,args,options:{...options(),scratch},services}));
+      return executePytest(args);
     };
     return await prove({before,after,run});
-  },cache);
+  });
 }

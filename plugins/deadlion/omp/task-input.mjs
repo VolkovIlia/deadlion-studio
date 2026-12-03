@@ -16,7 +16,8 @@ export async function outcome(task, ctx) {
   if (verified) showTaskStatus(ctx);
   else showTaskStatus(ctx, summary, reason ?? 'See /deadlion report.');
   await persist(task);
-  ctx.ui?.notify([summary, reason, task.last?.receipt ?? task.directory].filter(Boolean).join('\n'),
+  const automaticWait = task.state === 'PENDING' && task.autonomous && (task.refactor || task.refactorFinal);
+  if (!automaticWait) ctx.ui?.notify([summary, reason, task.last?.receipt ?? task.directory].filter(Boolean).join('\n'),
     verified ? 'info' : 'warning');
   await recordVerdict(task, reason);
 }
