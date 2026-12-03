@@ -74,6 +74,17 @@ export async function synchronizeCampaignPolicy(task,current,id=task.refactor?.i
   await persist(task);
 }
 
+// A parked approval cannot adopt a newly added check or an obsolete grant.
+export async function matchesBoundPolicy(task,current,signal) {
+  if (!task.catalogRevision || task.catalogRevision!==current.checkCatalog?.challenge ||
+      task.catalogBindings!==current.checkCatalog.bindingHash) return false;
+  catalogRevision(current);
+  const base=baseCampaignPolicy(task);
+  if (pendingRevisions({policy:base},current).length) return false;
+  const selected=await taskChecks(task,current,task.refactor.id,await snapshot(task.root,{signal}));
+  return !selected.missing.length && same(projectGrant(task,current,base,selected),task.policy);
+}
+
 async function taskChecks(task,current,id,tree,requireArtifacts) {
   const steps=id ? [current.steps[id]] : task.refactorFinal ? Object.values(current.steps) : [];
   return catalogForSteps(current,steps,tree??await snapshot(task.root),requireArtifacts);

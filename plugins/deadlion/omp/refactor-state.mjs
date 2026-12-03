@@ -10,6 +10,7 @@ import { assertRestoreProgress, captureEntries, checkRestoreTemps, loadCheckpoin
   readBundle, replayMaterialization, saveBundle, saveDurable } from "./candidate-bundle.mjs";
 import { contains } from "./coverage.mjs";
 import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
+import { currentApproval } from "./approval-wait.mjs";
 
 export const state = directory => join(directory, "plan-state.json");
 export const reservation = directory => join(directory, "active.json");
@@ -118,14 +119,20 @@ export async function activateMilestone(ctx, task) {
       throw Object.assign(new Error("Recovered completed deferral; run /deadlion refactor run."),
         { checkoutConflict: true, taskId: task.id });
     }
-    if (!live && active.owner && active.status === "ACTIVE") {
-      const prior = await checkpoint(directory, current);
-      const tree = await snapshot(task.root);
-      await recordRecovery(directory, active, changes(prior, tree), "automatic-resume", current.checkpoint, tree);
-    }
     await synchronizeCampaignPolicy(task,current);
-    await save(reservation(directory), { ...active, owner, status: "ACTIVE" });
+    await claimReservation(task,current,active,owner,live);
   });
+}
+
+// Caller holds the campaign lock and has checked the session and prior owner.
+export async function claimReservation(task,current,active,owner,live) {
+  const {directory} = task.refactor;
+  if (!live && active.owner && active.status === "ACTIVE") {
+    const prior = await checkpoint(directory, current);
+    const tree = await snapshot(task.root);
+    await recordRecovery(directory, active, changes(prior, tree), "automatic-resume", current.checkpoint, tree);
+  }
+  await save(reservation(directory), { ...active, owner, status: "ACTIVE" });
 }
 
 export async function parkMilestone(task) {
@@ -134,6 +141,7 @@ export async function parkMilestone(task) {
   await withCampaignLock(directory, async () => {
     const active = await optional(reservation(directory));
     if (active?.task !== task.id || active.owner?.pid !== process.pid) return;
+    if (task.state === "AWAITING_APPROVAL" && !await currentApproval(task)) return;
     const status = ["BLOCKED", "INCOMPLETE"].includes(task.state) && task.last?.failures?.length ? "FAILED" : "PAUSED";
     const current = await read(state(directory));
     current.execution = executionSnapshot(task);

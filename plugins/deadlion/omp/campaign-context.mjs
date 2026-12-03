@@ -32,9 +32,19 @@ export async function selectCampaign(controller, ctx, input, advance, signal, re
   }
   if (!d) return;
   if (d.kind === 'active') {
+    if (d.resumedPython) controller.verified.delete(d.task.id);
     controller.campaigns.delete(key);
     return { task: d.task };
   }
+  const view = rememberView(controller, key, input, d, advance);
+  if (!advance || !['ready', 'final'].includes(d.kind)) {
+    controller.release(ctx, input.refactor || input.refactorFinal ? input : undefined);
+    return { view };
+  }
+  return handoff(controller, ctx, input, d, signal);
+}
+
+function rememberView(controller, key, input, d, advance) {
   const ended = ['waiting', 'ready', 'final', 'completed'].includes(d.kind);
   const reference = ended && advance ? referenceOf(d) : input;
   if (ended && advance && controller.campaigns.get(key)?.reference?.campaign !== d.campaign)
@@ -42,10 +52,11 @@ export async function selectCampaign(controller, ctx, input, advance, signal, re
   controller.tasks.delete(key);
   const view = { reference, decision: d, text: campaignMessage(d) };
   controller.campaigns.set(key, view);
-  if (!advance || !['ready', 'final'].includes(d.kind)) {
-    controller.release(ctx, input.refactor || input.refactorFinal ? input : undefined);
-    return { view };
-  }
+  return view;
+}
+
+async function handoff(controller, ctx, input, d, signal) {
+  const key = controller.session(ctx);
   let task;
   if (d.kind === 'ready') task = await controller.createTask(ctx, input.goal ?? '', d.milestone, true, signal, d);
   else {

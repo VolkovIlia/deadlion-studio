@@ -4,8 +4,13 @@ import { reconsiderDeferredLocked } from "./deferred-inputs.mjs";
 import { planSource } from "./refactor-plan.mjs";
 import { recoverAnnotations } from "./plan-annotations.mjs";
 import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
+import { matchesBoundPolicy } from "./campaign-policy.mjs";
+import { exhausted } from "./execution.mjs";
+import { activeOperation } from "./operations.mjs";
+import { currentApproval } from "./approval-wait.mjs";
+import { resumeQualifiedPython } from "./requalify.mjs";
 import { campaignAuthorized, campaignWorkspace, checkpoint, loadReservedTask, optional, ownerAlive,
-  readyMilestones, reservation, state, withCampaignLock } from "./refactor-state.mjs";
+  claimReservation, ownerIdentity, readyMilestones, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 
 const status = "/deadlion refactor status";
 const run = "/deadlion refactor run";
@@ -107,11 +112,38 @@ async function reservedPlan(ctx,current,directory,input,active,repair,signal) {
     await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
   const valid = validateReserved(ctx, current, directory, active, task);
   if (valid.kind !== "active") return valid;
-  const owned = campaignAuthorized(ctx, current) || legacyOwner(ctx, current, task, active) || !task.autonomous;
-  const canRepair = repair && owned && (!task.refactor.session || task.refactor.session === active.session);
+  const canRepair = repair && annotationOwner(ctx,current,active,task);
   const issue = await planProblem(current, canRepair && (spec => recoverAnnotations(current, task, active, spec, signal)));
   if (issue) return stop("diverged", issue, "Review the working plan against its registered revision.");
+  if (task.state === "AWAITING_APPROVAL") {
+    if (task === input && !await currentApproval(task))
+      return stop("obsolete", "This cached approval wait is no longer the recorded milestone attempt.");
+    if (repair && (!input?.refactor || input.id === active.task))
+      valid.resumedPython = await resumeApproval(ctx,current,active,task,signal);
+  }
   return valid;
+}
+
+function annotationOwner(ctx,current,active,task) {
+  const owned = campaignAuthorized(ctx, current) || legacyOwner(ctx, current, task, active) || !task.autonomous;
+  return owned && (!task.refactor.session || task.refactor.session === active.session);
+}
+
+function approvalOwner(ctx,current,task) {
+  const session = ctx.sessionManager?.getSessionId();
+  return session && ctx.agent?.kind !== "sub" && task.autonomous && task.refactor.session === session &&
+    current.selection?.session === session && ["campaign","run"].includes(current.selection.kind);
+}
+
+async function resumeApproval(ctx,current,active,task,signal) {
+  if (!approvalOwner(ctx,current,task) || current.retired?.[task.id] ||
+      active.annotationRecovery !== task.refactor.annotationRecovery ||
+      exhausted(task) || exhausted(current.execution ?? {}) || activeOperation(task) ||
+      !task.lastOperation?.collected && ["COMPLETE","PENDING"].includes(task.lastOperation?.status)) return false;
+  if (!await matchesBoundPolicy(task,current,signal)) return false;
+  if (!await resumeQualifiedPython(task,signal)) return false;
+  await claimReservation(task,current,active,await ownerIdentity(),await ownerAlive(active.owner));
+  return true;
 }
 
 function validateReserved(ctx, current, directory, active, task) {

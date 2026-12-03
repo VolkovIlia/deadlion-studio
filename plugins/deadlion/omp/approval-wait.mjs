@@ -1,8 +1,17 @@
+import { join } from 'node:path';
+import { read } from './evidence.mjs';
 import { outcome } from './task-input.mjs';
 
 // A newly loaded verifier may retry a restart receipt. A challenge, in contrast,
 // belongs to the durable task and cannot be cleared by restarting the process.
 const restartHere = new WeakSet();
+
+// A controller can retain this object after another instance has resumed it.
+// Never qualify or park a newer durable decision using that cached challenge.
+export async function currentApproval(task) {
+  const saved = await read(join(task.directory, 'task.json'));
+  return JSON.stringify(task) === JSON.stringify(saved);
+}
 export function operatorFailure(report) {
   return report?.failures?.find(f => f.name === 'verification' &&
     (f.restartRequired || /^[0-9a-f]{64}$/.test(f.requalification)));

@@ -8,8 +8,7 @@ import { boundRustReport } from "./rust-diagnostics.mjs";
 import { boundedSweep, capEvidence } from "./complexity-review.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
-import { approvalHash, changes, digest, integrationFingerprint, inventory, limits, persist, read, samePython, scripts, snapshot, stateHome, toolIdentity, verificationContext } from "./evidence.mjs";
-import { projectPolicy } from "./setup.mjs";
+import { changes, digest, limits, persist, read, samePython, scripts, snapshot, toolIdentity } from "./evidence.mjs";
 import { analyze, regular, supported } from "./diagnostics.mjs";
 import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
@@ -23,10 +22,10 @@ import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-d
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
+import { adoptCampaignPython, boundRefusal, observeInputs, requalificationDigest } from "./requalify.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
-const runningIntegration = integrationFingerprint().catch(() => null);
 
 function semanticStatus(item, required) {
   return !required && ["NOT VERIFIED", "INCONCLUSIVE"].includes(item.status) ? "WARNING" : item.status;
@@ -821,28 +820,9 @@ export function commandEvidence(name, result, json) {
     String(data.reason || result.stderr || data.status || result.stdout || "No verdict").slice(-4000) : undefined };
 }
 
-export function requalificationDigest(task, observed, changedInputs) {
-  return digest(JSON.stringify({ task: task.id, baseline: task.baselineHash, previous: pinnedInputs(task.tools),
-    observed: pinnedInputs(observed), integration: observed.integration, protected: observed.protected,
-    approvedCommands: observed.approvedCommands, protectedArtifacts: observed.protectedArtifacts,
-    changedInputs: [...changedInputs].sort() }));
-}
 
 export async function verifyToolInputs(task, options) {
-  const tools = await inventory(task.root, task.policy, options);
-  if (tools.integration !== await runningIntegration) {
-    const error = new Error("Deadlion verifier changed on disk. Continue engineering work and restart OMP in the same session for fresh verification.");
-    error.restartRequired = true;
-    throw error;
-  }
-  if (task.approved && task.approvalHash !== await approvalHash(task, options)) throw new Error("approved fixtures changed");
-  if (task.policyFile && task.policyHash !== digest(await readFile(task.policyFile)))
-    throw new Error("operator policy changed");
-  if (!task.policyFile && (task.policy.testsScope || task.policy.setupApproval &&
-      task.policy.setupApproval !== (await projectPolicy(task.root, stateHome(), options)).setupApproval))
-    throw new Error("Project setup or approved test scope changed. Review /deadlion setup and start a new task.");
-  if (task.policy.semgrepConfig && task.semgrepConfigHash !== digest(await readFile(task.policy.semgrepConfig)))
-    throw new Error("Semgrep configuration changed");
+  const tools = await observeInputs(task, options);
   if (JSON.stringify(pinnedInputs(task.tools)) !== JSON.stringify(pinnedInputs(tools))) {
     const differences = inputDifferences(task.tools, tools);
     const beforeInputs = task.tools.inputs ?? {};
@@ -859,6 +839,8 @@ export async function verifyToolInputs(task, options) {
     const benign = changedInputs.every(path => configs.has(path)) &&
       JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
     if (tools.core !== task.tools.core || !benign) {
+      if (task.state !== "AWAITING_APPROVAL" && task.state !== "AWAITING_RESTART" &&
+          await adoptCampaignPython(task, tools, options)) return tools;
       const challenge = requalificationDigest(task, tools, changedInputs);
       const error = new Error("Verification inputs changed (" + differences.join("; ") +
         "). Run /deadlion requalify " + challenge + " after reviewing.");
@@ -926,12 +908,6 @@ export function inputPauseReceipt(task, error, signal) {
     Date.now(), undefined, undefined, false);
 }
 
-function boundRefusal(task, report, evidence) {
-  return !["PASS", "CANCELLED"].includes(evidence.status) && report.status === evidence.status &&
-    report.receiptHash === digest(JSON.stringify(evidence)) && evidence.task === task.id &&
-    evidence.baselineHash === task.baselineHash && evidence.verificationContext === verificationContext(task) &&
-    JSON.stringify(evidence.policy) === JSON.stringify(task.policy);
-}
 
 // Collection independently binds owner, checkout and budget; validate only the refusal.
 export async function validateInputPause(task, report, signal) {

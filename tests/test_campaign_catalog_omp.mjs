@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readFile,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import test from 'node:test';
 import {openTask,read,save,snapshot} from '../plugins/deadlion/omp/evidence.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
@@ -13,6 +13,9 @@ import {verifyConstraints} from '../plugins/deadlion/omp/refactor-constraints.mj
 import {adoptTechnicalPlan} from '../plugins/deadlion/omp/refactor-plan.mjs';
 import {recoveryDecision} from '../plugins/deadlion/omp/recovery.mjs';
 import {catalogForSteps} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
+import {authorizeCampaignRun} from '../plugins/deadlion/omp/campaign-replay.mjs';
+import {host} from './campaign-replay-fixture.mjs';
+import {packageInstallation,testPackages} from './python-probe-fixture.mjs';
 
 const child={name:'engine behavior',type:'functional',cwd:'engine',scope:['engine/value.txt'],milestones:['T2'],
   argv:['python3','-m','pytest','-q','-k','not other','../tests/test_value.py']};
@@ -51,6 +54,76 @@ async function grant(f,checks,options){
 }
 const proof=async(f,current,ids)=>campaignPreflight(current,f.directory,ids.map(id=>current.steps[id]),await snapshot(f.cwd));
 async function accepted(f,task,path,value){await writeFile(join(f.cwd,path),value);const report=await verify(task,undefined,Infinity);assert.equal(report.status,'PASS',JSON.stringify(report.failures));await completeMilestone(task,report);return read(report.receipt);}
+
+async function interpreterFixture(t) {
+  const previous = process.env.PATH;
+  const root = await mkdtemp(join(tmpdir(),'catalog-pythons-'));
+  const info = 'import json,lizard,os,site,sys; print(json.dumps([sys.executable,os.path.dirname(sys._base_executable),site.getsitepackages([sys.argv[1]])[0],os.path.dirname(lizard.__file__)]))';
+  const [python,home,siteDir,installed] = JSON.parse(execFileSync('python3',['-c',info,root],{encoding:'utf8'}));
+  const [,packages] = testPackages();
+  packageInstallation(t, packages);
+  t.after(async () => { process.env.PATH=previous; await rm(root,{recursive:true,force:true}); });
+  // Copying a venv's binary alone drops its installed packages. Freeze the same
+  // real Lizard for the historical baseline and the replacement's trial.
+  await writeFile(join(root,'pyvenv.cfg'),`home = ${home}\ninclude-system-site-packages = true\n`);
+  await mkdir(dirname(siteDir),{recursive:true});
+  await symlink(installed,siteDir);
+  const runner = join(root,'bin','python');
+  await mkdir(dirname(runner));
+  await copyFile(python,runner);
+  for (const name of ['old','intermediate']) {
+    await mkdir(join(root,name));
+    await copyFile(python,join(root,name,'python3'));
+  }
+  const select = name => { process.env.PATH=(name ? join(root,name)+':' : '')+'/usr/bin:'+previous; };
+  select('old');
+  return {runner,select};
+}
+
+test('owning controller resumes a persisted Python-only refusal and executes the pinned milestone check', async t => {
+  const {runner,select} = await interpreterFixture(t);
+  const f = await fixture(t,{verificationInputs:['tests/test_value.py']});
+  await grant(f,[{...child,argv:[runner,...child.argv.slice(1)]}]);
+  await authorizeCampaignRun(f.ctx);
+  const task = await createBoundMilestone(f.ctx,'Implement T2','T2',true);
+  await activateMilestone(f.ctx,task);
+  const session = f.ctx.sessionManager.getSessionId();
+  const first = host(f.cwd,[],session);
+  first.controller.rememberTask(task);
+  await writeFile(join(f.cwd,'engine/value.txt'),'incorrect');
+  select('intermediate'); // Another temporary interpreter is never an eligible replacement.
+  const refused = await first.verify('verify');
+  assert.equal(refused.state,'AWAITING_APPROVAL');
+  await first.controller.session_shutdown({},first.ctx);
+  const file = join(task.directory,'task.json'), before = await readFile(file,'utf8');
+  const replay = host(f.cwd,first.branch,session);
+  assert.match(await replay.prompt(),/AWAITING_APPROVAL/);
+  assert.equal(await readFile(file,'utf8'),before);
+  const loaded = await replay.controller.taskFor(replay.ctx);
+  const stale = host(f.cwd,first.branch,session);
+  assert.equal((await stale.controller.taskFor(stale.ctx,'',false,true)).state,'AWAITING_APPROVAL');
+  select(null);
+  const stranger = host(f.cwd,first.branch,'foreign-session');
+  assert.equal((await stranger.verify('verify')).state,'WAITING');
+  assert.equal(await readFile(file,'utf8'),before);
+  assert.equal((await read(reservation(f.directory))).owner,null);
+  const fresh = await replay.verify('verify'); // No Continue, operator approval, or new baseline.
+  assert.notEqual(fresh.receipt,refused.receipt);
+  const evidence = await read(fresh.receipt);
+  assert.equal(evidence.task,task.id);
+  assert.equal(evidence.baselineHash,task.baselineHash);
+  const check = evidence.checks.find(c => c.name==='plan: '+child.name);
+  assert.ok(check?.executed && check.status==='FAIL',JSON.stringify(evidence.checks));
+  assert.match(check.data.stdout,/AssertionError/);
+  assert.match(check.data.stdout,/incorrect/);
+  assert.equal(await replay.controller.taskFor(replay.ctx),loaded);
+  const saved = await read(file);
+  assert.ok(saved.receipts.includes(refused.receipt) && saved.receipts.includes(fresh.receipt));
+  assert.deepEqual((await read(state(f.directory))).results,{});
+  await stale.controller.session_stop({},stale.ctx);
+  assert.deepEqual(await read(file),saved,'a stale stop cannot restore its old wait or park the active owner');
+  assert.equal((await read(reservation(f.directory))).owner.pid,process.pid);
+});
 
 test('a large registered plan accepts bounded growth without truncation or a new catalog grant',async t=>{
   const longStep=step('T5','intro.md').replace('Must be accepted','Preserve documented behavior. '.repeat(2500));
