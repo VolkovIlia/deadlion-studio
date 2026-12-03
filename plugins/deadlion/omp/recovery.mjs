@@ -100,11 +100,16 @@ function recordRecovery(history, record) {
 
 export async function recoveryContext(controller, event, ctx) {
   if (ctx.agent?.kind === "sub") return;
-  const task = await controller.tasks.get(controller.session(ctx));
+  const key = controller.session(ctx);
+  const task = await controller.tasks.get(key);
   const pending = task?.recovery?.pending;
-  if (!pending || !event.messages?.some(message => message.role === "custom" &&
-      message.customType === "session-stop-continuation" && message.content === pending.message)) return;
-  await dispatchRecovery(controller, task, controller.session(ctx), pending);
+  if (!pending) return;
+  const job = task.lastOperation;
+  const fromOperation = job?.collected && job.task === task.id && job.session === key &&
+    job.report?.receipt === pending.record.receipt && task.last?.receipt === pending.record.receipt;
+  if (!event.messages?.some(message => message.role === "custom" && message.content === pending.message &&
+      (message.customType === "session-stop-continuation" || fromOperation && message.customType === "deadlion.operation"))) return;
+  await dispatchRecovery(controller, task, key, pending);
 }
 
 export async function dispatchRecovery(controller, task, key, pending) {

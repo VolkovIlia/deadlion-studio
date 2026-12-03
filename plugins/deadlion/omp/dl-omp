@@ -188,6 +188,7 @@ def main():
         if args.offline:
             cmd.append("--offline")
         proc = subprocess.Popen(cmd, env={**os.environ, "DL_VERDICT_FILE": str(path),
+                                         "DL_OPERATION_COLLECTOR": "supervisor",
                                          "DL_RESUME_TASK": "1" if args.resume else "0"},
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
         deadline = time.monotonic() + args.seconds

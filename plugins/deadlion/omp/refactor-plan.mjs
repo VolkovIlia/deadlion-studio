@@ -8,6 +8,7 @@ import { checkpoint, matchesReservation, optional, reservation, state, withCampa
 import { executionSnapshot } from "./execution.mjs";
 import { validateCheckSchedule } from "./check-schedule.mjs";
 
+const maxRevisionGrowth = 64_000; // UTF-16 code units beyond the registered plan per amendment.
 const entries = value => value.split(",").map(s => s.trim().replace(/^\x60|\x60$/g, "")).filter(s => s && s !== "—");
 
 export function parsePlan(text) {
@@ -155,7 +156,7 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
       throw new Error("Milestone no longer owns the approved plan");
     if (!attempt?.receipt || current.revisionCauses?.includes(attempt.signature))
       throw new Error("A plan revision needs a new recorded cause");
-    assertEditablePlan(task, current.path, text, reason);
+    assertEditablePlan(task, current, text, reason);
     const before = await planSource(task.root, current.path);
     const proposed = { ...before, text, steps: parsePlan(text) };
     proposed.planHash = digest(JSON.stringify(proposed.steps));
@@ -169,10 +170,12 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
   });
 }
 
-function assertEditablePlan(task, path, text, reason) {
+function assertEditablePlan(task, current, text, reason) {
   const protectedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
-  if (protectedPaths.some(item => contains(item, path))) throw new Error("The operator protected the plan file");
-  if (text.length > 64000 || !reason.trim()) throw new Error("Provide a compact plan and engineering rationale");
+  if (protectedPaths.some(item => contains(item, current.path))) throw new Error("The operator protected the plan file");
+  if (!reason.trim()) throw new Error("Provide an engineering rationale");
+  if (text.length - current.text.length > maxRevisionGrowth)
+    throw new Error(`Technical plan growth exceeds ${maxRevisionGrowth} characters per revision`);
 }
 
 async function writeTechnicalPlan(task, current, proposed, before, prior, detail) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,9 @@ import {startRefactor,bindMilestone,createBoundMilestone,completeMilestone,final
 import {activateMilestone,optional,reservation,state} from '../plugins/deadlion/omp/refactor-state.mjs';
 import {campaignPreflight} from '../plugins/deadlion/omp/mission-preflight.mjs';
 import {verifyConstraints} from '../plugins/deadlion/omp/refactor-constraints.mjs';
+import {adoptTechnicalPlan} from '../plugins/deadlion/omp/refactor-plan.mjs';
+import {recoveryDecision} from '../plugins/deadlion/omp/recovery.mjs';
+import {catalogForSteps} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 
 const child={name:'engine behavior',type:'functional',cwd:'engine',scope:['engine/value.txt'],milestones:['T2'],
   argv:['python3','-m','pytest','-q','-k','not other','../tests/test_value.py']};
@@ -48,6 +51,41 @@ async function grant(f,checks,options){
 }
 const proof=async(f,current,ids)=>campaignPreflight(current,f.directory,ids.map(id=>current.steps[id]),await snapshot(f.cwd));
 async function accepted(f,task,path,value){await writeFile(join(f.cwd,path),value);const report=await verify(task,undefined,Infinity);assert.equal(report.status,'PASS',JSON.stringify(report.failures));await completeMilestone(task,report);return read(report.receipt);}
+
+test('a large registered plan accepts bounded growth without truncation or a new catalog grant',async t=>{
+  const longStep=step('T5','intro.md').replace('Must be accepted','Preserve documented behavior. '.repeat(2500));
+  const f=await fixture(t,{},longStep);
+  const grantBefore=await grant(f,[child,script]);
+  const task=await begin(f,'T2');
+  const failure=await verify(task,undefined,Infinity);
+  assert.notEqual(failure.status,'PASS');
+  recoveryDecision(task,failure);
+  const original=f.current.text, target=step('T2','engine/value.txt');
+  const parent=target.replace('Depends: —','Depends: T4');
+  const prerequisite=step('T4','engine/value.txt').replace('Improve value','Characterize current value');
+  const revised=original.replace(target,parent)+prerequisite;
+  const apply=text=>adoptTechnicalPlan(task,text,'Characterize before changing the engine',f.ctx);
+  await assert.rejects(apply(revised.replace(step('T1','intro.md'),'')),/Existing milestones are required/);
+  await assert.rejects(apply(revised.replace(parent,parent.replace('Must be accepted','Skip acceptance'))),/requirements/);
+  await assert.rejects(apply(revised+'x'.repeat(64001-(revised.length-original.length))),/growth/);
+  assert.equal(await readFile(join(f.cwd,'plan.md'),'utf8'),original);
+  await apply(revised);
+  const current=await read(state(f.directory));
+  assert.equal(await readFile(join(f.cwd,'plan.md'),'utf8'),revised);
+  assert.equal((await read(join(f.directory,'plans','2.json'))).text,revised);
+  assert.deepEqual(current.steps.T2.depends,['T4']);
+  assert.deepEqual(current.checkCatalog,grantBefore);
+  const tree=await snapshot(f.cwd);
+  for(const [id,names] of [['T2',[child.name]],['T3',[script.name]],['T4',[]]]){
+    const selection=await catalogForSteps(current,[current.steps[id]],tree);
+    assert.deepEqual(selection.missing,[]);
+    assert.deepEqual(selection.checks.map(c=>c.name),names);
+  }
+  await writeFile(join(f.cwd,'scripts/proof.py'),'raise SystemExit(0)\n');
+  const stale=await catalogForSteps(current,[current.steps.T3],await snapshot(f.cwd));
+  assert.deepEqual(stale.checks,[]);
+  assert.match(stale.missing[0].reason,/approved input changed/);
+});
 
 test('one approved catalog survives handoff and final without widening the original policy',async t=>{
   const f=await fixture(t,{checks:[{name:'intro',argv:['test','-s','intro.md'],scope:['intro.md']}]});

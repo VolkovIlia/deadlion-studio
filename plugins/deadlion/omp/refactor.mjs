@@ -117,6 +117,7 @@ async function prepareFinalSchedule(task,tree) {
       plan.text!==current.text || plan.planHash!==current.planHash)
     throw new Error("Final comparison no longer matches the registered plan, campaign or checkpoint");
   if (current.checkCatalog || task.catalogRevision) await synchronizeCampaignPolicy(task,current,undefined,tree,true);
+  if (current.checkCatalog) return checkMilestoneReceipts(current);
 }
 
 export async function verifyMilestone(task, paths, checks, options, tree) {
@@ -189,12 +190,18 @@ async function prepareFinal(ctx, { directory, root }, expected) {
 }
 
 async function checkMilestoneReceipts(current) {
+  const revisions = new Map();
   for (const result of Object.values(current.results)) {
     const evidence = await read(result.receipt);
     if (evidence.status !== "PASS" || evidence.task !== result.task || evidence.source !== result.source ||
         digest(JSON.stringify(evidence)) !== result.receiptHash)
       throw new Error("A milestone receipt changed");
+    for (const check of evidence.checks ?? []) {
+      if (check.status === "PASS" && check.testRevision)
+        revisions.set(check.name,{...check.testRevision, task:result.task,checkpoint:evidence.baselineHash});
+    }
   }
+  return revisions;
 }
 
 export async function completeMilestone(task, report) {

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { digest, persist, read, save, snapshot } from "./evidence.mjs";
+import { dirname, join } from "node:path";
+import { digest, persist, read, save, snapshot, toolIdentity, verificationContext } from "./evidence.mjs";
 import { exhausted, timeLeft } from "./execution.mjs";
-import { ownerAlive, ownerIdentity, withCampaignLock } from "./refactor-state.mjs";
+import { matchesReservation, optional, ownerAlive, ownerIdentity, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { saveDurable } from "./candidate-bundle.mjs";
 
 // Running evaluators always belong to one process. A completed receipt may
@@ -15,6 +15,22 @@ const pathFor = (task, id) => {
   return join(task.directory, "operations", id + ".json");
 };
 export const activeOperation = task => jobs.get(key(task))?.record;
+// Only the controller waits for a competing collector. A retained result
+// becomes available when that collector releases its claim; no timer or
+// model turn is needed. A cancelled, collected or parked job cannot wake.
+export function onOperationSettled(task, id, collect) {
+  const job = jobs.get(key(task));
+  if (job?.record.id !== id || job.wakeArmed) return;
+  job.wakeArmed = true;
+  const deliver = async () => {
+    while (jobs.get(key(task)) === job && !job.signal.aborted) {
+      if (job.collecting) await job.collecting.promise;
+      // A collect can race a new claimant while re-reading the manifest.
+      else if (!await collect()) return;
+    }
+  };
+  return job.done.then(deliver, deliver);
+}
 export function foreignOperation(task, session) {
   const job = activeOperation(task) ?? task?.lastOperation;
   return job?.session && job.session !== session && !job.collected &&
@@ -25,7 +41,7 @@ const identity = task => digest(JSON.stringify({
   contract: task.approvalHash, candidate: task.candidate,
 }));
 
-export async function startOperation(task, run, missionSignal, kind = "verification", session) {
+export async function startOperation(task, run, missionSignal, kind = "verification", session, previous) {
   if (typeof run !== "function") throw new Error("Use the registered verifier operation");
   if (jobs.has(key(task))) throw new Error("Collect or cancel the existing operation first");
   if (missionSignal?.aborted || exhausted(task)) throw new Error("Mission cancelled or budget exhausted");
@@ -37,6 +53,11 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
     Object.assign(job.record, { schema: 2, owner: await ownerIdentity(), identity: identity(task),
       source: digest(JSON.stringify(await snapshot(task.cwd, { signal: missionSignal }))),
       started: Date.now() });
+    if (previous) {
+      if (job.record.source !== previous.source || job.record.identity !== previous.identity)
+        throw new Error("Operation inputs or checkout changed before fresh verification");
+      job.record.replaces = previous.id;
+    }
     task.operations = [...task.operations ?? [], id];
     await saveDurable(pathFor(task, id), job.record);
     task.lastOperation = job.record;
@@ -72,9 +93,57 @@ export async function startOperation(task, run, missionSignal, kind = "verificat
   return job.record;
 }
 
+function stableRefusal(task, record, evidence) {
+  return /^[a-f0-9]{64}$/.test(evidence.integration?.verified ?? "") && evidence.stableInputs === true &&
+    evidence.status === record.report.status && evidence.source === record.source &&
+    evidence.task === task.id && evidence.baselineHash === task.baselineHash &&
+    evidence.verificationContext === verificationContext(task) &&
+    JSON.stringify(evidence.policy) === JSON.stringify(task.policy) &&
+    digest(JSON.stringify(evidence)) === record.report.receiptHash;
+}
+
+function ownsRetry(task, current, active, session) {
+  return matchesReservation(current, active, task) && active.session === session &&
+    active.owner?.pid === process.pid && !current.pendingRestore && !current.results[active.id] &&
+    current.selection?.session === session && ["run","campaign"].includes(current.selection.kind) &&
+    !exhausted(current.execution ?? {});
+}
+
+// A previous integration's negative verdict is not a reusable receipt. Only
+// replace it in the owning, still-reserved autonomous milestone. Keep both
+// manifests and never re-run a current verifier's own refusal on resume.
+async function replaceUpgradedRefusal(task, record, session, signal, retry) {
+  const {report} = record;
+  if (!retry || !session || record.session !== session || task.autonomous !== true ||
+      task.refactor?.session !== session || record.kind !== "verification" ||
+      report.status !== "NOT VERIFIED" || report.source !== record.source ||
+      dirname(report.receipt) !== task.directory) return;
+  const evidence = await read(report.receipt);
+  if (!stableRefusal(task, record, evidence)) return;
+  const previous = evidence.integration.verified;
+  const {directory} = task.refactor;
+  return withCampaignLock(directory, async () => {
+    const current = await read(state(directory));
+    const active = await optional(reservation(directory));
+    if (!ownsRetry(task, current, active, session)) return;
+    const tools = await retry.inputs(task, {signal});
+    if (tools.integration === previous || evidence.toolIdentity !== toolIdentity({...tools, integration:previous}) ||
+        evidence.verificationContext !== verificationContext(task)) return;
+    return startOperation(task, retry.run, signal, record.kind, session, record);
+  });
+}
+
 // Restore only a sealed, uncollected result from this exact task. The durable
 // operation manifest and task pointer must agree. A live owner is never stolen.
-export async function restoreCompletedOperation(task, missionSignal, session) {
+function completedFor(task, record, pointer, signal) {
+  return record.status === "COMPLETE" && record.task === task.id &&
+    !record.collected && record.report?.receipt && record.report.status !== "CANCELLED" &&
+    digest(JSON.stringify(record)) === digest(JSON.stringify(pointer)) &&
+    record.identity === identity(task) && !signal?.aborted && !exhausted(task) &&
+    !["CANCELLED","VERIFIED"].includes(task.state);
+}
+
+export async function restoreCompletedOperation(task, missionSignal, session, retry) {
   const pointer = task?.lastOperation;
   if (pointer?.session && !pointer.collected && pointer.session !== session)
     throw Object.assign(new Error("Open the owning session to recover its verification operation"), {checkoutConflict:true});
@@ -89,12 +158,8 @@ export async function restoreCompletedOperation(task, missionSignal, session) {
     const record = await read(pathFor(task,pointer.id));
     if (record.owner && await ownerAlive(record.owner))
       throw new Error("Verification operation still belongs to another live process");
-    const complete = record.status === "COMPLETE" && record.task === task.id &&
-      !record.collected && record.report?.receipt && record.report.status !== "CANCELLED" &&
-      digest(JSON.stringify(record)) === digest(JSON.stringify(pointer)) &&
-      record.identity === identity(task) && !missionSignal?.aborted && !exhausted(task) &&
-      !["CANCELLED","VERIFIED"].includes(task.state);
-    const matches = complete && record.source === digest(JSON.stringify(await snapshot(task.cwd,{signal:missionSignal})));
+    const matches = completedFor(task, record, pointer, missionSignal) &&
+      record.source === digest(JSON.stringify(await snapshot(task.cwd, {signal:missionSignal})));
     if (!matches) {
       // No uncollected or interrupted worker can leave a reusable fullGate.
       delete task.fullGate;
@@ -107,6 +172,8 @@ export async function restoreCompletedOperation(task, missionSignal, session) {
       await persist(task);
       return;
     }
+    const fresh = await replaceUpgradedRefusal(task, record, session, missionSignal, retry);
+    if (fresh) return fresh;
     const controller = new AbortController();
     const signal = missionSignal ? AbortSignal.any([controller.signal,missionSignal]) : controller.signal;
     const claimed = {...record,owner:await ownerIdentity()};
@@ -145,80 +212,97 @@ export async function operationStatus(task, id) {
     status: saved.status === "PENDING" ? "INTERRUPTED" : saved.status };
 }
 
+async function waitForWorker(job, signal, waitMs) {
+  if (job.record.status !== "PENDING" || signal?.aborted) return;
+  let timer, abort;
+  try {
+    await Promise.race([job.done, new Promise(resolve => {
+      timer = setTimeout(resolve, waitMs);
+      abort = resolve;
+      signal?.addEventListener("abort", abort, {once:true});
+    })]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+function ensureOwned(task, job) {
+  if (jobs.get(key(task)) !== job || job.signal?.aborted || job.controller.signal.aborted || exhausted(task))
+    throw new Error("Operation cancelled during collection");
+}
+
+// Retire a rejected owned result before dropping the live job. Otherwise
+// an uncollected COMPLETE pointer could wedge the same process on resume.
+async function retireRejected(task, job, error) {
+  if (jobs.get(key(task)) !== job) return;
+  await withCampaignLock(join(task.directory, "operation-recovery"), async () => {
+    if (jobs.get(key(task)) !== job) return;
+    const record = {...job.record, owner:null, status:job.signal?.aborted ? "CANCELLED" : "INTERRUPTED", reason:error.message};
+    delete task.fullGate;
+    delete task.contractEvidence;
+    if (record.kind === "baseline") delete task.baselineReceipt;
+    task.lastOperation = record;
+    await saveDurable(pathFor(task, record.id), record);
+    await persist(task);
+  });
+}
+
+// A tool-local abort must not consume an otherwise complete result.
+function locallyInterrupted(task, job, signal) {
+  return signal?.aborted && jobs.get(key(task)) === job && !job.signal?.aborted &&
+    !job.controller.signal.aborted && job.record.status === "COMPLETE";
+}
+
+async function validateCompletion(task, job, validate, signal) {
+  await job.done;
+  const record = job.record;
+  if (record.status !== "COMPLETE") throw new Error(record.reason ?? record.status);
+  ensureOwned(task, job);
+  if (record.identity !== identity(task) || record.source !== digest(JSON.stringify(await snapshot(task.cwd, {signal}))))
+    throw new Error("Operation inputs or checkout changed");
+  const valid = typeof validate === "function" && await validate(record.report, signal);
+  ensureOwned(task, job);
+  if (!signal?.aborted && !valid) throw new Error("Completed operation evidence is stale or unverified");
+}
+
 export async function collectOperation(task, id, validate, signal, waitMs = 10000) {
   const job = jobs.get(key(task));
   if (!job || job.record.id !== id) {
     const saved = await operationStatus(task, id);
     throw new Error("Operation not owned by this live session: " + saved.status + "; run a fresh check on the same task");
   }
-  if (job.record.status === "PENDING") {
-    let timer, abort;
-    try {
-      await Promise.race([job.done, new Promise(resolve => {
-        timer = setTimeout(resolve, waitMs);
-        abort = resolve;
-        if (signal?.aborted) resolve();
-        else signal?.addEventListener("abort", abort, { once: true });
-      })]);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-    }
-  }
+  await waitForWorker(job, signal, waitMs);
   const record = job.record;
   const pending = () => ({ status: "NOT VERIFIED", operation: { id, state: "PENDING" } });
   if (record.status === "PENDING" || signal?.aborted) return pending();
   if (job.collecting) return pending();
-  job.collecting = true;
+  const claim = job.collecting = Promise.withResolvers();
   let retain = false;
-  const ensureOwned = () => {
-    if (jobs.get(key(task)) !== job || job.signal?.aborted || job.controller.signal.aborted || exhausted(task))
-      throw new Error("Operation cancelled during collection");
-  };
   try {
-    await job.done;
-    if (record.status !== "COMPLETE") throw new Error(record.reason ?? record.status);
-    ensureOwned();
-    if (record.identity !== identity(task) || record.source !== digest(JSON.stringify(await snapshot(task.cwd, { signal }))))
-      throw new Error("Operation inputs or checkout changed");
-    const valid = typeof validate === "function" && await validate(record.report, signal);
-    ensureOwned();
+    await validateCompletion(task, job, validate, signal);
     if (signal?.aborted) { retain = true; return pending(); }
-    if (!valid) throw new Error("Completed operation evidence is stale or unverified");
     await withCampaignLock(join(task.directory,"operation-recovery"),async()=>{
-      ensureOwned();
+      ensureOwned(task, job);
       if(signal?.aborted)return;
       const collected={...record,collected:Date.now()};
       await saveDurable(pathFor(task,id),collected);
       task.lastOperation=collected;
       await persist(task);
-      ensureOwned();
+      ensureOwned(task, job);
     });
     if (signal?.aborted) { retain = true; return pending(); }
     return record.report;
   } catch (error) {
-    // Polling/collection is itself an OMP tool call. Its local abort must not
-    // consume an otherwise completed operation or invalidate its evidence.
-    if (signal?.aborted && jobs.get(key(task)) === job &&
-        !job.signal?.aborted && !job.controller.signal.aborted && record.status === "COMPLETE") {
+    if (locallyInterrupted(task, job, signal)) {
       retain = true;
       return pending();
     }
-    // Retire a rejected owned result before dropping the live job. Otherwise
-    // an uncollected COMPLETE pointer could wedge the same process on resume.
-    if (jobs.get(key(task))===job) await withCampaignLock(join(task.directory,"operation-recovery"),async()=>{
-      if(jobs.get(key(task))!==job)return;
-      const rejected={...record,owner:null,status:job.signal?.aborted?"CANCELLED":"INTERRUPTED",reason:error.message};
-      delete task.fullGate;
-      delete task.contractEvidence;
-      if(record.kind==="baseline")delete task.baselineReceipt;
-      task.lastOperation=rejected;
-      await saveDurable(pathFor(task,id),rejected);
-      await persist(task);
-    });
+    await retireRejected(task, job, error);
     throw error;
   } finally {
-    job.collecting = false;
+    delete job.collecting;
+    claim.resolve();
     if (!retain && jobs.get(key(task)) === job) jobs.delete(key(task));
   }
 }
@@ -257,6 +341,10 @@ export async function stopOperations(task) {
       await persist(task);
     }
   }
+  await stopLegacyOperations(task);
+}
+
+async function stopLegacyOperations(task) {
   for (const id of task?.operations ?? []) {
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;
     const legacy = await read(join(task.directory, "operations", id, "manifest.json")).catch(() => undefined);

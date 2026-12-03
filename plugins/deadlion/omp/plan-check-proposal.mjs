@@ -33,7 +33,7 @@ const pytestTarget = arg => {
   return testFile(file) && file.endsWith('.py') && ids.every(id => /^\w+$/.test(id));
 };
 
-function pytest(args) {
+export function supportedPytestArgs(args) {
   let targets = 0;
   for (let i = 0; i < args.length; i++) {
     if (pytestFlags.has(args[i])) continue;
@@ -48,9 +48,9 @@ function pytest(args) {
 function checkType(argv) {
   const [cmd, ...args] = argv;
   if (python(cmd)) {
-    if (args[0] === '-m' && args[1] === 'pytest' && pytest(args.slice(2))) return 'functional';
+    if (args[0] === '-m' && args[1] === 'pytest' && supportedPytestArgs(args.slice(2))) return 'functional';
   }
-  if (cmd === 'pytest' && pytest(args)) return 'functional';
+  if (cmd === 'pytest' && supportedPytestArgs(args)) return 'functional';
   if (cmd === 'node' && args[0] === '--test' && args.length > 1 && args.slice(1).every(testFile)) return 'functional';
   if (cmd === 'npm') {
     const offset = args[0] === '--prefix' && localPath(args[1]) ? 2 : 0;

@@ -26,7 +26,7 @@ import { automateCampaign } from "./campaign-automation.mjs";
 import { planningTurn } from "./campaign-planning-turn.mjs";
 import { loadTask, taskEntry as entry, terminal } from "./task-selection.mjs";
 import { hashTree, measureBaseline, registerVerifier, requiresLongOperation, reusableReceipt, verifierOperation } from "./task-verification.mjs";
-import { activeOperation, foreignOperation, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
+import { activeOperation, foreignOperation, onOperationSettled, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
@@ -389,7 +389,9 @@ export class EngineeringSession {
       timer.unref();
       this.timers.set(key, timer);
     }
-    await restoreCompletedOperation(task, generation.signal, ctx.sessionManager?.getSessionId());
+    await restoreCompletedOperation(task, generation.signal, ctx.sessionManager?.getSessionId(), {
+      run: signal => this.fullCheck(task, signal, ctx, true), inputs: verifyToolInputs,
+    });
     if (activeOperation(task)) {
       showTaskStatus(ctx, "Waiting for verification operation " + task.lastOperation.id);
       return;
@@ -552,6 +554,7 @@ export class EngineeringSession {
 
   async session_shutdown(_event, ctx) {
     const key = this.session(ctx);
+    owners.delete(key);
     const selected = await this.tasks.get(key);
     const task = foreignOperation(selected, ctx.sessionManager?.getSessionId()) ? undefined : selected;
     const unavailable = this.unavailable.has(key);
@@ -627,12 +630,15 @@ export class EngineeringSession {
     } catch (error) {
       await this.failStop(task, ctx, event, error);
     } finally {
-      if (task && this.tasks.get(this.session(ctx)) === task && terminal.has(task.state)) {
-        await stopOperations(task).catch(() => {});
-        this.release(ctx, task);
-        await parkMilestone(task);
-      }
+      await this.releaseTerminal(task, ctx);
     }
+  }
+
+  async releaseTerminal(task, ctx) {
+    if (!task || this.tasks.get(this.session(ctx)) !== task || !terminal.has(task.state)) return;
+    await stopOperations(task).catch(() => {});
+    this.release(ctx, task);
+    await parkMilestone(task);
   }
 
   async acceptVerification(task, ctx, signal) {
@@ -667,9 +673,50 @@ export class EngineeringSession {
       if (interrupted(task, event)) { await stopOperations(task); return outcome(task, ctx); }
       task.state = "PENDING";
       task.last = {status:"NOT VERIFIED", operation:report.operation, reason:report.next};
-      return outcome(task, ctx);
+      await outcome(task, ctx);
+      this.wakeCampaign(task, ctx, job);
+      return;
     }
     if (report.next && !operatorWait(task)) return {decision:"block", reason:report.next};
+  }
+
+  wakeCampaign(task, ctx, job) {
+    const key = this.session(ctx);
+    // dl-omp already owns the collect/next-prompt loop. Only one driver may deliver that handoff.
+    if (ctx.mode === "rpc" && process.env.DL_OPERATION_COLLECTOR === "supervisor") return;
+    if (!["rpc","tui"].includes(ctx.mode) || !this.pi.sendMessage || !task.autonomous ||
+        !(task.refactor || task.refactorFinal) || !job.session || job.session !== key) return;
+    const collect = () => this.collectSettled(task, ctx, job, key);
+    onOperationSettled(task, job.id, collect)?.catch(error => ctx.ui?.notify?.("Verification handoff failed: " + error.message, "error"));
+  }
+
+  async collectSettled(task, ctx, job, key) {
+    if (owners.get(key)?.task !== task || this.session(ctx) !== key || task.state !== "PENDING" ||
+        task.lastOperation?.collected || task.lastOperation?.id !== job.id) return;
+    const signal = this.signal(ctx);
+    try {
+      const reason = exhausted(task);
+      if (reason) return await this.pauseForBudget(task, ctx, reason);
+      // The worker has settled. Validate once under the mission's own limits,
+      // not a short stop-hook timeout. Only an actionable handoff wakes OMP.
+      const report = await verifierOperation(this, task, ctx, {op:"collect", id:job.id}, signal);
+      if (report.operation?.state === "PENDING") return !signal?.aborted;
+      if (report.next && !operatorWait(task)) await this.deliverHandoff(task, ctx, key, report.next);
+    } catch (error) {
+      if (owners.get(key)?.task === task && !signal?.aborted && !terminal.has(task.state))
+        await this.failStop(task, ctx, {signal}, error);
+    } finally {
+      await this.releaseTerminal(task, ctx);
+    }
+  }
+
+  async deliverHandoff(task, ctx, key, next) {
+    const owner = owners.get(key)?.task;
+    if (!owner || this.session(ctx) !== key || exhausted(owner) || terminal.has(owner.state)) return;
+    const campaign = task.refactor?.campaign ?? task.missionId;
+    if (owner !== task && (!campaign || (owner.refactor?.campaign ?? owner.missionId) !== campaign)) return;
+    await this.pi.sendMessage({customType:"deadlion.operation", display:false, content:next},
+      {deliverAs:"nextTurn", triggerTurn:true});
   }
 
   async failStop(task, ctx, event, error) {
