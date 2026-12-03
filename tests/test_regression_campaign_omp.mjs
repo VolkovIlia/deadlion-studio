@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdir,mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,rm,symlink,writeFile,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {openTask,read,save} from '../plugins/deadlion/omp/evidence.mjs';
+import {digest,openTask,read,save,snapshot} from '../plugins/deadlion/omp/evidence.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
 import {activeRefactor,startRefactor,bindMilestone,completeMilestone,finalRefactorTask} from '../plugins/deadlion/omp/refactor.mjs';
 import {activateMilestone,state} from '../plugins/deadlion/omp/refactor-state.mjs';
 import {attachCatalogGrant,prepareCatalogGrant} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
+import {withPytestTrials} from '../plugins/deadlion/omp/pytest-workspace.mjs';
+import {saveCheckpointBytes} from '../plugins/deadlion/omp/candidate-bundle.mjs';
 
-const spec='Status: active\n\n### T3: Preserve the final phase\nFiles: replies.py, tests/test_replies.py\nChange: Preserve terminal phases\nTest: Assert a completed transition cannot reopen\nVerify: python3 -m pytest -q tests/test_replies.py\nDepends: —\n';
+const existing='tests/test_replies.py', added='tests/test_terminal.py';
+const plan=target=>`Status: active\n\n### T3: Preserve the final phase\nFiles: replies.py, ${target}\nChange: Preserve terminal phases\nTest: Assert a completed transition cannot reopen\nVerify: python3 -m pytest -q ${target}\nDepends: —\n`;
 const original='def transition(state, requested):\n    return requested\n';
 const fixed='def transition(state, requested):\n    return state if state == "done" else requested\n';
 const suite='from replies import transition\n\ndef test_open_transition():\n    assert transition("open", "done") == "done"\n';
 const regression='\n\ndef test_final_transition():\n    assert transition("done", "open") == "done"\n';
-async function setup(t){
+const newModule='def test_final_transition():\n    from replies import transition\n    assert transition("done", "open") == "done"\n';
+async function setup(t,target=existing){
   const temp=await mkdtemp(join(tmpdir(),'regression-proof-')),cwd=join(temp,'repo');
   const env={XDG_STATE_HOME:join(temp,'state'),DL_ENGINEERING_POLICY:join(temp,'policy.json')};
   const old=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
@@ -23,13 +27,13 @@ async function setup(t){
   Object.assign(process.env,env);await mkdir(join(cwd,'tests'),{recursive:true});
   await writeFile(env.DL_ENGINEERING_POLICY,'{}');
   await writeFile(join(cwd,'pytest.ini'),'[pytest]\naddopts = -q\n');
-  for(const [name,text] of [['replies.py',original],['tests/test_replies.py',suite],['plan.md',spec],['.gitignore','__pycache__/\n.pytest_cache/\n']])await writeFile(join(cwd,name),text);
+  for(const [name,text] of [['replies.py',original],[existing,suite],['plan.md',plan(target)],['.gitignore','__pycache__/\n.pytest_cache/\n']])await writeFile(join(cwd,name),text);
   const git=(...args)=>execFileSync('git',['-C',cwd,'-c','user.name=Fixture','-c','user.email=t@example.invalid',...args]);
   git('init','-q');git('add','.');git('commit','-qm','original');
   const ctx={cwd,sessionManager:{getSessionId:()=>'regression-session'}};
   const origin=await openTask(ctx,'Implement the campaign');await startRefactor(ctx,'plan.md',origin);
   const {directory,current}=await activeRefactor(cwd);
-  const step={name:'T3 Verify 1',type:'functional',scope:current.steps.T3.scope,milestones:['T3'],cwd:'.',argv:['python3','-m','pytest','-q','tests/test_replies.py']};
+  const step={name:'T3 Verify 1',type:'functional',scope:current.steps.T3.scope,milestones:['T3'],cwd:'.',argv:['python3','-m','pytest','-q',target]};
   attachCatalogGrant(current,await prepareCatalogGrant(origin,current,[step]));await save(state(directory),current);
   const task=await openTask(ctx,'Implement T3');await bindMilestone(ctx,'T3',task);await activateMilestone(ctx,task);
   return {task,ctx,cwd};
@@ -54,4 +58,75 @@ test('a campaign qualifies an added regression without approving edits to its ol
   assert.equal(final.status,'PASS',JSON.stringify(final.failures));
   assert.equal((await read(final.receipt)).checks.find(c=>c.name===proof.name).coverage.execution.passed,2);
   assert.equal(await readFile(path,'utf8'),suite+regression);
+});
+
+test('a new-only approved module must turn a checkpoint assertion red and replay it green at final comparison',async t=>{
+  const {task,ctx,cwd}=await setup(t,added), path=join(cwd,added);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(path,newModule.replace('("done", "open")','("open", "done")'));
+  assert.notEqual((await verify(task,undefined,Infinity)).status,'PASS','Passing on the checkpoint is not a regression');
+  await writeFile(path,newModule);
+  const node=added+'::test_final_transition';
+  const check=async result=>{
+    assert.equal(result.status,'PASS',JSON.stringify(result.failures));
+    const {checks}=await read(result.receipt);
+    const proof=checks.find(c=>c.name==='plan: T3 Verify 1');
+    assert.deepEqual(proof.testRevision.red.nodes,[node]);
+    assert.deepEqual(proof.testRevision.green.nodes,[node]);
+    assert.deepEqual(proof.coverage.execution.passedNames,[node]);
+  };
+  const milestone=await verify(task,undefined,Infinity);
+  await check(milestone);
+  await completeMilestone(task,milestone);
+  const blob=join(task.directory,'checkpoint-bytes','blobs',digest(original));
+  await writeFile(blob,fixed);
+  const refused=await verify(await finalRefactorTask(ctx),undefined,Infinity);
+  assert.match(refused.failures.find(c=>c.name==='plan: T3 Verify 1')?.reason??'',/checkpoint bytes unavailable/i);
+  await writeFile(blob,original);
+  await check(await verify(await finalRefactorTask(ctx),undefined,Infinity));
+  assert.equal(await readFile(path,'utf8'),newModule);
+});
+
+test('trial substitutions of a new module delete and recreate only the private copy',async t=>{
+  const {task,cwd}=await setup(t,added), path=join(cwd,added);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(path,newModule);
+  const current=await snapshot(cwd);
+  const spec={task,python:task.tools.approvedCommands.find(c=>c.command==='python3').path,
+    options:()=>({cwd}),current,directory:task.directory,checkpoint:task.baselineHash,
+    tests:[added],newTests:[added],production:['replies.py']};
+  await withPytestTrials(spec,async({before,after,run})=>{
+    assert.equal(before.get(added),null);
+    assert.equal(after.get(added).toString(),newModule);
+    const absent=await run('original-tests',[added]);
+    assert.equal(absent.code,4,absent.stderr);
+    assert.match(absent.stderr,/file or directory not found/);
+    assert.equal(await readFile(path,'utf8'),newModule);
+    const restored=await run('candidate',[added]);
+    assert.equal(restored.code,0,restored.stderr);
+    assert.equal(restored.pytestReport.items[added+'::test_final_transition'].phases.call,'passed');
+  });
+
+  const reject=(changes,reason=/requires frozen regular files/)=>
+    assert.rejects(withPytestTrials({...spec,...changes},()=>true),reason);
+  await reject({newTests:undefined});
+  await reject({newTests:[]});
+  await reject({newTests:added});
+  await reject({tests:[],production:[added,'replies.py']});
+  // The checkpoint knows this tracked path, but its blob was outside the captured scope.
+  await reject({tests:[existing],newTests:[existing]});
+  await chmod(path,0o4644);
+  await reject({current:await snapshot(cwd)},/regular candidate file/);
+  await rm(path);
+  await reject({current:await snapshot(cwd)},/regular candidate file/);
+  await symlink('test_replies.py',path);
+  await reject({current:await snapshot(cwd)},/regular candidate file/);
+
+  // A tracked deletion is an entry with missing worktree bytes, not a new-module authorization.
+  await rm(join(cwd,existing));
+  const deleted=await snapshot(cwd), directory=join(task.directory,'deleted-input');
+  await saveCheckpointBytes(directory,cwd,deleted,[existing]);
+  await writeFile(join(cwd,existing),suite);
+  await reject({directory,checkpoint:digest(JSON.stringify(deleted)),current:await snapshot(cwd),
+    tests:[existing],newTests:[existing],production:[]});
 });

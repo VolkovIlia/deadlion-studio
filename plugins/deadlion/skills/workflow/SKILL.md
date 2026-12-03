@@ -50,6 +50,8 @@ If native Pyright alone reports missing imports on a delegated pytest path, requ
 
 For delegated `python -m pytest` checks at the project root, add regression cases without rewriting existing tests or fixtures. The gate runs the original tests on the candidate, the revised suite on checkpoint production code, and the revised suite on the candidate. At least one added assertion must fail on checkpoint code and every selected case must pass on the candidate. Do not delete the regression, supply real credentials or roll back the shared checkout to produce this evidence.
 
+A delegated mixed Python milestone may create a `tests/test_*.py` module (including in subdirectories) explicitly named in both its scope and pinned pytest targets. It is not a baseline invariant. The controller verifies its absence in the checkpoint, requires an added assertion in that module to fail on checkpoint production and pass on the candidate, and repeats the proof at final comparison. Collection, setup and import errors are not failing assertions.
+
 These trials use a private read-only file view, synthetic offline credentials and no host network. For locally cached digest-pinned PostgreSQL/pgvector and Redis images in a supported test Compose manifest, the controller starts fresh services over private Unix sockets per trial. It does not execute Compose commands or mount its volumes. Missing prerequisites are not passing evidence.
 
 An incidental note or `done` checkbox is not a technical plan revision. On an owned attempt the controller can archive these annotations, restore the registered Markdown and require a fresh gate. Leave code and test edits intact; do not reset the checkout.

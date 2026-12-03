@@ -43,17 +43,19 @@ def pytest_pyfunc_call(pyfuncitem):
         return True
 `;
 
-async function project(t, revised = changed, baseCode = 'return 0', approved = args, hooks = conftest) {
+async function trials(t, {before, after, approved, originalArgs, hooks = '', baseCode = 'return 0', unchanged = {}}) {
   const root = await mkdtemp(join(tmpdir(),'dl-pytest-proof-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   async function run(variant, actual) {
     assert.ok(versions.includes(variant),variant);
-    assert.deepEqual(actual, approved);
+    assert.deepEqual(actual, variant === 'original-tests' ? originalArgs : approved);
     const cwd = join(root,variant);
     await mkdir(cwd);
     const report = join(cwd,'private-report.json');
     await Promise.all([
-      writeFile(join(cwd,file),variant === 'original-tests' ? original : revised),
+      ...[...(variant === 'original-tests' ? before : after)]
+        .filter(([,content])=>content !== null).map(([path,content])=>writeFile(join(cwd,path),content)),
+      ...Object.entries(unchanged).map(([path,content])=>writeFile(join(cwd,path),content)),
       writeFile(join(cwd,'conftest.py'),hooks),
       writeFile(join(cwd,'rules.py'),`def score(n):\n    ${variant === 'baseline' ? baseCode : 'return n'}\n`),
     ]);
@@ -64,8 +66,12 @@ async function project(t, revised = changed, baseCode = 'return 0', approved = a
     const pytestReport = await readFile(report,'utf8').then(JSON.parse,()=>null);
     return {...result,pytestReport};
   }
-  return provePytestRevision({step:{argv:['python3','-m','pytest',...approved]},tests:[file],
-    before:bytes(original),after:bytes(revised),run});
+  return provePytestRevision({step:{argv:['python3','-m','pytest',...approved]},tests:[...after.keys()],
+    before,after,run});
+}
+
+function project(t, revised = changed, baseCode = 'return 0', approved = args, hooks = conftest) {
+  return trials(t,{before:bytes(original),after:bytes(revised),approved,originalArgs:approved,hooks,baseCode});
 }
 
 test('approved filter preserves old results and proves each async parametrized node',async t=>{
@@ -160,4 +166,97 @@ test('unsupported modes and missing phase evidence are never inferred from conso
     assert.notEqual(proof.status,'PASS');
     assert.ok(proof.reason);
   }
+});
+
+const fresh = 'test_fresh.py';
+const newTest = `"""Tests added after the frozen checkpoint."""
+import pytest
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_new(n):
+    from rules import score
+    assert score(n) == n
+`;
+const newInputs = (source = newTest) => ({before:new Map([[fresh,null]]),
+  after:new Map([[fresh,Buffer.from(source)]]),approved:['-q',fresh]});
+
+test('new-only module proves red and green without executing an untargeted original run',async t=>{
+  const result = await trials(t,newInputs());
+  assert.equal(result.status,'PASS',result.reason);
+  assert.deepEqual(result.original,{status:'NOT_APPLICABLE',passed:0,nodes:[],absent:[fresh]});
+  assert.deepEqual(result.red.nodes,[`${fresh}::test_new[1]`]);
+  assert.deepEqual(result.green.nodes,[`${fresh}::test_new[0]`,`${fresh}::test_new[1]`]);
+});
+
+test('mixed original leg keeps unchanged selectors, changed modules and all selection options',async t=>{
+  const inputs = newInputs(), stable = 'test_stable.py::test_stable';
+  inputs.before.set(file,Buffer.from(original));
+  inputs.after.set(file,Buffer.from(changed));
+  const keep = ['-o','addopts=',stable,'-k','stable or new',file,'-q'];
+  const approved = [`${fresh}::test_new`,...keep];
+  const result = await trials(t,{...inputs,approved,originalArgs:keep,hooks:conftest,
+    unchanged:{'test_stable.py':'def test_stable(): assert 1 + 1 == 2\n'}});
+  assert.equal(result.status,'PASS',result.reason);
+  assert.deepEqual(result.original.nodes,[stable,`${file}::TestRules::test_stable`]);
+  assert.deepEqual(result.original.absent,[fresh]);
+  assert.equal(result.green.executed,6);
+});
+
+test('every absent module needs its own assertion red, not credit from a sibling',async t=>{
+  const inputs = newInputs(), second = 'test_other.py';
+  inputs.before.set(second,null);
+  inputs.after.set(second,Buffer.from('def test_other():\n    from rules import score\n    assert score(0) == 0\n'));
+  inputs.approved.push(second);
+  const result = await trials(t,inputs);
+  assert.equal(result.phase,'baseline',result.reason);
+  assert.equal(result.status,'NOT VERIFIED');
+  assert.match(result.reason,/test_other\.py/);
+});
+
+test('missing bytes, implicit selectors and module-level setup cannot stand in for checkpoint absence',async()=>{
+  for (const overrides of [
+    {before:new Map()}, {before:new Map([[fresh,undefined]])}, {after:new Map([[fresh,null]])},
+    {approved:['-k',fresh,file]}, {after:new Map([[fresh,Buffer.from('import rules\n'+newTest)]])},
+  ]) {
+    const {before,after,approved} = {...newInputs(),...overrides};
+    const result = await provePytestRevision({step:{argv:['python3','-m','pytest',...approved]},tests:[fresh],
+      before,after,run:()=>assert.fail('unauthorized revision executed')});
+    assert.equal(result.status,'NOT VERIFIED');
+    assert.equal(result.phase,undefined,result.reason);
+    assert.match(result.reason,/bytes|target|test definitions/);
+  }
+});
+
+test('new module import, collection, and skipped candidate are not proof',async t=>{
+  const imported = await trials(t,newInputs(newTest.replace('from rules import score','from missing_rule_module import score')));
+  assert.equal(imported.status,'NOT VERIFIED');
+  assert.match(imported.reason,/without an assertion/);
+  const collection = await trials(t,{...newInputs(),hooks:'def pytest_generate_tests(metafunc): raise ValueError("invalid data")\n'});
+  assert.equal(collection.status,'NOT VERIFIED');
+  assert.match(collection.reason,/unsuccessful collection/);
+  const skipped = await trials(t,newInputs(newTest.replace('assert score(n) == n',
+    'assert score(n) == n\n    if n: pytest.skip("not a green call")')));
+  assert.notEqual(skipped.status,'PASS');
+  assert.equal(skipped.phase,'candidate',skipped.reason);
+  assert.match(skipped.reason,/did not pass/);
+});
+
+test('an unaccounted-for missing selector fails the mixed original leg',async t=>{
+  const missing = 'test_unavailable.py';
+  const result = await trials(t,{...newInputs(),approved:[fresh,'-q',missing],originalArgs:['-q',missing]});
+  assert.equal(result.status,'NOT VERIFIED');
+  assert.equal(result.phase,'original-tests');
+  assert.notEqual(result.data.code,0);
+  assert.equal(result.original,undefined);
+});
+
+test('new-only evidence rejects parameter identities that change between checkpoint and candidate',async t=>{
+  const hooks = `from rules import score
+def pytest_make_parametrize_id(config, val, argname):
+    return str(score(val))
+`;
+  const result = await trials(t,{...newInputs(),hooks});
+  assert.equal(result.status,'NOT VERIFIED');
+  assert.equal(result.phase,'candidate',result.reason);
+  assert.match(result.reason,/different test nodes/);
 });

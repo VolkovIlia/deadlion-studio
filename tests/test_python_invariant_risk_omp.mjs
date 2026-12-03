@@ -29,6 +29,16 @@ test('RRULE loss in a comment does not impose an invariant on calendar queue wor
   await check(t, {'celery_app.py': `def publish(queue, event):\n    ${comment}\n    queue.put(event)\n`}, []);
 });
 
+test('pool capacity keys and log fields are not overflow events in a different worker', async t => {
+  const pool = 'options = {"max_overflow": 4}\nengine(max_overflow=4)\nlog("pool max_overflow=%d", 4)\n';
+  const files = {'database.py':pool, 'worker.py':'queue = make_queue()\n'};
+  await check(t, files, []);
+  files['database.py'] += 'if reason == "max_overflow": notify()\n';
+  await check(t, files, [loss('database.py', 'cross-file')]);
+  files['database.py'] = pool + 'def on_queue_overflow(): notify()\n';
+  await check(t, files, [loss('database.py')]);
+});
+
 test('executable loss and recovery still require evidence, including text after a literal hash', async t => {
   await check(t, {
     'worker.py': 'def handle(lost, event):\n    if lost:\n        recover(event)  # batch boundary\n',

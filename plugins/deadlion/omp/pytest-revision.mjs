@@ -22,14 +22,34 @@ async function inventory(tests,before,after) {
     if (!path.endsWith('.py') || basename(path) === 'conftest.py')
       throw new Error(`Not a supported pytest test module: ${path}`);
     const old = before.get(path), revised = after.get(path);
-    if (!Buffer.isBuffer(old) || !Buffer.isBuffer(revised))
+    // Only the frozen workspace's explicit null attests checkpoint absence.
+    if (!before.has(path) || (old !== null && !Buffer.isBuffer(old)) || !Buffer.isBuffer(revised))
       throw new Error(`Missing original/revised pytest bytes: ${path}`);
-    remaining-=old.length+revised.length;
+    remaining-=(old?.length ?? 0)+revised.length;
     if(remaining<0)throw new Error('Modified test inputs exceed the 8 MiB AST inventory limit');
-    return [path,old.toString('base64'),revised.toString('base64')];
+    return [path,old === null ? null : old.toString('base64'),revised.toString('base64')];
   });
   const output = await parseRows(rows);
   return new Map(Object.entries(JSON.parse(output)));
+}
+
+function originalSelectors(args,absent) {
+  if (!absent.size) return args;
+  const remaining = [], removed = new Set();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-k' || arg === '-o') {
+      remaining.push(arg,args[++i]);
+      continue;
+    }
+    const path = arg.split('::',1)[0];
+    if (absent.has(path)) removed.add(path);
+    else remaining.push(arg);
+  }
+  if (removed.size !== absent.size) throw new Error('New pytest module requires an explicit approved target');
+  // Every option remains intact; the only reason this approved argv can now
+  // be unsupported is that its last explicit target was removed.
+  return supportedPytestArgs(remaining) ? remaining : null;
 }
 
 // Never launch the project's interpreter or import project modules to compare ASTs.
@@ -91,8 +111,14 @@ function passedRun(items,code,variant) {
   if (code !== 0) throw new Error(`${variant}: pytest exited ${code}`);
 }
 
-function assertionFailures(items,code,added,stopEarly) {
+function matchesAssertion(spans,observed) {
+  return Array.isArray(observed) && observed.length === 4 &&
+    spans?.some(span=>span.every((position,i)=>position === observed[i]));
+}
+
+function assertionFailures(items,code,added,stopEarly,absent) {
   const nodes = [];
+  const unproven = new Set(absent);
   let executed = 0;
   for (const [id,{definition,phases:p,assertSpan}] of items) {
     if (stopEarly && p && !Object.keys(p).length) continue;
@@ -100,12 +126,13 @@ function assertionFailures(items,code,added,stopEarly) {
       throw new Error(`baseline: ${id} did not execute a complete, unskipped test call`);
     executed++;
     if (p.call === 'passed') continue;
-    if (!Array.isArray(assertSpan) || assertSpan.length !== 4 ||
-        !added.get(definition)?.some(span=>span.every((pos,i)=>pos === assertSpan[i])))
+    if (!matchesAssertion(added.get(definition),assertSpan))
       throw new Error(`baseline: ${id} failed without an assertion in an added test`);
     nodes.push(id);
+    unproven.delete(definition.split('::',1)[0]);
   }
   if (code !== 1 || !nodes.length) throw new Error('baseline: no observed failing assertion in an added test');
+  if (unproven.size) throw new Error('baseline: no failing assertion in new module: '+[...unproven].join(', '));
   return {executed,nodes};
 }
 
@@ -157,14 +184,22 @@ export async function provePytestRevision({step,tests,before,after,run}) {
   try {
     const args = approvedArgs(step), added = await inventory(tests,before,after);
     evidence.added = [...added.keys()];
-    const original = await trial('original-tests',args);
-    const old = reportItems(original,'original-tests',added);
-    passedRun(old,original.code,'original-tests');
-    evidence.original = {passed:old.size,nodes:[...old.keys()]};
+    const absent = new Set(tests.filter(path=>before.get(path) === null));
+    const retained = originalSelectors(args,absent);
+    let old = new Map();
+    if (retained) {
+      const original = await trial('original-tests',retained);
+      old = reportItems(original,'original-tests',added);
+      passedRun(old,original.code,'original-tests');
+      evidence.original = {passed:old.size,nodes:[...old.keys()]};
+    } else {
+      evidence.original = {status:'NOT_APPLICABLE',passed:0,nodes:[]};
+    }
+    if (absent.size) evidence.original.absent = [...absent];
     const baseline = await trial('baseline',args);
     const red = reportItems(baseline,'baseline',added);
     const nodes = addedCases(old,red,added);
-    evidence.red = assertionFailures(red,baseline.code,added,args.includes('-x'));
+    evidence.red = assertionFailures(red,baseline.code,added,args.includes('-x'),absent);
     const candidate = await trial('candidate',args);
     const green = reportItems(candidate,'candidate',added);
     passedRun(green,candidate.code,'candidate');

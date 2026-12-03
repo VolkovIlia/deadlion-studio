@@ -105,12 +105,28 @@ def strip_new_class(part, key, added):
         raise ValueError(f'new class contains non-test definitions: {key}')
 
 
+def strip_new_module_prologue(module):
+    """New modules may document their tests and import pytest for allowed markers.
+
+    Import the code under test inside the test call: arbitrary module imports,
+    assignments, helpers and other collection-time setup are not evidence.
+    """
+    if ast.get_docstring(module) is not None:
+        del module.body[0]
+    if module.body and isinstance(module.body[0], ast.Import):
+        names = module.body[0].names
+        if len(names) == 1 and names[0].name == 'pytest' and names[0].asname is None:
+            del module.body[0]
+
+
 def inventory(path, before, after):
-    old = ast.parse(before, path)
+    old = ast.parse(before or b'', path)
     new = ast.parse(after, path)
+    if before is None:
+        strip_new_module_prologue(new)
     if any(isinstance(node, ast.alias) and node.name == '*' for node in ast.walk(old)):
         raise ValueError(f'cannot establish original wildcard bindings: {path}')
-    scope = symtable.symtable(before, path, 'exec')
+    scope = symtable.symtable(before or b'', path, 'exec')
     added = {}
     new.body = strip_added(old.body, new.body, path, scope, added)
     if not added or ast.dump(old) != ast.dump(new):
@@ -121,7 +137,8 @@ def inventory(path, before, after):
 def main():
     found = {}
     for path, before, after in json.load(sys.stdin):
-        found.update(inventory(path, base64.b64decode(before), base64.b64decode(after)))
+        original = None if before is None else base64.b64decode(before)
+        found.update(inventory(path, original, base64.b64decode(after)))
     json.dump(found, sys.stdout)
 
 

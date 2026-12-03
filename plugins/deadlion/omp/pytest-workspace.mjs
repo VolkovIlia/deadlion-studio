@@ -1,4 +1,4 @@
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,unlink,writeFile} from 'node:fs/promises';
 import {join,resolve,relative,sep} from 'node:path';
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -10,15 +10,23 @@ import {withScratch} from './scratch.mjs';
 import {testImages,withTestServices} from './pytest-services.mjs';
 
 const copier=fileURLToPath(new URL('./pytest_workspace.py',import.meta.url));
-const regular=identity=>Number.isInteger(identity?.[0]) && (identity[0]&0o170000)===0o100000;
+const regular=identity=>Number.isInteger(identity?.[0]) && identity[0]>=0o100000 && identity[0]<=0o100777;
 
-async function inputs(frozen,current,work,paths){
+async function inputs(frozen,{current,newTests,production},work,paths){
   const before=new Map(), after=new Map();
+  const allowed=new Set(Array.isArray(newTests)?newTests:[]);
+  for(const path of production)allowed.delete(path);
   for(const path of paths){
     const old=frozen.tree.files[path]?.[1], next=current.files[path]?.[1];
-    if(!scopeList([path]) || path==='.' || !regular(old) || !regular(next) || old[0]!==next[0] || !frozen.blobs.has(old[1]))
-      throw new Error('Regression proof requires frozen regular files with unchanged mode: '+path);
-    before.set(path,frozen.blobs.get(old[1]));
+    if(!scopeList([path]) || path==='.' || !regular(next))
+      throw new Error('Regression proof requires a regular candidate file: '+path);
+    if(allowed.has(path) && !Object.hasOwn(frozen.tree.files,path)){
+      before.set(path,null);
+    }else{
+      if(!regular(old) || old[0]!==next[0] || !frozen.blobs.has(old[1]))
+        throw new Error('Regression proof requires frozen regular files with unchanged mode: '+path);
+      before.set(path,frozen.blobs.get(old[1]));
+    }
     after.set(path,await readFile(join(work,path)));
   }
   return {before,after};
@@ -51,13 +59,18 @@ export async function withPytestTrials(spec,prove){
   const frozen=await loadCheckpointBytes(directory,checkpoint);
   const paths=[...tests,...production];
   return withWorkspace(spec,paths,async(work,executePytest)=>{
-    const {before,after}=await inputs(frozen,current,work,paths);
+    const {before,after}=await inputs(frozen,spec,work,paths);
     const oldPaths=new Set();
     const run=async(variant,args)=>{
       if(!['candidate','baseline','original-tests'].includes(variant))throw new Error('Unknown pytest trial');
       const restore=new Set(variant==='baseline'?production:variant==='original-tests'?tests:[]);
       for(const p of paths)if(restore.has(p)!==oldPaths.has(p)){
-        await writeFile(join(work,p),(restore.has(p)?before:after).get(p));
+        const file=join(work,p), bytes=(restore.has(p)?before:after).get(p);
+        if(bytes===null)await unlink(file);
+        else if(before.get(p)===null){
+          const mode=current.files[p][1][0]&0o111?0o700:0o600;
+          await writeFile(file,bytes,{flag:'wx',mode});
+        }else await writeFile(file,bytes);
         if(restore.has(p))oldPaths.add(p);else oldPaths.delete(p);
       }
       return executePytest(args);

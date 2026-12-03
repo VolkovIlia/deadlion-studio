@@ -4,42 +4,53 @@ import {stateHome} from './evidence.mjs';
 import {runCandidatePytest,withPytestTrials} from './pytest-workspace.mjs';
 import {candidateEvidence,provePytestRevision} from './pytest-revision.mjs';
 
+const pytestModule = /^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/;
+const delegatedPytest = step => step.campaignCatalog && step.type==='functional' &&
+  (step.cwd??'.')==='.' && step.argv[1]==='-m' && step.argv[2]==='pytest';
+
 // A test-only task or a check of unchanged tests does not need a differential proof.
 export function revisionContext(task,baseline,current,paths,testInput,final){
   if(!task.policy.tests && !task.policy.checks?.some(c=>c.type==='functional'))return;
   const production=paths.filter(p=>!testInput.test(p) && !documentation(p));
-  if(!production.length && !final?.size)return;
-  const tests=paths.filter(p=>testInput.test(p) && (baseline.files[p] || /(?:conftest\.py|pytest\.ini)$/.test(p)));
-  return tests.length || final?.size ? {tests,production,current,final} : undefined;
+  const stage = task.refactor?.step;
+  const mixedPython = task.catalogRevision && stage &&
+    (production.length || stage.scope.some(p=>p.endsWith('.py') && !testInput.test(p))) &&
+    task.policy.checks?.some(delegatedPytest);
+  const newTests = new Set(mixedPython ? paths.filter(p=>pytestModule.test(p) && !Object.hasOwn(baseline.files,p)) : []);
+  if(!production.length && !newTests.size && !final?.size)return;
+  const tests=paths.filter(p=>testInput.test(p) && (baseline.files[p] || newTests.has(p) || /(?:conftest\.py|pytest\.ini)$/.test(p)));
+  return tests.length || final?.size ? {tests,newTests,production,current,final} : undefined;
 }
 
 export function revisionDeficit(ctx,checks){
   if(!ctx)return;
   const covered=new Set(checks.filter(c=>c.status==='PASS' && c.testRevision).flatMap(c=>Object.keys(c.testRevision.files)));
   const missing=ctx.tests.filter(p=>!covered.has(p));
-  if(missing.length)checks.push({name:'existing tests changed with production code',status:'NOT VERIFIED',
+  if(missing.length)checks.push({name:'tests changed with production code',status:'NOT VERIFIED',
     reason:'No frozen regression proof for the changed test bytes: '+missing.join(', ')});
 }
 
 // Final comparison reruns the accepted trial against final candidate bytes;
 // a prior PASS alone never discharges a new test revision.
 function trial(task,step,ctx){
-  if(!ctx || !task.catalogRevision || !step.campaignCatalog || step.type!=='functional' ||
-     step.argv[1]!=='-m' || step.argv[2]!=='pytest' || (step.cwd??'.')!=='.')return;
+  if(!ctx || !task.catalogRevision || !delegatedPytest(step))return;
   const {current}=ctx;
   if(task.refactorFinal){
     const prior=ctx.final?.get('plan: '+step.name);
     if(!prior)return;
-    return {current,directory:join(stateHome(),prior.task),checkpoint:prior.checkpoint,tests:Object.keys(prior.files),production:prior.production};
+    return {current,directory:join(stateHome(),prior.task),checkpoint:prior.checkpoint,tests:Object.keys(prior.files),
+      newTests:prior.newTests??[],production:prior.production};
   }
   if(!task.refactor)return;
   const tests=ctx.tests.filter(p=>step.scope.some(s=>contains(s,p)));
-  if(tests.length)return {current,directory:task.directory,checkpoint:task.baselineHash,tests,production:ctx.production};
+  if(tests.length)return {current,directory:task.directory,checkpoint:task.baselineHash,tests,
+    newTests:tests.filter(p=>ctx.newTests.has(p)),production:ctx.production};
 }
 
 async function regressionCheck(task,step,ctx,spec,python,options){
   const name='plan: '+step.name;
-  if(!spec.tests.every(p=>/^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/.test(p) && step.argv.slice(3).some(arg=>arg.split('::')[0]===p)) ||
+  if(!spec.tests.every(p=>pytestModule.test(p) && step.argv.slice(3).some(arg=>arg.split('::')[0]===p)) ||
+     !spec.newTests.every(p=>step.scope.includes(p) && (task.refactorFinal || task.refactor.step.scope.includes(p))) ||
      !spec.production.length || !spec.production.every(p=>p.endsWith('.py') && step.scope.some(s=>contains(s,p))))
     throw new Error('Differential proof needs an explicit pytest target and scoped Python production changes');
   const result=await withPytestTrials({...spec,task,python,options}, inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
@@ -50,7 +61,7 @@ async function regressionCheck(task,step,ctx,spec,python,options){
     if(!prior.red.nodes.every(id=>observed.has(id)))throw new Error('Final comparison lost a previously verified regression: '+name);
   }
   const testRevision=status==='PASS' ? {files:Object.fromEntries(spec.tests.map(p=>[p,spec.current.files[p][1]])),
-    production:spec.production,...trials} : undefined;
+    ...(spec.newTests.length && {newTests:spec.newTests}),production:spec.production,...trials} : undefined;
   return {name,status,reason,failureKind,phase,executed:!!data && (!phase || phase==='candidate'),data:data??{stdout:'',stderr:''},testRevision};
 }
 

@@ -15,6 +15,8 @@ const riskClasses = [
     trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\(|\bfn\s+(?:pushed|popped|enqueue|dequeue)\b)/,
     parts: [/(?:high_water|occupancy|\.len\(\))/] },
   { name: "loss handling", obligations: ["loss_resync"],
+    // Pool capacity in Python options and log fields is not a loss event.
+    pythonLabels: /(?:[{,]\s*["']max_overflow["']\s*:|\bmax_overflow\s*=(?!=))/g,
     trigger: /(?:dropped|lost|overflow)/,
     parts: [/(?:try_send|try_recv|enqueue|dequeue|queue|resync|recover|restore)/] },
   { name: "retry consistency", obligations: ["retry_phase_index_consistency"],
@@ -65,12 +67,18 @@ async function pythonCommentRows(candidates, options) {
   }
 }
 
+function triggered(item, path, text) {
+  if (!item.trigger.test(text)) return false;
+  if (!item.pythonLabels || !path.endsWith(".py") || !text.includes("max_overflow")) return true;
+  return item.trigger.test(text.replace(item.pythonLabels, " "));
+}
+
 function scanInvariantText(entries, rows) {
   const risk = [];
   const supported = riskClasses.filter(item => item.parts.every(pattern => entries.some(file => pattern.test(file.text))));
   const pushes = new Set(rows.filter(row => row.pushes.length).map(row => row.file));
   for (const {path, text} of entries) {
-    const classes = supported.filter(item => item.trigger.test(text) || item.name === "queue occupancy" && pushes.has(path));
+    const classes = supported.filter(item => triggered(item, path, text) || item.name === "queue occupancy" && pushes.has(path));
     if (!classes.length) continue;
     const local = classes.every(item => item.parts.every(pattern => pattern.test(text)));
     risk.push({ path, classes: classes.map(item => item.name),
