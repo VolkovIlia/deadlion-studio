@@ -204,10 +204,15 @@ export function registerVerifier(pi, controller) {
       op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       milestone: pi.zod.string().optional(), obligation: pi.zod.string().optional(), node: pi.zod.string().optional(),
+      components: pi.zod.string().optional(),
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
     async execute(_id, args, signal, _update, ctx) {
       if (ctx.agent.kind === "sub") throw new Error("The main session owns verification.");
-      if (args?.action === "plan_checks") return result(await automateCampaign(ctx, {}, signal));
+      if (args?.action === "plan_checks") {
+        const request = args.components === undefined ? undefined :
+          {milestone:args.milestone,path:args.path,components:JSON.parse(args.components)};
+        return result(await automateCampaign(ctx, {request}, signal));
+      }
       const verify = !signal?.aborted && (!args?.action || ["verify", "import_receipt"].includes(args.action) ||
         args.action === "operation" && args.op === "start");
       const task = await controller.taskFor(ctx, "", false, false, verify);

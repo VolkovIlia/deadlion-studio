@@ -10,6 +10,7 @@ import { campaignWorkspace, loadReservedTask, matchesReservation, optional, owne
 import { contains, scopeList, OBLIGATIONS } from './coverage.mjs';
 import { invariantRisk } from './gate.mjs';
 import { exhausted } from './execution.mjs';
+import {reviewDelegation} from './campaign-review.mjs';
 
 // Only immutable original test modules can be independently nominated for
 // an invariant. Group by runner instead of copying the file list per stage.
@@ -56,7 +57,7 @@ async function grantTask(ctx, current, directory, active) {
 }
 
 // Only an explicit operator slash command supplies approval or direct delegation.
-export async function automateCampaign(ctx, {approval, delegate = false} = {}, signal) {
+export async function automateCampaign(ctx, {approval, delegate = false, request} = {}, signal) {
   if (ctx.agent?.kind === 'sub') throw new Error('Only the owning main session can inspect or delegate this campaign');
   const {directory,root} = await campaignWorkspace(ctx.cwd);
   return withCampaignLock(directory, async () => {
@@ -68,7 +69,13 @@ export async function automateCampaign(ctx, {approval, delegate = false} = {}, s
     const task = await grantTask(ctx, current, directory, active);
     if (activeOperation(task) || ['COMPLETE','PENDING'].includes(task.lastOperation?.status) && !task.lastOperation.collected)
       throw new Error('Collect the verification operation before delegating checks');
-    if (current.checkCatalog) return {campaign:current.id, revision:current.revision, status:'ALREADY DELEGATED', next:'Continue.'};
+    if (current.checkCatalog) {
+      if (delegate || active && !approval && !request)
+        return {campaign:current.id, revision:current.revision, status:'ALREADY DELEGATED', next:'Continue.'};
+      if (active) throw new Error('Cannot amend checks during a milestone reservation');
+      return reviewDelegation(current,directory,task,{approval,request},signal);
+    }
+    if (request) throw new Error('Review component checks only after delegating the original campaign checks');
     if (!active && digest(JSON.stringify(await snapshot(root,{signal}))) !== current.checkpoint)
       throw new Error('Working checkout differs from the registered checkpoint; no grant issued');
     const plan = await planSource(root, current.path);

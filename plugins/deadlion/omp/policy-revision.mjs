@@ -16,7 +16,7 @@ export function additivePolicy(task, additions, files) {
       additions.some(check => check?.type !== "artifact"))
     throw new Error("Provide a nonempty JSON array of artifact checks");
   for (const check of additions) {
-    if (check.campaignCatalog || check.catalogInputs) throw new Error("Campaign check bindings cannot be authored as artifact revisions");
+    if (check.campaignCatalog || check.catalogInputs || Object.hasOwn(check,'interfaceWitness')) throw new Error("Campaign check bindings cannot be authored as artifact revisions");
     if (!Array.isArray(check.scope) || check.scope.some(path => !Object.hasOwn(files, path) || files[path]?.[1] == null))
       throw new Error("Additional artifact checks require exact existing artifact paths");
   }

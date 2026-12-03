@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
-import { applicableScope, areaClassifier, contains, contractCoverage, coversPath, requiresCoverage, verificationMetadata } from './coverage.mjs';
+import { applicableScope, areaClassifier, contains, contractCoverage, coversComponent, coversPath, requiresCoverage, verificationMetadata } from './coverage.mjs';
 import { eligibleScheduledNames, validateCheckSchedule } from './check-schedule.mjs';
 import { digest, read } from './evidence.mjs';
 import { invariantRisk } from './gate.mjs';
@@ -43,7 +43,8 @@ function scopePaths(scope, files) {
 
 function interfaceGap(row,supporting,claims) {
   if (!row.interface) return '';
-  const uncovered=row.affectedComponents.filter(component=>!supporting.some(c=>coversPath(c,component)));
+  const uncovered=row.affectedComponents.filter(component=>!supporting.some(c=>coversComponent(row,c,component)));
+  if (!uncovered.length) return ' for the shared interface (no complete set of component checks from one review)';
   const fileCheck=claims.find(c=>c.paths?.includes(row.path) && !supporting.includes(c));
   const detail=fileCheck ? fileCheck.name+' declares file scope, not the missing component coverage' : 'file-only scope is insufficient';
   return ' for the shared interface (uncovered components: '+uncovered.join(', ')+'; '+detail+')';
@@ -158,12 +159,12 @@ function campaignAction(current,proof,candidates) {
   }
   const declarations=current.checkCatalog.revision.declarations;
   const added=candidates.filter(step=>!eligible.has(step.id) && !Object.hasOwn(declarations,step.id)).map(step=>step.id);
-  if (added.length) next.push(added.join(', ')+' not named in the original grant. Added prerequisites do not inherit their parents’ milestone-specific checks.');
+  if (added.length) next.push(added.join(', ')+' not named in the original grant. Preview exact parent-check reuse with deadlion_verify action=plan_checks. New stage IDs need an owner-reviewed digest.');
   if (proof.bindable) {
     const ids=new Set(proof.bindable.map(row=>row.milestone));
     next.push('Delegated invariant scope: '+[...ids].join(', ')+'.',bindingAdvice);
   }
-  next.push('Keep uncovered scope NOT VERIFIED. If broader functional checks are needed, report the missing scope for operator review; this campaign’s grant cannot be extended.');
+  next.push('For a shared interface, preview a review with plan_checks, milestone, path and components (JSON mapping every component root to a relevant original functional check name). Do not claim consumer coverage from a producer test. Leave unsupported gaps NOT VERIFIED.');
   return next.join(' ');
 }
 

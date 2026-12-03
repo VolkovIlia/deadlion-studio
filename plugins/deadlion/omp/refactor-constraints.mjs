@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { contains, documentation } from "./coverage.mjs";
+import { contains, documentation, executedInterfaceWitness } from "./coverage.mjs";
 import { catalogApplies } from "./campaign-check-catalog.mjs";
 
 export { unresolvedConstraints, verifyConstraints };
@@ -45,6 +45,8 @@ function verifyConstraints(step, task, paths, checks) {
     if (!command.campaignCatalog || !catalogApplies(command,step)) continue;
     const name="plan: "+command.name;
     requirements.add(name);
+    if (command.interfaceWitness && !paths.includes(command.interfaceWitness.path))
+      missing.push("Expected changed interface: " + command.interfaceWitness.path);
     const row=checks.find(c=>c.name===name && c.status==="PASS" && c.executed && c.data?.code===0);
     if (!matchesCatalogEvidence(command,row)) missing.push(name);
   }
@@ -60,6 +62,12 @@ function matchesCatalogEvidence(command,row) {
   const type=command.type==="invariant" ? "functional" : command.type;
   if (proof?.type!==type || JSON.stringify(proof.argv)!==JSON.stringify(command.argv) ||
       JSON.stringify(proof.paths)!==JSON.stringify(command.scope)) return false;
+  if (command.interfaceWitness !== undefined || proof.interfaceWitness !== undefined)
+    return command.type === "functional" && command.interfaceWitness !== undefined && executedInterfaceWitness(row, command.interfaceWitness);
+  return matchesCatalogResult(command, proof);
+}
+
+function matchesCatalogResult(command, proof) {
   if (command.type==="artifact") return proof.exact===true && proof.requirement===command.requirement && proof.execution?.exitCode===0;
   if (command.type==="invariant" && (JSON.stringify(proof.obligations)!==JSON.stringify(command.obligations) ||
       JSON.stringify(proof.execution?.passedNames)!==JSON.stringify(command.invariants))) return false;

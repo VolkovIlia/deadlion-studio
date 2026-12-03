@@ -57,6 +57,9 @@ export function runCandidatePytest(spec,paths,args){
 export async function withPytestTrials(spec,prove){
   const {current,directory,checkpoint,tests,production}=spec;
   const frozen=await loadCheckpointBytes(directory,checkpoint);
+  for(const [path,pin] of Object.entries(spec.witnessTestPins??{}))
+    if(tests.includes(path) && JSON.stringify(frozen.tree.files[path]?.[1])!==JSON.stringify(pin))
+      throw new Error('Interface test checkpoint differs from its reviewed bytes: '+path);
   const paths=[...tests,...production];
   return withWorkspace(spec,paths,async(work,executePytest)=>{
     const {before,after}=await inputs(frozen,spec,work,paths);

@@ -155,6 +155,8 @@ export async function openTask(ctx, prompt, campaignOrigin) {
   const policy = await selectPolicy(baseline.root, approvedPolicy);
   const modes = ["Standard", "Performance", "Research", "Evolution"];
   validatePolicy(policy, modes, baseline.files);
+  if (policy.checks?.some(check=>Object.hasOwn(check,'interfaceWitness')))
+    throw new Error('Interface witness metadata must come from a reviewed campaign selection');
   if (policyFile && policy.autonomousPlanChecks && (await realpath(policyFile)).startsWith(baseline.root + "/"))
     throw new Error("An unattended campaign grant must come from outside the project checkout");
   const route = classify(prompt, policy, Boolean(process.env.DL_PERF_CONTRACT));

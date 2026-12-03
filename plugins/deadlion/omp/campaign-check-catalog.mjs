@@ -5,6 +5,8 @@ import {contains,scopeList} from './coverage.mjs';
 import {digest,read,snapshot,validatePolicy} from './evidence.mjs';
 import {freezeSuites,invariantFile,invariantPin} from './catalog-invariants.mjs';
 import {validateArtifactTargets} from './catalog-artifacts.mjs';
+import {approvedPrerequisiteName,declaration,proposePrerequisites,recordPrerequisites,selectPrerequisites} from './catalog-prerequisites.mjs';
+import {witnessProjections} from './interface-witness.mjs';
 import {verifyToolInputs} from './gate.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
@@ -14,8 +16,6 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const overlap=(a,b)=>contains(a,b)||contains(b,a);
 const fields=new Set(['name','type','argv','cwd','scope','milestones','requirement','invariants','obligations']);
 const modes=['Standard','Performance','Research','Evolution'];
-// Prerequisites may be added autonomously. They do not authorize new checks.
-const declaration=({depends,...step})=>hash(step);
 const namesStage=(entry,step)=>entry.milestones ? entry.milestones.includes(step.id) : catalogApplies(entry,step);
 
 export function catalogApplies(check,step){
@@ -131,8 +131,11 @@ export async function prepareCatalogGrant(task,current,catalog,{signal,invariant
     }
   });
   const declarations=Object.fromEntries(Object.values(current.steps).map(step=>[step.id,declaration(step)]));
+  const runners=new Set([policy.tests,...(policy.checks??[]).map(c=>c.argv)]
+    .filter(argv=>argv?.[1]==='-m' && argv[2]==='pytest').map(argv=>argv[0]));
   const revision={...binding(current),source:hash(tree),policyHash:hash(policy),verifier:hash(observed),
-    reservedNames:(policy.checks??[]).map(c=>c.name),declarations,catalog,pins,invariantSuites:suites,unavailable};
+    reservedNames:(policy.checks??[]).map(c=>c.name),declarations,catalog,pins,invariantSuites:suites,unavailable,
+    verifyRunners:[...runners].map(runner=>[runner,'-m','pytest'])};
   return {revision,challenge:hash(revision)};
 }
 
@@ -167,6 +170,14 @@ export function catalogRevision(current){
   return revision;
 }
 
+export function prerequisiteProposal(current) {
+  return proposePrerequisites(current,catalogRevision(current));
+}
+
+export function attachPrerequisiteApproval(current,proposal,digest) {
+  recordPrerequisites(current,proposal,prerequisiteProposal(current),digest);
+}
+
 // The caller holds the campaign lock and verifies the session and the named risk.
 // A binding selects a frozen baseline oracle; it cannot introduce a command.
 export async function bindCatalogInvariant(current,entry,tree){
@@ -183,9 +194,50 @@ export async function bindCatalogInvariant(current,entry,tree){
   if(bindings.some(row=>same(row,entry)))return;
   if(revision.reservedNames.includes(entry.name) || revision.catalog.some(row=>row.name===entry.name) ||
       current.artifactPolicy?.revisions.at(-1)?.after.checks.some(row=>row.name===entry.name) ||
-      bindings.some(row=>row.name===entry.name))throw new Error('Conflicting campaign check name: '+entry.name);
+      bindings.some(row=>row.name===entry.name) || approvedPrerequisiteName(current,entry.name))
+    throw new Error('Conflicting campaign check name: '+entry.name);
   current.checkCatalog.bindings=[...bindings,entry];
   current.checkCatalog.bindingHash=hash(current.checkCatalog.bindings);
+}
+
+async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts) {
+  await validateArtifactTargets(entry,current,tree,requireArtifacts);
+  if(!same(await pin(entry,current.root,tree,cache),expected))throw new Error('approved input changed');
+  return {...entry,campaignCatalog:true,catalogInputs:Object.keys(expected.files),
+    ...(entry.type==='functional' && {requireTestCount:'catalog'})};
+}
+
+async function scopedWitnesses(current,steps,tree,missing){
+  try {return await witnessProjections(current,steps,tree);}
+  catch(error){
+    if(!steps.length)throw error;
+    if(steps.length===1){
+      const [step]=steps;
+      missing.push({entry:{scope:step.scope},step:step.id,reason:error.message});
+      return [];
+    }
+    // A stale consumer test must not strand independent prerequisite work.
+    const rows=[];
+    for(const step of steps)rows.push(...await scopedWitnesses(current,[step],tree,missing));
+    return rows;
+  }
+}
+
+async function selectWitnesses(current,steps,tree,checks,missing,select) {
+  if(!current.interfaceApprovalHash && !current.interfaceApprovals)return;
+  const projections=await scopedWitnesses(current,steps,tree,missing);
+  for(const {index,entry,path,component,challenge,milestone,fixturePins} of projections){
+    try {
+      const selected=await select(entry,current.checkCatalog.revision.pins[index]);
+      const existing=checks.findIndex(c=>c.name===entry.name);
+      if(existing!==-1 && (!same(checks[existing],selected) || current.checkCatalog.revision.catalog[index].name!==entry.name))
+        throw new Error('Conflicting interface check name: '+entry.name);
+      selected.witnessTestPins=Object.fromEntries(fixturePins.filter(f=>f.mutable).map(f=>[f.path,f.file]));
+      selected.interfaceWitness={path,component,challenge};
+      if(existing===-1)checks.push(selected);
+      else checks[existing]=selected;
+    } catch(error){missing.push({entry,step:milestone,reason:`${entry.name}: ${error.message}`});}
+  }
 }
 
 export async function catalogForSteps(current,steps,tree,requireArtifacts=false){
@@ -200,13 +252,15 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
         missing.push({entry,step:step.id,reason:`${entry.name}: registered milestone declaration changed`});
     }
     try {
-      await validateArtifactTargets(entry,current,tree,requireArtifacts);
-      const expected=i<revision.pins.length ? revision.pins[i] : invariantPin(revision,entry);
-      if(!expected)throw new Error(revision.unavailable.find(row=>row.name===entry.name).reason);
-      if(!same(await pin(entry,current.root,tree,cache),expected))throw new Error('approved input changed');
-      checks.push({...entry,campaignCatalog:true,catalogInputs:Object.keys(expected.files),
-        ...(entry.type==='functional' && {requireTestCount:'catalog'})});
+      const expected=i<revision.catalog.length ? revision.pins[i] : invariantPin(revision,entry);
+      if(!expected)throw new Error(revision.unavailable.find(row=>row.name===entry.name)?.reason??'approved input unavailable');
+      checks.push(await selectedCheck(current,entry,expected,tree,cache,requireArtifacts));
     } catch(error){missing.push({entry,reason:`${entry.name}: ${error.message}`});}
+  }
+  if(revision){
+    const select=(entry,pin)=>selectedCheck(current,entry,pin,tree,cache,requireArtifacts);
+    await selectPrerequisites(current,revision,steps,{checks,missing},select);
+    await selectWitnesses(current,steps,tree,checks,missing,select);
   }
   return {checks,missing};
 }

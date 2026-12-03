@@ -10,7 +10,7 @@ import { checkSemgrep } from "./semgrep.mjs";
 import { execute } from "./process.mjs";
 import { changes, digest, limits, persist, read, samePython, scripts, snapshot, toolIdentity } from "./evidence.mjs";
 import { analyze, regular, supported } from "./diagnostics.mjs";
-import { changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
+import { bindFunctionalEvidence, changedArea, contains, contractCoverage, coverageFor, documentation } from "./coverage.mjs";
 import { composeTestEvidence, testResult } from "./test-result.mjs";
 import { verifyMilestone, prepareMilestoneSchedule } from "./refactor.mjs";
 import { hasMilestoneRequirements } from "./refactor-constraints.mjs";
@@ -501,7 +501,7 @@ async function approvedCommands(task, checks, run, area, current, revisions, opt
     if (pytest) checks.push(pytest);
     else await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
-    if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step);
+    if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step, task);
     else if (step.type === "rust-compiler") bindRustCompilerEvidence(result,step);
     else if (step.type === "artifact") result.coverage = { type: "artifact", exact: true, paths: step.scope, argv: step.argv,
       requirement: step.requirement, scopeBasis: "approved executable artifact check",
@@ -648,22 +648,19 @@ export function neededInMilestone(task, check, area) {
   return check.scope.some(scope => targets.some(path => contains(scope, path) || contains(path, scope)));
 }
 
-function bindTestEvidence(check, step) {
+export function bindTestEvidence(check, step, task) {
   // Quiet project defaults can suppress the console summary despite complete native phase records.
   const revision = check.testRevision;
+  const count = step.interfaceWitness && basename(step.argv[0]) === "npm" ? "interface" :
+    step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped);
   const stats = check.execution ?? (revision ? {source:"pytest phase report",passed:revision.green.executed,incomplete:false,
     passedNames:[...revision.original.nodes,...revision.green.nodes]} : testResult(step.argv, check.data.stdout + "\n" + check.data.stderr,
-    step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped)));
+    count));
   delete check.execution; // Persist structured counts once, under coverage.execution.
   if (step.type === "invariant") return bindInvariantEvidence(check, step, stats);
   if (step.expectedSkipped) return bindExpectedSkipped(check, step, stats);
   if (step.verifiesSkipped) return bindIgnoredAudit(check, step, stats);
-  check.coverage = { type: "functional", paths: step.scope ?? [], scopeBasis: "operator-attested",
-    argv: step.argv, execution: stats };
-  if (check.status === "PASS" && (stats.incomplete || stats.passed === 0)) {
-    check.status = "NOT VERIFIED";
-    check.reason = "No complete nonempty test run was observed";
-  }
+  bindFunctionalEvidence(check, step, stats, task);
 }
 
 export function bindInvariantEvidence(check, step, stats) {

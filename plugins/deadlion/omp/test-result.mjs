@@ -1,11 +1,14 @@
 import { basename } from "node:path";
 
+export const npmWitnessSource = "npm witness test summary";
+
 export function testResult(argv, output, requireCount = false) {
   const command = basename(argv[0]);
   const pytest = /^(?:py\.test|pytest)(?:-[\d.]+)?$/.test(command) ||
     /^(?:python|pypy)/.test(command) && argv.includes("-m") && argv.includes("pytest");
   const text = output.replace(/\x1b\[[\d;]*m/g, "");
   if (/^(?:true|echo|printf|:)$/.test(command)) return { source: "no-op", passed: 0, incomplete: true };
+  if (command === "npm" && requireCount === "interface") return npmWitnessSummary(text);
   if (command === "cargo") return cargoSummary(text);
   if (command === "go" && argv.includes("-json")) return goSummary(text);
   if (/^# (?:tests|pass) \d+/m.test(text)) return tapSummary(text);
@@ -113,6 +116,24 @@ function matchesStage(check, step, group, role) {
   return check.coverage?.type === "test-stage" && check.coverage.role === role &&
     check.coverage.testGroup === group && JSON.stringify(check.coverage.paths) === JSON.stringify(step.scope) &&
     JSON.stringify(check.coverage.argv) === JSON.stringify(step.argv);
+}
+
+function npmWitnessSummary(text) {
+  const source = npmWitnessSource;
+  const lines = text.match(/^[ \t]*Tests(?::|[ \t])[^\r\n]*/gm);
+  if (lines) {
+    const line = lines.length === 1 ? lines[0].trim() : "";
+    const counts = /^Tests\s+(\d+) passed \((\d+)\)$/.exec(line) ??
+      /^Tests:\s+(\d+) passed,\s+(\d+) total$/.exec(line);
+    const passed = Number(counts?.[1] ?? 0);
+    const partialSuite = /^[ \t]*(?:Test Files|Test Suites:)[^\n]*\b[1-9]\d* (?:skipped|failed|todo|pending)\b/im.test(text);
+    return {source, passed, incomplete: !passed || passed !== Number(counts?.[2]) || partialSuite};
+  }
+  const totals = [...text.matchAll(/^# tests (\d+)\r?$/gm)];
+  const passes = [...text.matchAll(/^# pass (\d+)\r?$/gm)];
+  const passed = passes.length === 1 ? Number(passes[0][1]) : 0;
+  const partial = /^# (?:skip(?:ped)?|todo|fail|cancelled) [1-9]\d*\b|^not ok\b/m.test(text);
+  return {source, passed, incomplete: partial || !passed || totals.length !== 1 || passed !== Number(totals[0][1])};
 }
 
 function tapSummary(text) {

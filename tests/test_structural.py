@@ -159,3 +159,62 @@ def test_invalid_frozen_inputs_fail_closed(tmp_path, checkout, defect):
     result = run(checkout, '--frozen', frozen, *version)
     assert result.returncode != 0 and not result.stdout
     assert ('version' if version else 'blob') in result.stderr.lower()
+
+
+def test_shell_function_free_proof_matches_frozen_and_never_executes(tmp_path, checkout):
+    marker = tmp_path / 'executed'
+    initializer = tmp_path / 'bashrc'
+    initializer.write_text(f'touch {marker}\n')
+    source = f'''#!/usr/bin/env bash
+# No function main(): the generator operates on each registered input.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+targets=("$root/api" "$root/client")
+for target in "${{targets[@]}}"; do
+    printf '%s\\n' "$(basename "$target")"
+done
+# Do not suppress this command with `2>/dev/null || true`.
+touch {marker}
+'''.encode()
+    path = checkout / 'codegen.sh'
+    path.write_bytes(source)
+    env = dict(os.environ, BASH_ENV=str(initializer), ENV=str(initializer))
+    live = metrics(checkout, env=env, discover=False)['files']['codegen.sh']
+    assert live['issue'] is None and live['functions'] == []
+    path.unlink()
+    frozen = metrics(checkout, '--frozen', manifest(tmp_path, {'codegen.sh': source}), env=env, discover=False)
+    assert frozen['codegen.sh'] == live
+    assert not marker.exists()
+
+
+def test_shell_measurement_never_reports_unknown_as_zero(checkout):
+    cases = {
+        'compact.sh': b'run(){ echo hello; }\n',
+        'spaced.sh': b'run ( \t )\n# explain\n{ echo hello; }\n',
+        'continued.sh': b'run(\\\n ) { echo hello; }\n',
+        'keyword.sh': b'fun\\\nction run { echo hello; }\n',
+        'quoted.sh': b'echo "a multiline string\n# closes here"; run() { :; }\n',
+        'nested.sh': b'echo "$(function nested { :; }; nested)"\n',
+        'broken.sh': b'if true; then\n',
+        'heredoc.sh': b'cat <<EOF\nunterminated\n',
+        'backtick.sh': b'echo "quoted text\n# `if then`"\n',
+        'binary.sh': b'echo ok\0function f { :; }\n',
+        'other.sh': b'#!/usr/bin/fish\nif true\n echo ok\nend\n',
+        'large.sh': b'echo ok\n' * 20000,
+    }
+    for name, data in cases.items():
+        (checkout / name).write_bytes(data)
+    files = metrics(checkout)['files']
+    for name in cases:
+        assert files[name]['issue'] or files[name]['functions'], name
+
+
+def test_shell_proof_budget_does_not_limit_fresh_changed_file_request(checkout):
+    for number in range(150):
+        (checkout / f'{number:03d}.sh').write_text(f'echo {number}\n')
+    (checkout / 'duplicate.sh').write_bytes((checkout / '000.sh').read_bytes())
+    files = metrics(checkout)['files']
+    assert files['000.sh']['issue'] is None and files['duplicate.sh']['issue'] is None
+    assert 'budget' in files['149.sh']['issue']
+    selected = metrics(checkout, '--changed', '["149.sh"]')['files']['149.sh']
+    assert selected['issue'] is None and selected['functions'] == []

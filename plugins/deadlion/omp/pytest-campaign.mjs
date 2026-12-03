@@ -47,13 +47,22 @@ function trial(task,step,ctx){
     newTests:tests.filter(p=>ctx.newTests.has(p)),production:ctx.production};
 }
 
+// Restore only exact, already-authorized tracked inputs in the private pytest
+// workspace. Do not generalize this to manifests, runner hooks or config files.
+function trialProduction(step,task,p){
+  if(p.endsWith('.py'))return step.scope.some(s=>contains(s,p));
+  if(!step.scope.includes(p) || !(task.refactorFinal || task.refactor?.step.scope.includes(p)))return false;
+  if(/^scripts\/(?:[\w.-]+\/)*[\w.-]+\.sh$/.test(p))return true;
+  return step.interfaceWitness?.path===p && /^docs\/contracts\/(?:[\w.-]+\/)*[\w.-]+\.ya?ml$/.test(p);
+}
+
 async function regressionCheck(task,step,ctx,spec,python,options){
   const name='plan: '+step.name;
   if(!spec.tests.every(p=>pytestModule.test(p) && step.argv.slice(3).some(arg=>arg.split('::')[0]===p)) ||
      !spec.newTests.every(p=>step.scope.includes(p) && (task.refactorFinal || task.refactor.step.scope.includes(p))) ||
-     !spec.production.length || !spec.production.every(p=>p.endsWith('.py') && step.scope.some(s=>contains(s,p))))
-    throw new Error('Differential proof needs an explicit pytest target and scoped Python production changes');
-  const result=await withPytestTrials({...spec,task,python,options}, inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
+     !spec.production.length || !spec.production.every(p=>trialProduction(step,task,p)))
+    throw new Error('Differential proof needs an explicit pytest target and scoped frozen production inputs');
+  const result=await withPytestTrials({...spec,witnessTestPins:step.witnessTestPins,task,python,options}, inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
   const {status,data,reason,failureKind,phase,...trials}=result;
   const prior=ctx.final?.get(name);
   if(prior && status==='PASS'){
@@ -65,6 +74,13 @@ async function regressionCheck(task,step,ctx,spec,python,options){
   return {name,status,reason,failureKind,phase,executed:!!data && (!phase || phase==='candidate'),data:data??{stdout:'',stderr:''},testRevision};
 }
 
+function checkWitnessPins(step,current,spec){
+  for(const [path,pin] of Object.entries(step.witnessTestPins??{})){
+    if(JSON.stringify(current.files[path]?.[1])!==JSON.stringify(pin) && !spec?.tests.includes(path))
+      throw new Error('Changed interface test requires a differential proof: '+path);
+  }
+}
+
 export async function campaignPytestCheck(task,step,current,ctx,options){
   if(!task.catalogRevision || !step.campaignCatalog || !['functional','invariant'].includes(step.type) ||
       (step.cwd??'.')!=='.' || !/^python(?:3(?:\.\d+)?)?$/.test(basename(step.argv[0])) ||
@@ -74,6 +90,7 @@ export async function campaignPytestCheck(task,step,current,ctx,options){
     const python=task.tools.approvedCommands.find(c=>c.command===step.argv[0] && c.cwd===task.root)?.path;
     if(!python || !isAbsolute(python))throw new Error('Missing pinned pytest executable');
     const spec=trial(task,step,ctx);
+    checkWitnessPins(step,current,spec);
     if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
     const paths=Object.keys(current.files).filter(p=>!current.files[p][0] && step.scope.some(s=>contains(s,p)));
     const result=await runCandidatePytest({task,current,python,options},paths,step.argv.slice(3));

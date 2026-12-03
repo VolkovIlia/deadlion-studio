@@ -4,6 +4,7 @@ import { pinnedInputs } from "./input-diff.mjs";
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 export function campaignPolicyHash(current) {
+  if (current.interfaceApprovalHash) return digest(JSON.stringify([current.artifactPolicy,current.checkCatalog,current.interfaceApprovalHash]));
   if (current.checkCatalog) return digest(JSON.stringify([current.artifactPolicy,current.checkCatalog]));
   return current.artifactPolicy ? digest(JSON.stringify(current.artifactPolicy)) : null;
 }

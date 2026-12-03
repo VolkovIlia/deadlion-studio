@@ -1,6 +1,7 @@
 """Collect existing Suckless measures for a refactoring baseline or checkpoint."""
 import argparse
 import ast
+from contextlib import nullcontext
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -8,9 +9,22 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import site
 import stat
+import subprocess
 import sys
+import tempfile
+import time
+
+
+SHELL_BYTES = 64 << 10
+SHELL_RENDER_BYTES = 256 << 10
+SHELL_PARSE_LIMIT = 128
+SHELL_PARSE_SECONDS = 2.0  # Cumulative for a live or frozen measurement.
+SHELL_HEADER = re.compile(rb"#![ \t]*(?:/(?:usr/)?bin/|/usr/bin/env[ \t]+)(?:ba)?sh[ \t]*(?:\n|\Z)")
+SHELL_PREAMBLE = re.compile(rb"(?:[ \t]*(?:#[^\n]*)?\n)*")
+SHELL_DECLARATION = re.compile(rb"function(?![A-Za-z0-9_])|\(\s*[)#]")
 
 
 def load_budget():
@@ -114,20 +128,79 @@ def discover_lizard(root):
     return lizard
 
 
-def function_sizes(size, path, text, lines, python, lizard):
+def shell_syntax(raw, timeout, backticks):
+    argv = ["/usr/bin/bash", "--noprofile", "--norc"]
+    # Bash defers parsing legacy substitutions. Its non-executing printer drops
+    # real comments but retains backticks inside an active command or quote.
+    if backticks:
+        argv = ["/usr/bin/prlimit", f"--fsize={SHELL_RENDER_BYTES}", "--", *argv, "--pretty-print"]
+    output = tempfile.TemporaryFile(dir="/var/tmp") if backticks else nullcontext(subprocess.DEVNULL)
+    with output as out:
+        result = subprocess.run([*argv, "-n"], input=raw, cwd="/", env={}, stdout=out,
+                                stderr=subprocess.PIPE, timeout=timeout)
+        if result.returncode or result.stderr:
+            return "Shell syntax check failed"
+        if backticks:
+            if out.tell() >= SHELL_RENDER_BYTES:
+                return "Shell syntax proof output limit exceeded"
+            out.seek(0)
+            if b"`" in out.read():
+                return "Legacy backtick substitution is not fully parsed by bash -n"
+    return None
+
+
+class ShellProof:
+    """Prove absence of static declarations, not sizes for unparsed functions."""
+
+    def __init__(self):
+        self.observed = {}
+        self.seconds = SHELL_PARSE_SECONDS
+
+    def issue(self, raw):
+        if len(raw) > SHELL_BYTES or b"\0" in raw:
+            return "Shell source exceeds the syntax proof limits"
+        # Only the initial comment/blank lines are unconditionally trivia. Later
+        # lines starting with '#' can close a multiline quote and define a function.
+        body = raw[SHELL_PREAMBLE.match(raw).end():].replace(b"\\\n", b"")
+        if SHELL_DECLARATION.search(body):
+            return "Possible shell function declaration; function sizes unavailable"
+        key = hashlib.sha256(raw).digest()
+        if key in self.observed:
+            return self.observed[key]
+        if len(self.observed) >= SHELL_PARSE_LIMIT or self.seconds <= 0:
+            return "Shell syntax proof budget exhausted"
+        start = time.monotonic()
+        try:
+            issue = shell_syntax(raw, min(1.0, self.seconds), b"`" in body)
+        except (OSError, subprocess.TimeoutExpired):
+            issue = "Shell syntax checker unavailable or timed out"
+        self.seconds -= time.monotonic() - start
+        self.observed[key] = issue
+        return issue
+
+
+def shell_script(path, raw):
+    if path.suffix.lower() not in {"", ".sh"}:
+        return False
+    if raw.startswith(b"#!"):
+        return SHELL_HEADER.match(raw) is not None
+    return path.suffix.lower() == ".sh"
+
+
+def function_sizes(size, path, text, lines, python, lizard, raw, shell):
     if python:
         return python_functions(size, text, lines)
-    if lizard is None:
-        return [], "Lizard unavailable"
-    if not lizard.get_reader_for(str(path)):
-        return [], "No Lizard reader for this language"
+    if lizard is None or not lizard.get_reader_for(str(path)):
+        if shell_script(path, raw):
+            return [], shell.issue(raw)
+        return [], "Lizard unavailable" if lizard is None else "No Lizard reader for this language"
     result = lizard.analyze_file.analyze_source_code(str(path), text)
     return [dict(name=item.long_name, key=item.long_name, lines=item.nloc,
                  fingerprint=fingerprint("".join(lines[item.start_line - 1:item.end_line])))
             for item in result.function_list], None
 
 
-def file_record(size, path, raw, lizard):
+def file_record(size, path, raw, lizard, shell):
     # Match dl-budget.read_text: replace invalid UTF-8, do not translate CRLF.
     text = raw.decode("utf-8", errors="replace")
     lines = text.splitlines(keepends=True)
@@ -136,13 +209,14 @@ def file_record(size, path, raw, lizard):
     if not ext:
         first = raw[:64].split(b"\n", 1)[0]
         python = first.startswith(b"#!") and b"python" in first
-    functions, issue = function_sizes(size, path, text, lines, python, lizard)
+    functions, issue = function_sizes(size, path, text, lines, python, lizard, raw, shell)
     return dict(lines=len(lines), functions=functions, issue=issue,
                 language=path.suffix or "script", fingerprint=fingerprint(text)), lines
 
 
 def structures(root, names, budget, lizard, changed):
     size = budget.dl
+    shell = ShellProof()
     files, projects = {}, {}
     components = {"."}
     for name in names:
@@ -155,7 +229,7 @@ def structures(root, names, budget, lizard, changed):
         if not path.is_file() or path.resolve() != path or not size.is_source(path):
             continue
         if changed is None or name in changed:
-            files[name], lines = file_record(size, path, path.read_bytes(), lizard)
+            files[name], lines = file_record(size, path, path.read_bytes(), lizard, shell)
             markers = budget.comment_markers(path)
             sloc = sum(bool(line) and not line.startswith(markers) for line in map(str.strip, lines))
         else:
@@ -208,6 +282,7 @@ def frozen_files(manifest, size, lizard):
     if not isinstance(rows, list):
         raise ValueError("frozen manifest must contain an array")
     files = {}
+    shell = ShellProof()
     for row in rows:
         name = row["path"]
         path = Path(name)
@@ -216,7 +291,7 @@ def frozen_files(manifest, size, lizard):
         raw = read_blob(Path(row["blob"]))
         if hashlib.sha256(raw).hexdigest() != row["sha256"]:
             raise ValueError(f"frozen blob digest mismatch: {name}")
-        files[name] = file_record(size, path, raw, lizard)[0]
+        files[name] = file_record(size, path, raw, lizard, shell)[0]
     return files
 
 

@@ -1,0 +1,150 @@
+import {isAbsolute} from 'node:path';
+import {contains,scopeList} from './coverage.mjs';
+import {digest} from './evidence.mjs';
+import {planCheckProposal} from './plan-check-proposal.mjs';
+
+const hash=value=>digest(JSON.stringify(value));
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+export const declaration=({depends,...step})=>hash(step);
+const name=(child,i)=>`${child} Verify ${i+1}`;
+const bounded=scope=>scopeList(scope) && scope.every(path=>path!=='.' && !path.split('/').includes('.git') &&
+  !/[\x00-\x1f\x7f*?\[\]{}]/u.test(path));
+const within=(inner,outer)=>inner.every(path=>outer.some(scope=>contains(scope,path)));
+
+function context(current) {
+  const grant=current.checkCatalog;
+  return {campaign:current.id,root:current.root,baseline:current.baseline,source:grant.challenge,
+    path:current.path,revision:current.revision,planHash:current.planHash,checkpoint:current.checkpoint,
+    previous:grant.prerequisiteHash??null,bindings:grant.bindingHash??null,
+    policies:hash(current.artifactPolicy??null),interfaces:hash([current.interfaceApprovalHash,current.interfaceApprovals])};
+}
+
+function sameCampaign(c,current) {
+  return c && c.campaign===current.id && c.root===current.root && c.baseline===current.baseline &&
+    c.source===current.checkCatalog.challenge && c.path===current.path && c.revision<=current.revision &&
+    (c.revision!==current.revision || c.planHash===current.planHash);
+}
+
+function approvedRows(current) {
+  const grant=current.checkCatalog, rows=new Map();
+  let previous=null;
+  for(const record of grant.prerequisites??[]) {
+    const c=record.context;
+    if(!sameCampaign(c,current) || c.previous!==previous ||
+       !record.rows?.length || record.challenge!==hash({context:c,rows:record.rows}))
+      throw new Error('Campaign prerequisite approval fingerprint changed');
+    for(const row of record.rows) {
+      if(rows.has(row.child))throw new Error('Duplicate campaign prerequisite approval: '+row.child);
+      rows.set(row.child,row);
+    }
+    previous=record.challenge;
+  }
+  if(previous!==(grant.prerequisiteHash??null))throw new Error('Campaign prerequisite approval history changed');
+  return rows;
+}
+
+function authorities(current,revision) {
+  if(hash(current.steps)!==current.planHash)throw new Error('Registered prerequisite plan fingerprint changed');
+  const parents=new Map(), names=new Set(revision.reservedNames), conflicts=new Set();
+  for(const parent of Object.values(current.steps))for(const child of parent.depends)
+    parents.set(child,parents.has(child) ? null : parent);
+  for(const entries of [revision.catalog,current.checkCatalog.bindings,current.artifactPolicy?.revisions.at(-1)?.after.checks])
+    for(const entry of entries??[]) {
+      if(names.has(entry.name))conflicts.add(entry.name);
+      names.add(entry.name);
+    }
+  return {parents,names,conflicts};
+}
+
+// A legacy grant can translate `python -m pytest` through the original policy's
+// interpreter. Never infer a replacement from a path, basename or current PATH.
+function canonicalGroup(parent,revision) {
+  const suites=revision.verifyRunners ? [] : revision.invariantSuites.filter(s=>s.executable && s.cwd==='.' &&
+    isAbsolute(s.argvPrefix[0]) && Object.hasOwn(s.scopes,parent.id));
+  const checks=(revision.verifyRunners??suites.map(s=>s.argvPrefix)).map(argv=>({argv}));
+  const generated=planCheckProposal({[parent.id]:parent},{checks});
+  if(generated.unsupported.length || generated.catalog.some(c=>c.type!=='functional'))return;
+  return {expected:generated.catalog,suites};
+}
+
+function exactCommand(entry,check,pin,suites) {
+  if(!check || entry.type!=='functional' || entry.invariants || entry.obligations || entry.milestones.length!==1)return false;
+  if(!same(entry.argv,check.argv) || (entry.cwd??'.')!==check.cwd || !pin?.executable || !pin.files)return false;
+  const runner=suites.find(s=>s.argvPrefix[0]===entry.argv[0]);
+  return !runner || same(runner.executable,pin.executable);
+}
+
+function fullGroup(parent,step,revision,{names,conflicts}) {
+  const group=canonicalGroup(parent,revision);
+  if(!group)return;
+  const {expected,suites}=group;
+  const indices=[];
+  for(const [i,entry] of revision.catalog.entries()) {
+    if(!entry.milestones?.includes(parent.id))continue;
+    const n=indices.length;
+    if(!exactCommand(entry,expected[n],revision.pins[i],suites) || conflicts.has(entry.name) ||
+       !bounded(entry.scope) || !within(step.scope,entry.scope) || names.has(name(step.id,n)))return;
+    indices.push(i);
+  }
+  if(indices.length===expected.length)return indices;
+}
+
+function derive(step,revision,authority) {
+  if(!step || Object.hasOwn(revision.declarations,step.id) || !bounded(step.scope))return;
+  const parent=authority.parents.get(step.id);
+  if(!parent || revision.declarations[parent.id]!==declaration(parent) || step.verify!==parent.verify ||
+     !bounded(parent.scope) || !within(step.scope,parent.scope))return;
+  const indices=fullGroup(parent,step,revision,authority);
+  if(indices)return {child:step.id,parent:parent.id,declaration:hash(step),indices};
+}
+
+export function proposePrerequisites(current,revision) {
+  if(!revision)return {rows:[],challenge:null};
+  const approved=approvedRows(current), authority=authorities(current,revision), rows=[];
+  if(current.revision>revision.revision)for(const step of Object.values(current.steps)) {
+    if(current.results?.[step.id] || approved.has(step.id))continue;
+    const row=derive(step,revision,authority);
+    if(row)rows.push(row);
+  }
+  return {rows,challenge:hash({context:context(current),rows})};
+}
+
+export function recordPrerequisites(current,proposal,expected,token) {
+  if(!expected.rows.length || expected.challenge!==token || !same(expected,proposal))
+    throw new Error('Stale or empty prerequisite approval; review the current proposal');
+  const grant=current.checkCatalog;
+  const record={context:context(current),...expected};
+  grant.prerequisites=[...grant.prerequisites??[],record];
+  grant.prerequisiteHash=record.challenge;
+}
+
+export function approvedPrerequisiteName(current,candidate) {
+  return [...approvedRows(current).values()].some(row=>row.indices.some((_,i)=>name(row.child,i)===candidate));
+}
+
+function prerequisiteGroups(current,revision,steps,missing) {
+  if(!current.checkCatalog.prerequisiteHash && !current.checkCatalog.prerequisites)return [];
+  const approved=approvedRows(current), authority=authorities(current,revision), groups=[];
+  for(const step of steps) {
+    const row=approved.get(step.id);
+    if(!row)continue;
+    if(!same(row,derive(current.steps[step.id],revision,authority)) || hash(step)!==row.declaration) {
+      missing.push({entry:{scope:step.scope},step:step.id,reason:step.id+': registered prerequisite approval no longer matches'});
+      continue;
+    }
+    groups.push(row.indices.map((index,i)=>({expected:revision.pins[index],entry:{...revision.catalog[index],
+      name:name(step.id,i),milestones:[step.id],scope:step.scope}})));
+  }
+  return groups;
+}
+
+export async function selectPrerequisites(current,revision,steps,{checks,missing},validate) {
+  for(const group of prerequisiteGroups(current,revision,steps,missing)) {
+    const accepted=[];
+    for(const {entry,expected} of group) {
+      try {accepted.push(await validate(entry,expected));}
+      catch(error){missing.push({entry,reason:`${entry.name}: ${error.message}`});}
+    }
+    if(accepted.length===group.length)checks.push(...accepted);
+  }
+}
