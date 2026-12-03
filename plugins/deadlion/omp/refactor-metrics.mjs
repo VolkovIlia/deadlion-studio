@@ -1,13 +1,70 @@
 import { fileURLToPath } from "node:url";
 import { chargeAnalysis, exhausted, operationTimeout, timeLeft } from "./execution.mjs";
 import { execute } from "./process.mjs";
+import { withFrozenInputs } from "./structural-inputs.mjs";
+import { ratchet } from "./ratchet.mjs";
 
 export { captureStructure, ensureStructuralBudget, structuralOptions };
 const metricsHelper = fileURLToPath(new URL("structural.py", import.meta.url));
-export async function structuralMetrics(root, options = {}) {
-  const result = await execute(["python3", "-I", metricsHelper], { cwd: root, maxBytes: 32 << 20, ...options });
-  if (result.code) throw new Error(result.stderr.trim().split("\n").at(-1));
+export function structuralMetrics(root, options = {}) {
+  return measure(root, [], options);
+}
+
+async function measure(root, args, options) {
+  const result = await execute(["python3", "-I", "-S", metricsHelper, "--discover-lizard", ...args],
+    {maxBytes:32 << 20, ...options, cwd:root});
+  if (result.code) throw new Error(result.stderr.trim().split("\n").at(-1) || "Structural analyzer failed");
   return JSON.parse(result.stdout);
+}
+
+async function restoreMeasurements(task, original, measured, paths, tree, remaining) {
+  const missing = paths.filter(path => original.files[path]?.issue === "Lizard unavailable");
+  if (!missing.length || !measured.lizard) return {before:original};
+  const args = measured.lizardVersion ? [measured.lizardVersion] : [];
+  const records = await withFrozenInputs(task, tree.baseline, missing, remaining(), manifest =>
+    measure(task.root, ["--frozen",manifest,...args], remaining()));
+  // ratchet reads only touched file records. Keep full historical project totals and limits.
+  const files = Object.fromEntries(paths.filter(p => Object.hasOwn(original.files,p)).map(p => [p,original.files[p]]));
+  const evidence = Object.create(null);
+  for (const path of missing) {
+    const row = records[path], old = files[path];
+    if (!row || row.issue || !Array.isArray(row.functions) || row.fingerprint !== old.fingerprint ||
+        row.lines !== old.lines || row.language !== old.language)
+      throw new Error("Cannot remeasure original " + path + ": " + (row?.issue || "baseline record differs"));
+    files[path] = row;
+    evidence[path] = {sha256:tree.baseline.files[path][1][1],functions:row.functions.length};
+  }
+  return {before:{...original,files},recoveredBaseline:{lizardVersion:measured.lizardVersion,files:evidence}};
+}
+
+function functionSummary(file) {
+  if (!file || file.issue) return null;
+  const functions = file.functions;
+  if (!Array.isArray(functions)) return null;
+  return {count:functions.length,maxLines:functions.reduce((n,fn)=>Math.max(n,fn.lines),0)};
+}
+
+export async function structuralCheck(original, task, paths, options, tree) {
+  const end = Date.now() + (options.timeout ?? operationTimeout(task));
+  const remaining = () => ({...options,timeout:end-Date.now()});
+  // Project totals always cover all sources. Only changed paths enter the function ratchet.
+  const scope = JSON.stringify(paths);
+  const args = Buffer.byteLength(scope) <= 32768 ? ["--changed",scope] : [];
+  const measured = await measure(task.root,args,remaining());
+  let recovered = {before:original}, detail;
+  try { recovered = await restoreMeasurements(task,original,measured,paths,tree,remaining); }
+  catch (error) {
+    if (options.signal?.aborted) throw error;
+    detail = error.message;
+  }
+  const violations = ratchet(recovered.before,measured,paths,tree);
+  if (detail) violations.unshift({name:"checkpoint function measurements",reason:detail,status:"INCONCLUSIVE"});
+  const functions = Object.fromEntries(paths.filter(p=>original.files[p] || measured.files[p])
+    .map(p=>[p,{before:functionSummary(recovered.before.files[p]),after:functionSummary(measured.files[p])}]));
+  return {name:"structural ratchet",status:violations.some(v=>v.status==="FAIL") ? "FAIL" : violations.length ? "INCONCLUSIVE" : "PASS",
+    reason:violations.slice(0,5).map(v=>v.name+" "+(v.reason ?? v.baseline+" → "+v.value)).join(", "),
+    data:{violations,sloc:measured.sloc,projects:measured.projects,functions,lizardVersion:measured.lizardVersion,
+      recoveredBaseline:recovered.recoveredBaseline,measuredFiles:paths.filter(p=>measured.files[p] && !measured.files[p].issue)}};
 }
 
 function ensureStructuralBudget(task, signal, now = Date.now()) {

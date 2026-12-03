@@ -5,7 +5,6 @@ import { changedArea, contains, documentation, scopeList } from "./coverage.mjs"
 import { changes, digest, openTask, persist, read, save, snapshot, toolIdentity, verificationContext } from "./evidence.mjs";
 import { execute } from "./process.mjs";
 import { discover } from "./setup.mjs";
-import { ratchet } from "./ratchet.mjs";
 export { ratchet } from "./ratchet.mjs";
 import { activeRefactor, archiveCampaign, assertCampaignSelection, campaignWorkspace, checkpoint, finalReceiptStatus, matchesReservation,
   optional, ownerAlive, readyMilestones, recoverReservation, reservation, state, withCampaignLock } from "./refactor-state.mjs";
@@ -14,7 +13,7 @@ import { executionSnapshot, migrateExecution } from "./execution.mjs";
 import { revalidateBorrowedChecks } from "./functional-receipts.mjs";
 import { reconsiderDeferred } from "./deferred-inputs.mjs";
 export { bindMilestone, createBoundMilestone } from "./refactor-bind.mjs";
-import { captureStructure, ensureStructuralBudget, structuralMetrics, structuralOptions } from "./refactor-metrics.mjs";
+import { captureStructure, ensureStructuralBudget, structuralCheck, structuralMetrics, structuralOptions } from "./refactor-metrics.mjs";
 export { structuralMetrics } from "./refactor-metrics.mjs";
 import { applyCandidate, reconcileCheckpoint, reintegrateCandidates, retryCandidate } from "./refactor-candidates.mjs";
 import { verifyConstraints } from "./refactor-constraints.mjs";
@@ -125,7 +124,7 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
   if (!milestone && !task.refactorFinal) return;
   if (task.refactorFinal) {
     const baseline = await read(join(task.refactorFinal, "global.json"));
-    await verifyRatchet(baseline.structure, task, paths, checks, options, tree);
+    checks.push(await structuralCheck(baseline.structure,task,paths,options,tree));
     const current = await read(state(task.refactorFinal));
     await synchronizeCampaignPolicy(task,current,undefined,tree.current,true);
     for (const step of Object.values(current.steps)) verifyConstraints(step, task, paths, checks);
@@ -143,17 +142,8 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
   if (outside.length) checks.push({ name: "milestone scope", status: "NOT VERIFIED", reason: outside.slice(0, 5).join(", ") });
   if (!changed.length) checks.push({ name: "milestone changes", status: "NOT VERIFIED", reason: "No changes from the milestone checkpoint" });
   const original = await read(join(task.directory, "structural-baseline.json"));
-  await verifyRatchet(original, task, paths, checks, options, tree);
+  checks.push(await structuralCheck(original,task,paths,options,tree));
   verifyConstraints(milestone.step, task, changed, checks);
-}
-
-async function verifyRatchet(original, task, paths, checks, options, tree) {
-  const measured = await structuralMetrics(task.root, options);
-  const violations = ratchet(original, measured, paths, tree);
-  checks.push({ name: "structural ratchet", status: violations.some(item => item.status === "FAIL") ? "FAIL" : violations.length ? "INCONCLUSIVE" : "PASS",
-    reason: violations.slice(0, 5).map(v => v.name + " " + (v.reason ?? v.baseline + " → " + v.value)).join(", "),
-    data: { violations, sloc: measured.sloc, projects: measured.projects,
-      measuredFiles: paths.filter(path => measured.files[path] && !measured.files[path].issue) } });
 }
 
 export async function finalRefactorTask(ctx, expected) {

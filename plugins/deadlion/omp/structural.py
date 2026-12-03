@@ -1,10 +1,16 @@
 """Collect existing Suckless measures for a refactoring baseline or checkpoint."""
+import argparse
 import ast
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
+import pwd
+import site
+import stat
+import sys
 
 
 def load_budget():
@@ -35,9 +41,9 @@ def fingerprint(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def python_functions(size, lines):
+def python_functions(size, text, lines):
     try:
-        tree = ast.parse("".join(lines), type_comments=True)
+        tree = ast.parse(text, type_comments=True)
     except SyntaxError:
         return [], "invalid Python syntax"
     records = []
@@ -50,23 +56,92 @@ def python_functions(size, lines):
     return records, None
 
 
-def function_sizes(size, path, lines):
-    if size.is_python(path):
-        return python_functions(size, lines)
+def package_directories():
+    # Before Python 3.14, -S leaves sys.prefix pointing at the base installation.
+    prefix = Path(sys.executable).parent.parent
+    if (prefix / "pyvenv.cfg").is_file():
+        yield site.getsitepackages([str(prefix)])
+    yield site.getsitepackages([sys.base_prefix, sys.base_exec_prefix])
+    if os.getuid() != os.geteuid() or os.getgid() != os.getegid():
+        return
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return
+    if not home.is_absolute():
+        return
+    userbase = home / ".local"
+    if sys.platform == "darwin" and sys._framework:
+        userbase = home / "Library" / sys._framework / f"{sys.version_info.major}.{sys.version_info.minor}"
+    # site.getusersitepackages() consults PYTHONUSERBASE and HOME even under -I.
+    yield [site._get_path(str(userbase))]
+
+
+class InstalledModules(importlib.machinery.PathFinder):
+    """Even a module symlink in an installation must not lead into the checkout."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def find_spec(self, fullname, path=None, target=None):
+        spec = super().find_spec(fullname, path, target)
+        if spec and spec.origin and Path(spec.origin).resolve().is_relative_to(self.root):
+            raise ImportError(f"refusing checkout module: {fullname}")
+        return spec
+
+
+def discover_lizard(root):
+    for directories in package_directories():
+        for directory in directories:
+            path = Path(directory).resolve()
+            if path.is_dir() and not path.is_relative_to(root) and str(path) not in sys.path:
+                # Unlike site.addsitedir(), this never processes .pth files.
+                sys.path.append(str(path))
+        if importlib.machinery.PathFinder.find_spec("lizard") is not None:
+            break
+    else:
+        return None
+    sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = InstalledModules(root)
+    # Lizard itself inserts the directory of argv[0] into sys.path on import.
+    entry = sys.argv[0]
+    sys.argv[0] = ""
     try:
         import lizard
-    except ImportError:
+    except (ImportError, SystemExit):
+        return None
+    finally:
+        sys.argv[0] = entry
+    return lizard
+
+
+def function_sizes(size, path, text, lines, python, lizard):
+    if python:
+        return python_functions(size, text, lines)
+    if lizard is None:
         return [], "Lizard unavailable"
     if not lizard.get_reader_for(str(path)):
         return [], "No Lizard reader for this language"
-    result = lizard.analyze_file.analyze_source_code(str(path), "".join(lines))
+    result = lizard.analyze_file.analyze_source_code(str(path), text)
     return [dict(name=item.long_name, key=item.long_name, lines=item.nloc,
                  fingerprint=fingerprint("".join(lines[item.start_line - 1:item.end_line])))
             for item in result.function_list], None
 
 
-def structures(root, names):
-    budget = load_budget()
+def file_record(size, path, raw, lizard):
+    # Match dl-budget.read_text: replace invalid UTF-8, do not translate CRLF.
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines(keepends=True)
+    ext = os.path.splitext(path)[1].lower()
+    python = ext == ".py"
+    if not ext:
+        first = raw[:64].split(b"\n", 1)[0]
+        python = first.startswith(b"#!") and b"python" in first
+    functions, issue = function_sizes(size, path, text, lines, python, lizard)
+    return dict(lines=len(lines), functions=functions, issue=issue,
+                language=path.suffix or "script", fingerprint=fingerprint(text)), lines
+
+
+def structures(root, names, budget, lizard, changed):
     size = budget.dl
     files, projects = {}, {}
     components = {"."}
@@ -79,13 +154,12 @@ def structures(root, names):
         path = root / name
         if not path.is_file() or path.resolve() != path or not size.is_source(path):
             continue
-        text = budget.read_text(path)
-        lines = text.splitlines(keepends=True)
-        functions, issue = function_sizes(size, path, lines)
-        files[name] = dict(lines=len(lines), functions=functions, issue=issue,
-                           language=path.suffix or "script", fingerprint=fingerprint(text))
-        markers = budget.comment_markers(path)
-        sloc = sum(bool(line) and not line.startswith(markers) for line in map(str.strip, lines))
+        if changed is None or name in changed:
+            files[name], lines = file_record(size, path, path.read_bytes(), lizard)
+            markers = budget.comment_markers(path)
+            sloc = sum(bool(line) and not line.startswith(markers) for line in map(str.strip, lines))
+        else:
+            sloc = budget.count_sloc(path)
         for ancestor in Path(name).parents:
             key = str(ancestor)
             if key in totals and not budget.is_test(root / ancestor, path):
@@ -96,15 +170,90 @@ def structures(root, names):
         projects[component] = dict(sloc=totals[component], deps=budget.project_deps(directory), limits=limits)
     return dict(files=files, projects=projects, sloc=totals["."],
                 maxFile=size.limit("DL_MAX_FILE"), maxFunction=size.limit("DL_MAX_FUNC"),
-                lizard=importlib.util.find_spec("lizard") is not None)
+                lizard=lizard is not None, lizardVersion=getattr(lizard, "version", None))
+
+
+def read_blob(path):
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"invalid frozen blob path: {path}")
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, flags | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"not a regular frozen blob: {path}")
+            if info.st_size > 64 << 20:
+                raise ValueError(f"frozen blob exceeds checkpoint byte limit: {path}")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(info.st_size + 1)
+                if len(raw) != info.st_size:
+                    raise ValueError(f"frozen blob changed size: {path}")
+                return raw
+        finally:
+            os.close(fd)
+    except OSError as err:
+        raise ValueError(f"cannot read frozen blob {path}: {err.strerror}") from err
+    finally:
+        os.close(parent)
+
+
+def frozen_files(manifest, size, lizard):
+    rows = json.loads(manifest.read_bytes())
+    if not isinstance(rows, list):
+        raise ValueError("frozen manifest must contain an array")
+    files = {}
+    for row in rows:
+        name = row["path"]
+        path = Path(name)
+        if path.is_absolute() or ".." in path.parts or not path.name or str(path) != name or name in files:
+            raise ValueError(f"invalid frozen logical path: {name}")
+        raw = read_blob(Path(row["blob"]))
+        if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            raise ValueError(f"frozen blob digest mismatch: {name}")
+        files[name] = file_record(size, path, raw, lizard)[0]
+    return files
+
+
+def changed_paths(value):
+    paths = json.loads(value)
+    if not isinstance(paths, list) or not all(isinstance(name, str) for name in paths):
+        raise argparse.ArgumentTypeError("expected an array of changed paths")
+    return set(paths)
+
 
 def main():
+    if not sys.flags.isolated or not sys.flags.no_site:
+        # Start with stdlib only, including when invoked directly via python -I.
+        os.execv(sys.executable, [sys.executable, "-I", "-S", __file__, "--discover-lizard", *sys.argv[1:]])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--discover-lizard", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--changed", type=changed_paths, metavar="JSON")
+    group.add_argument("--frozen", type=Path, metavar="MANIFEST")
+    parser.add_argument("version", nargs="?")
+    args = parser.parse_args()
+    if args.version and args.frozen is None:
+        parser.error("expected version requires --frozen")
     root = Path.cwd()
-    names = load_budget().dl.git_files(str(root))
-    if names is None:
-        raise ValueError("refactoring baselines require a Git worktree")
-    names = sorted({str(Path(name).relative_to(root)) for name in names})
-    print(json.dumps(structures(root, names), separators=(",", ":")))
+    lizard = discover_lizard(root) if args.discover_lizard else None
+    budget = load_budget()
+    if args.frozen is not None:
+        if args.version is not None and args.version != getattr(lizard, "version", None):
+            raise ValueError("frozen Lizard version mismatch")
+        result = frozen_files(args.frozen, budget.dl, lizard)
+    else:
+        names = budget.dl.git_files(str(root))
+        if names is None:
+            raise ValueError("refactoring baselines require a Git worktree")
+        names = sorted({str(Path(name).relative_to(root)) for name in names})
+        result = structures(root, names, budget, lizard, args.changed)
+    print(json.dumps(result, separators=(",", ":")))
 
 
 if __name__ == "__main__":

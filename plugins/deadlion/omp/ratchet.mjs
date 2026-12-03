@@ -24,6 +24,9 @@ function compare(issues, name, value, old, limit) {
 }
 
 function compareFunctions(before, after, paths, issues) {
+  const unknown = paths.filter(path => before.files[path]?.issue === "Lizard unavailable");
+  for (const path of unknown)
+    issues.push({name:path,reason:"Lizard function measurements unavailable for the baseline",status:"INCONCLUSIVE"});
   const entries = rows(before.files, paths);
   const current = rows(after.files, paths);
   const identity = item => item.path + "\0" + item.key;
@@ -48,7 +51,7 @@ function compareFunctions(before, after, paths, issues) {
     if (item.lines > before.maxFunction && !prior &&
         (choices.length > 0 || (oldByKey.get(identity(item))?.length ?? 0) > 1)) {
       issues.push({ name: item.path + " " + item.name, reason: "ambiguous function identity", status: "INCONCLUSIVE" });
-    } else compare(issues, item.path + " " + item.name, item.lines, prior?.lines, before.maxFunction);
+    } else if (prior || !unknown.length) compare(issues, item.path + " " + item.name, item.lines, prior?.lines, before.maxFunction);
   }
 }
 
