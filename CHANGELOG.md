@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.31] - 2026-12-03
+
+- Waiting campaigns can preview a batch of prerequisite checks copied from their original parents and component tests for one shared interface. The owner approves the exact selection in the same campaign; every selected check must run. Pytest modules under `tests/contracts/` no longer need cross-component evidence just because of the directory name.
+
 ## [4.6.30] - 2026-12-03
 
 - A delegated Python milestone can prove a planned new test module against the frozen checkpoint and the candidate, without treating it as an existing independent test. Pool `max_overflow` configuration no longer creates a loss-handling obligation by itself.
@@ -317,7 +321,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.30...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.31...HEAD
+[4.6.31]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.31
 [4.6.30]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.30
 [4.6.29]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.29
 [4.6.28]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.28
