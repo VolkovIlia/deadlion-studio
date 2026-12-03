@@ -3,6 +3,7 @@
 import { lspObservation } from "./diagnostics.mjs";
 import { relative, resolve } from "node:path";
 import { nativeRustDiagnostics } from "./rust-diagnostics.mjs";
+import { nativePyrightLaunch } from "./pyright-launch.mjs";
 
 export const diagnosticRequest = event =>
   event.toolName === "lsp" && event.input?.action === "diagnostics" && typeof event.input.file === "string";
@@ -117,8 +118,18 @@ export async function diagnostics(cwd, file, signal, runtime) {
       return summary?.status === "FAIL" ? {...summary, nativeAttempt:native.reason} : native;
     } catch { return native; }
   }
-  return diagnosticSummary(cwd, file, signal, runtime);
+  const report=await diagnosticSummary(cwd,file,signal,runtime);
+  if(file.endsWith(".py") && report.status==="FAIL" && report.server?.split(/,\s*/).includes("pyright") &&
+     report.output?.includes("(reportMissingImports)")){
+    try { report.nativePyright=await nativePyrightLaunch(cwd,file,signal); }
+    catch(error){if(signal?.aborted)throw error;report.qualificationIssue=error.message;}
+  }
+  return report;
 }
+
+// A previously observed mandatory Python diagnostic can be refreshed even
+// without a blanket policy to start other project language servers.
+export const requiredPythonProbe = diagnostics.bind(null);
 
 export async function servers(cwd) {
   const { discoverStartupLspServers, getLspStatus } = await import("@oh-my-pi/pi-coding-agent/lsp");

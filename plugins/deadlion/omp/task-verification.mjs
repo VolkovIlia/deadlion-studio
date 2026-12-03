@@ -16,6 +16,7 @@ import { implementationInstruction, recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
 import { activeOperation, cancelOperation, collectOperation, operationStatus, restoreCompletedOperation, startOperation } from "./operations.mjs";
 import { attachFunctionalReceipt, revalidateBorrowedChecks } from "./functional-receipts.mjs";
+import { revalidatePyright } from "./qualified-pyright.mjs";
 import { revalidateContractReuse } from "./contract-reuse.mjs";
 import { operatorWait, pauseForOperator } from "./approval-wait.mjs";
 
@@ -72,6 +73,7 @@ export async function reusableReceipt(task, report, signal, allowIncomplete = fa
     const options = { signal };
     const tools = await verifyToolInputs(task, options);
     await revalidateBorrowedChecks(task, evidence, options, verifyToolInputs);
+    await revalidatePyright(task,evidence,options);
     if (evidence.checks.some(check => check.reusedEvidence))
       await revalidateContractReuse(task,evidence,await snapshot(task.cwd,options),tools,options);
     return !signal?.aborted && evidence.verificationContext === verificationContext(task) &&

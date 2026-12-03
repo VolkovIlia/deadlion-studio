@@ -9,8 +9,9 @@ export { ratchet } from "./ratchet.mjs";
 import { activeRefactor, archiveCampaign, assertCampaignSelection, campaignWorkspace, checkpoint, finalReceiptStatus, matchesReservation,
   optional, ownerAlive, readyMilestones, recoverReservation, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 export { activeRefactor } from "./refactor-state.mjs";
-import { executionSnapshot, migrateExecution } from "./execution.mjs";
+import { executionSnapshot, migrateExecution, operationTimeout } from "./execution.mjs";
 import { revalidateBorrowedChecks } from "./functional-receipts.mjs";
+import { revalidatePyright } from "./qualified-pyright.mjs";
 import { reconsiderDeferred } from "./deferred-inputs.mjs";
 export { bindMilestone, createBoundMilestone } from "./refactor-bind.mjs";
 import { captureStructure, ensureStructuralBudget, structuralCheck, structuralMetrics, structuralOptions } from "./refactor-metrics.mjs";
@@ -116,7 +117,7 @@ async function prepareFinalSchedule(task,tree) {
       plan.text!==current.text || plan.planHash!==current.planHash)
     throw new Error("Final comparison no longer matches the registered plan, campaign or checkpoint");
   if (current.checkCatalog || task.catalogRevision) await synchronizeCampaignPolicy(task,current,undefined,tree,true);
-  if (current.checkCatalog) return checkMilestoneReceipts(current);
+  if (current.checkCatalog) return checkMilestoneReceipts(current,task);
 }
 
 export async function verifyMilestone(task, paths, checks, options, tree) {
@@ -179,7 +180,7 @@ async function prepareFinal(ctx, { directory, root }, expected) {
   return final;
 }
 
-async function checkMilestoneReceipts(current) {
+async function checkMilestoneReceipts(current,final) {
   const revisions = new Map();
   for (const result of Object.values(current.results)) {
     const evidence = await read(result.receipt);
@@ -189,6 +190,11 @@ async function checkMilestoneReceipts(current) {
     for (const check of evidence.checks ?? []) {
       if (check.status === "PASS" && check.testRevision)
         revisions.set(check.name,{...check.testRevision, task:result.task,checkpoint:evidence.baselineHash});
+      if (final && check.pyrightQualification && (check.status==="PASS" || check.status==="WARNING")) {
+        const p=check.coverage.paths[0], previous=final.semantic?.[p];
+        (final.semantic ??= {})[p]={...previous,required:true,sourceHash:undefined,
+          requiredServers:[...new Set([...previous?.requiredServers??[],...check.requiredServers??[]])]};
+      }
     }
   }
   return revisions;
@@ -282,6 +288,7 @@ export async function refactorStatus(ctx, report = false, validate, signal) {
     if (evidence.toolIdentity !== toolIdentity(tools))
       throw new Error("The final receipt predates the loaded verifier. Run /deadlion refactor verify.");
     await revalidateBorrowedChecks(task, evidence, options, validate);
+    await revalidatePyright(task,evidence,{timeout:operationTimeout(task)});
   });
   const result = join(directory, "comparison.json");
   await save(result, { status, base: baseline.baseline.base, source,

@@ -6,7 +6,7 @@ import { approvalHash, contractChallenge, effectivePolicy, freezeInputs, increme
   resumeTask, save, scripts, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
-import { diagnosticRequest, diagnostics, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
+import { diagnosticRequest, diagnostics, requiredPythonProbe, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
 import { design, permitsDesignTool } from "./design.mjs";
 import { semgrepResult } from "./semgrep.mjs";
 import { verify, verifyToolInputs } from "./gate.mjs";
@@ -282,8 +282,11 @@ export class EngineeringSession {
     this.pi.appendEntry?.(transitionEntry, selection);
   }
 
-  semanticProbe(task) { return this.pi.getActiveTools?.().includes("lsp") &&
-    (task.policy.trustProject || task.policy.requireLsp || task.policy.native) ? diagnostics : undefined; }
+  semanticProbe(task) {
+    if (!this.pi.getActiveTools?.().includes("lsp")) return;
+    if (task.policy.trustProject || task.policy.requireLsp || task.policy.native) return diagnostics;
+    if (task.catalogRevision && (task.refactor || task.refactorFinal)) return requiredPythonProbe;
+  }
 
   signal(ctx, signal) {
     const current = ctx && this.active.get(this.session(ctx))?.signal;
@@ -488,7 +491,7 @@ export class EngineeringSession {
     if (!this.seen.has(task.id)) this.seen.set(task.id, new Set());
     const started = Date.now();
     if (timeLeft(task, started) <= 0) return;
-    try { return await feedback(task, event, ctx, this.seen.get(task.id), this.semanticProbe(task) && hover, this.signal(ctx)); }
+    try { return await feedback(task, event, ctx, this.seen.get(task.id), this.semanticProbe(task) === diagnostics && hover, this.signal(ctx)); }
     catch (error) { return { additionalContext: "Deadlion incremental analysis NOT VERIFIED: " + error.message }; }
     finally { chargeAnalysis(task, started); }
   }

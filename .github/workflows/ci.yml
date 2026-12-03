@@ -215,6 +215,10 @@ jobs:
           else
             run_test
           fi
+          if [ "$SCENARIO" = recovery_smoke ]; then
+            node --test tests/test_pyright_worker.mjs
+            python tests/omp_pinned_pyright.py
+          fi
           if [ "$SCENARIO" = autoresearch_smoke ]; then run_test --contracts; fi
 
   fedora-core:

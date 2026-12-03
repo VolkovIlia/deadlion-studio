@@ -2,7 +2,8 @@ import { join, basename, dirname, relative, resolve } from "node:path";
 import { receiptFor } from "./gate-receipt.mjs";
 import { readFile, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { activeForFile, mergeDiagnostic } from "./lsp.mjs";
+import { activeForFile, mergeDiagnostic, requiredPythonProbe } from "./lsp.mjs";
+import { qualifyPyrightChecks } from "./qualified-pyright.mjs";
 import { boundRustReport } from "./rust-diagnostics.mjs";
 import { boundedSweep, capEvidence } from "./complexity-review.mjs";
 import { checkSemgrep } from "./semgrep.mjs";
@@ -31,7 +32,8 @@ function semanticStatus(item, required) {
   return !required && ["NOT VERIFIED", "INCONCLUSIVE"].includes(item.status) ? "WARNING" : item.status;
 }
 
-async function checkSemantics(task, files, source, checks, options, probe) {
+async function checkSemantics(task, files, source, checks, options, probe, current) {
+  const python = [];
   for (const file of files.filter(semanticSource)) {
     const p = relative(task.root, file);
     let item = task.semantic?.[p];
@@ -42,21 +44,29 @@ async function checkSemantics(task, files, source, checks, options, probe) {
       item = { ...item, status: "INCONCLUSIVE", sourceHash: undefined,
         reason: "Rust diagnostic evidence is not bound to the current native API, runtime and checkout" };
     const required = task.policy.requireLsp || item?.required || item?.status === "FAIL";
-    const active = probe && !required && await activeForFile(task.cwd, file).catch(() => false);
-    if (probe && (required || active) && (item?.sourceHash !== source || item.status === "FAIL" ||
+    const limited = probe === requiredPythonProbe;
+    const applicable = probe && (!limited || required && p.endsWith(".py") &&
+      (item?.requiredServers ?? item?.server?.split(/,\s*/) ?? []).includes("pyright"));
+    const active = applicable && !limited && !required && await activeForFile(task.cwd, file).catch(() => false);
+    let freshImportReport;
+    if (applicable && (required || active) && (item?.sourceHash !== source || item.status === "FAIL" ||
         p.endsWith(".rs") && !boundRustReport(item,task.cwd,file,task.tools?.omp)))
-      item = await probeSemantic(task, { file, p, item, source, probe, ...options() });
-    if (item?.sourceHash === source) checks.push({ name: "lsp " + p, ...item,
-      status: semanticStatus(item, required), coverage: { type: "semantic", paths: [p] } });
+      item = await probeSemantic(task, { file, p, item, source, probe, onFailure:report=>{freshImportReport=report;}, ...options() });
+    if (item?.sourceHash === source) {
+      const check = {name:"lsp "+p,...item,status:semanticStatus(item,required),coverage:{type:"semantic",paths:[p]}};
+      checks.push(check);
+      if (task.catalogRevision && file.endsWith(".py") && item === freshImportReport) python.push({file,check});
+    }
     else if (required) checks.push({ name: "lsp " + p, status: "NOT VERIFIED",
       server:item?.server,requiredServers:item?.requiredServers??(item?.required&&item?.server?[item.server]:[]),
       ...(item?.freshnessAttempt && {freshnessAttempt:item.freshnessAttempt}),
       reason: item?.freshnessAttempt?.reason ??
         "Run native LSP diagnostics for this checkout snapshot with the required server and verify again." });
   }
+  if (python.length) await qualifyPyrightChecks(task,python,current,source,options);
 }
 
-async function probeSemantic(task, { file, p, item, source, probe, timeout, signal }) {
+async function probeSemantic(task, { file, p, item, source, probe, onFailure, timeout, signal }) {
   try {
     const deadline = Date.now() + timeout;
     // Allow two bounded pulls for cold/busy native servers, while leaving
@@ -73,7 +83,10 @@ async function probeSemantic(task, { file, p, item, source, probe, timeout, sign
       return mergeDiagnostic(item,{...report,status:"INCONCLUSIVE",sourceHash:source,
         reason:"Rust diagnostic freshness evidence missing"});
     const observed = mergeDiagnostic(item, { ...report, sourceHash: source });
-    if (report.status === "FAIL") (task.semantic ??= {})[p] = observed;
+    if (report.status === "FAIL") {
+      (task.semantic ??= {})[p] = observed;
+      onFailure(observed);
+    }
     if (p.endsWith(".rs") && report.status === "INCONCLUSIVE" && observed === item)
       return {...observed,freshnessAttempt:{status:report.status,reason:report.reason}};
     return observed;
@@ -446,7 +459,7 @@ async function reviewChanges(task, { baseline, current, paths, area, source, che
   const revisions = revisionContext(task,baseline,current,paths,testInput,final);
   await checkScope(task, baseline, current, paths, files, options, checks, run);
   if (checks.some(check => check.status === "BLOCKED")) return;
-  await checkSemantics(task, files, source, checks, options, probe);
+  await checkSemantics(task, files, source, checks, options, probe, current);
   await checkAnalyzers(task, sources, options, checks);
   escalateAlgorithmic(task, checks, area);
   if (sources.length && (task.policy.semgrepConfig || task.policy.requiredAnalyzers?.includes("semgrep"))) {

@@ -44,6 +44,8 @@ When preflight names a missing invariant, inspect the relevant behavior and an e
 
 A quiet pytest run is verified from native test phases, not terminal dots. Do not ask the operator to set `PYTEST_ADDOPTS` or retry an old milestone. On a failed test call, repair the implementation in the current reservation and rerun the unchanged check. Passing tests on unchanged bytes are not an implemented milestone.
 
+If native Pyright alone reports missing imports on a delegated pytest path, request `deadlion_verify` before changing dependencies or rolling back. When the runner and server are uniquely pinned, the gate verifies the same document with the test interpreter and records both observations. A failing type check is not a passing pytest result, and a passing pytest result cannot clear a type error.
+
 For delegated `python -m pytest` checks at the project root, add regression cases without rewriting existing tests or fixtures. The gate runs the original tests on the candidate, the revised suite on checkpoint production code, and the revised suite on the candidate. At least one added assertion must fail on checkpoint code and every selected case must pass on the candidate. Do not delete the regression, supply real credentials or roll back the shared checkout to produce this evidence.
 
 These trials use a private read-only file view, synthetic offline credentials and no host network. For locally cached digest-pinned PostgreSQL/pgvector and Redis images in a supported test Compose manifest, the controller starts fresh services over private Unix sockets per trial. It does not execute Compose commands or mount its volumes. Missing prerequisites are not passing evidence.

@@ -354,7 +354,7 @@ async function preserveCandidate(task, current, active, tree, record) {
   (current.candidates[id] ??= []).push(bundle);
   await saveDurable(state(directory), current);
   if (task.policy.isolatedCheckout !== task.root)
-    throw new Error("Candidate preserved at " + bundle + "; shared checkout requires an operator-owned isolatedCheckout policy before automatic rollback");
+    throw new Error("Candidate preserved at " + bundle + "; shared checkout left unchanged. Fix or verify this milestone in place. Only automatic rollback requires an operator-owned isolatedCheckout policy.");
   assertRestoreProgress(tree, base.tree, await snapshot(task.root), dirty);
   const token = randomUUID();
   const entries = dirty.map(path => base.entries.find(entry => entry.path === path) ?? {path,kind:"deleted"});
