@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.24] - 2026-12-03
+
+- Delegated pytest milestones can add regressions to an existing test file without an operator approving the edited tests. The gate checks the original suite and records which new assertion fails on the checkpoint and passes on the candidate, without resetting the shared checkout.
+- Large registered plans can accept bounded prerequisite additions without truncating existing milestones.
+- A pending verification in an autonomous OMP campaign now resumes the owning session when its worker finishes. An uncollected refusal from a previous verifier can trigger one fresh check of the same candidate after an upgrade.
+
 ## [4.6.23] - 2026-12-03
 
 - Resuming a campaign no longer requires the new OMP process to inherit `DL_ENGINEERING_POLICY`. Milestones reuse the original file and verify its hash; a missing, modified or explicitly substituted file still blocks handoff.
@@ -285,7 +291,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.23...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.24...HEAD
+[4.6.24]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.24
 [4.6.23]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.23
 [4.6.22]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.22
 [4.6.21]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.21
