@@ -5,7 +5,7 @@ from omp_autonomy_fixture import command, commit, digest, load, run
 from omp_stability_smoke import write
 
 NODE = 'tests/test_status_history_writer.py::TestAutomationPath::test_a_lost_race_returns_concurrent_modification_and_writes_no_history'
-TERMINAL = 'tests/test_entry_state.py::test_completed_entry_cannot_reopen'
+TERMINAL = 'tests/test_entry_state.py::test_completed_entry_cannot_reopen[False]'
 ENTRY = ('from enum import Enum\nclass State(Enum):\n    done = 1\n    todo = 2\n'
          'def update(state, next_state):\n    match state:\n        case State.done: return state\n'
          '        case _: return next_state\n')
@@ -26,8 +26,9 @@ def seed(source, root):
         '        assert recover_lost() == ("concurrent_modification", [])\n')
     (source / 'entry.py').write_text(ENTRY + 'def value(): return 42\n')
     (source / 'tests/test_entry.py').write_text('from entry import value\ndef test_value(): assert value() == 42\n')
-    (source / 'tests/test_entry_state.py').write_text('from entry import State, update\n'
-        'def test_completed_entry_cannot_reopen(): assert update(State.done, State.todo) is State.done\n')
+    (source/'tests/test_entry_state.py').write_text('import pytest\nfrom entry import State, update\n'
+        '@pytest.mark.parametrize("keep", [False, True])\ndef test_completed_entry_cannot_reopen(keep):\n'
+        '    requested = State.done if keep else State.todo\n    assert update(State.done, requested) is State.done\n')
     plan = '# Campaign\nStatus: approved\n\n'
     for ident, name, dep in [('T1','inventory','—'), ('T2','actions','T1'), ('T83','entry','T2')]:
         plan += (f'### {ident}: Verify {name}\nFiles: {name}.py, tests/test_{name}.py\nChange: Preserve public behavior\n'
@@ -76,7 +77,16 @@ def finish(source,env,plugin,server,session,failed,baseline,pinned,original):
              4:write('actions.py',fixed.replace('return "concurrent_modification", []','return "ok", [1]')),
              5:VERIFY, 6:write('actions.py',fixed), 7:VERIFY, 8:terminal,
              9:write('entry.py',ENTRY + 'def value(): return 40+2\n'), 10:VERIFY, 11:VERIFY}
-    verdict = run(plugin,source,env,server,steps,'Continue the same campaign.',100,session)
+    offered = []
+    def select(step, request):
+        action = steps.get(step)
+        if action in (bind, terminal):
+            tools = [item.get('function', item).get('name') for item in request['tools']]
+            offered.append('deadlion_verify' in tools)
+            return action if offered[-1] else None
+        return action
+    verdict = run(plugin,source,env,server,select,'Continue the same campaign.',100,session)
+    assert offered == [True, True], 'native verifier not advertised on both binding turns: '+repr(offered)
     assert verdict['state']=='VERIFIED', (verdict,[m[-500:] for m in server.context])
     state=load(baseline.parent/'plan-state.json'); assert state['status']=='COMPLETED' and list(state['results'])==['T1','T2','T83']
     assert state['results']['T1']['task']==failed['task'] and state['results']['T1']['receipt']!=failed['report']['receipt']

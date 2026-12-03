@@ -142,7 +142,7 @@ export async function campaignPreflight(current,directory,candidates,tree,signal
 
 function campaignAction(current,proof) {
   if (!current.checkCatalog) return 'Review /deadlion refactor automate or delegate the registered plan checks once with /deadlion refactor run --plan-checks. Unsupported commands or missing contracts remain unverified.';
-  if (proof.bindable) return 'Use deadlion_verify action=bind_invariant with milestone, path, obligation, node (exact delegated baseline pytest identity) and reason. The named test must pass. Other reported gaps still require applicable evidence.';
+  if (proof.bindable) return 'Use deadlion_verify action=bind_invariant with milestone, path, obligation, node (exact delegated baseline pytest identity) and reason. Call the native tool directly, not via bash or eval. Registration is not PASS: the named test must pass. Other reported gaps still require applicable evidence.';
   return 'Complete independently eligible milestones. Resolve the listed scope, verifier input or contract gaps within the pinned policy; the existing grant does not authorize broader checks.';
 }
 

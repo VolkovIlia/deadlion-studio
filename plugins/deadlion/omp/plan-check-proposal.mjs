@@ -1,5 +1,6 @@
 import { basename } from 'node:path';
 import { contains, scopeList } from './coverage.mjs';
+import { pytestNodeFile } from './catalog-invariants.mjs';
 
 const python = cmd => cmd === 'python' || cmd === 'python3';
 const pytestFlags = new Set(['-q', '-v', '-vv', '-x', '-n0', '--noconftest']);
@@ -30,7 +31,7 @@ const localPath = p => typeof p === 'string' && /^[A-Za-z0-9_][\w./-]*$/.test(p)
 const testFile = p => localPath(p) && /(?:^|\/)(?:tests?\/.*|test_[^/]*|[^/]*[._-](?:spec|test))\.(?:py|[cm]?[jt]sx?)$/.test(p);
 const pytestTarget = arg => {
   const [file, ...ids] = arg.split('::');
-  return testFile(file) && file.endsWith('.py') && ids.every(id => /^\w+$/.test(id));
+  return testFile(file) && file.endsWith('.py') && (ids.every(id => /^\w+$/.test(id)) || pytestNodeFile(arg) === file);
 };
 
 export function supportedPytestArgs(args) {

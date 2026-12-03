@@ -8,10 +8,15 @@ function verbosePytest(argv){
     basename(argv[0])==='pytest' && same(argv.slice(1),['-v']));
 }
 
+export function pytestNodeFile(node){
+  if(typeof node!=='string')return;
+  const [file,...names]=node.split('::');
+  if(scopeList([file]) && file.endsWith('.py') && /^(?:\w+::)*test_\w+(?:\[[^\n\r\x00]*\])?$/.test(names.join('::')))return file;
+}
+
 export function invariantFile(entry){
-  const node=entry.argv.at(-1), [file,...names]=node.split('::');
-  if(!verbosePytest(entry.argv.slice(0,-1)) || !same(entry.invariants,[node]) || !scopeList([file]) ||
-      !file.endsWith('.py') || !/^(?:\w+::)*test_\w+(?:\[[^\n\r\x00]*\])?$/.test(names.join('::')))
+  const node=entry.argv.at(-1), file=pytestNodeFile(node);
+  if(!file || !verbosePytest(entry.argv.slice(0,-1)) || !same(entry.invariants,[node]))
     throw new Error('A named invariant requires a single exact verbose pytest node selector');
   return join(entry.cwd??'.',file);
 }

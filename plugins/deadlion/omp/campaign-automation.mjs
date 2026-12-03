@@ -2,6 +2,7 @@ import { basename, join } from 'node:path';
 import { digest, read, snapshot, stateHome } from './evidence.mjs';
 import { activeOperation } from './operations.mjs';
 import { attachCatalogGrant, bindCatalogInvariant, catalogRevision, prepareCatalogGrant } from './campaign-check-catalog.mjs';
+import { pytestNodeFile } from './catalog-invariants.mjs';
 import { saveDurable } from './candidate-bundle.mjs';
 import { planCheckProposal } from './plan-check-proposal.mjs';
 import { planSource } from './refactor-plan.mjs';
@@ -117,10 +118,10 @@ export async function bindInvariant(ctx, reference, args, signal) {
     if (!step || current.results[id] || !step.depends.every(dep => current.results[dep]) ||
         !scopeList([args.path]) || !step.scope.some(scope => contains(scope,args.path)) || !OBLIGATIONS.includes(args.obligation))
       throw new Error('Select a required obligation on an unfinished eligible milestone path');
-    if (!args.reason?.trim() || args.reason.length > 1000 || !/^tests\/[\w./-]+\.py(?:::\w+)*::test_\w+$/.test(args.node ?? ''))
+    const file = pytestNodeFile(args.node);
+    if (!args.reason?.trim() || args.reason.length > 1000 || !file?.startsWith('tests/'))
       throw new Error('Supply an exact pytest test node and the behavior it establishes');
     const tree = await snapshot(root,{signal});
-    const file = args.node.split('::')[0];
     const suite = catalogRevision(current)?.invariantSuites?.find(s => Object.hasOwn(s.scopes,id) && Object.hasOwn(s.files,file));
     if (!suite || !Object.hasOwn(tree.files, args.path)) throw new Error('No matching delegated test suite or target path');
     if (!active && digest(JSON.stringify(tree)) !== current.checkpoint) throw new Error('Checkout changed before invariant binding');
