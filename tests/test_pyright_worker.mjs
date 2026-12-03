@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pinnedPyrightDiagnostics } from '../plugins/deadlion/omp/pyright-worker.mjs';
@@ -80,4 +80,14 @@ test('nonregular environment files and expired deadlines cannot produce a clean 
   await assert.rejects(pinnedPyrightDiagnostics({ ...f, files: [file], timeout:10000 }));
   await rm(join(f.site, 'blocked.pth'));
   await assert.rejects(pinnedPyrightDiagnostics({ ...f, files: [file], timeout:1 }), /timeout|timed out/i);
+});
+
+test('a checkout PATH entry cannot supply the private server runtime',async t=>{
+  const f=await fixture(t), file=join(f.root,'example.py'),bin=join(f.root,'bin');
+  await writeFile(file,'x = 1\n');await mkdir(bin);await symlink(process.execPath,join(bin,'node'));
+  const path=process.env.PATH;
+  try {
+    process.env.PATH=bin+':'+path;
+    await assert.rejects(pinnedPyrightDiagnostics({...f,files:[file]}),/outside the checkout/);
+  } finally {process.env.PATH=path;}
 });

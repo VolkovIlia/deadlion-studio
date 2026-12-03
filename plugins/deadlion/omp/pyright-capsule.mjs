@@ -1,5 +1,7 @@
-import { readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { pythonRuntime } from './pytest-runtime.mjs';
 
@@ -10,6 +12,32 @@ const exists = path => stat(path).then(() => true, error => {
   if (error.code !== 'ENOENT') throw error;
   return false;
 });
+
+// npm resolves its node from PATH (e.g. setup-node in a hosted tool cache).
+// Expose only the external executable, never its prefix or a checkout shim.
+async function nodeRuntime(root) {
+  const home=userInfo().homedir;
+  const prefixes=['/usr','/opt',join(home,'.local'),join(home,'.nvm','versions','node')];
+  for(const dir of (process.env.PATH??'').split(':')){
+    if(!isAbsolute(dir))continue;
+    const candidate=join(dir,'node');
+    const actual=await realpath(candidate).catch(error=>{
+      if(error.code!=='ENOENT' && error.code!=='ENOTDIR')throw error;
+    });
+    if(!actual)continue;
+    if(within(root,candidate) || within(root,actual) || !prefixes.some(prefix=>within(prefix,actual)))
+      throw new Error('Expected an operator-installed Node runtime outside the checkout');
+    const handle=await open(actual,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try {
+      const info=await handle.stat(),magic=Buffer.alloc(4);
+      if(!info.isFile() || !(info.mode&0o111) || (info.mode&0o002) || (info.uid!==0 && info.uid!==process.getuid()) ||
+         (await handle.read(magic,0,4,0)).bytesRead!==4 || magic.readUInt32BE()!==0x7f454c46)
+        throw new Error('Expected a trusted native Node executable');
+    } finally {await handle.close();}
+    return actual;
+  }
+  throw new Error('Node runtime unavailable for pinned Pyright');
+}
 
 // pip's console script normally enables host site initialization before importing
 // pyright. Run that exact script, but expose only its installed distribution and
@@ -42,7 +70,7 @@ async function launcher(server, root) {
     const pkg = JSON.parse(await readFile(join(dirname(entry), 'package.json'), 'utf8'));
     if (pkg.name !== 'pyright' || resolve(dirname(entry), pkg.bin['pyright-langserver']) !== entry)
       throw new Error('Expected pinned Pyright language server package entry');
-    return { mounts: ro(dirname(entry), '/driver/npm'), command: ['/usr/bin/node', '/driver/npm/langserver.index.js'] };
+    return { mounts: ro(dirname(entry), '/driver/npm'), command: ['/control/bin/node', '/driver/npm/langserver.index.js'] };
   }
   if (basename(entry) !== 'pyright-langserver' || !/^#![^\n]*python[\d.]*\r?\n/.test(await readFile(entry, 'utf8')))
     throw new Error('Unsupported pinned Pyright language server entry');
@@ -76,7 +104,7 @@ export async function pyrightCapsule({ root, python, server, timeout }, scratch)
   const args = ['--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent', '--new-session',
     '--cap-drop', 'ALL', '--clearenv', ...Object.entries(env).flatMap(([k, v]) => ['--setenv', k, v]),
     '--size', '67108864', '--tmpfs', '/tmp', '--dir', '/tmp/home', ...runtime.mounts, ...driver.mounts,
-    '--ro-bind-try', '/usr/share/nodejs', '/usr/share/nodejs', '--symlink', '/usr/bin/node', '/control/bin/node',
+    '--ro-bind-try', '/usr/share/nodejs', '/usr/share/nodejs', ...ro(await nodeRuntime(root), '/control/bin/node'),
     '--proc', '/proc', '--dev', '/dev', '--remount-ro', '/dev', ...ro(root), '--remount-ro', '/', '--chdir', '/', '--',
     '/usr/bin/prlimit', `--cpu=${Math.ceil(timeout / 1000)}`, '--nproc=64', '--nofile=256', '--core=0',
     '--as=3221225472', '--fsize=16777216', '--', ...driver.command, '--stdio'];
