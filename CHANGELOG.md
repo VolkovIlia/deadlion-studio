@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.28] - 2026-12-03
+
+- Waiting campaigns expose `deadlion_verify` directly to the agent. They can register an exact parameterized pytest case without enabling shell access; registering a binding does not mark the invariant passed.
+
 ## [4.6.27] - 2026-12-03
 
 - Delegated campaigns can resume the same milestone without manual requalification when only the controller’s Python changes to a verified system interpreter. The controller measures Lizard, preserves the original baseline and test runner, and requires fresh evidence; changed oracles and policies are not automatically approved.
@@ -305,7 +309,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.27...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.28...HEAD
+[4.6.28]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.28
 [4.6.27]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.27
 [4.6.26]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.26
 [4.6.25]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.25
