@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.29] - 2026-12-03
+
+- A waiting campaign allows the main agent to update its todos without accepting a milestone. The invariant detector ignores comments in successfully analyzed Python, and preflight distinguishes a missing test from a check outside the campaign’s grant.
+
 ## [4.6.28] - 2026-12-03
 
 - Waiting campaigns expose `deadlion_verify` directly to the agent. They can register an exact parameterized pytest case without enabling shell access; registering a binding does not mark the invariant passed.
@@ -309,7 +313,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.28...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.29...HEAD
+[4.6.29]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.29
 [4.6.28]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.28
 [4.6.27]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.27
 [4.6.26]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.26
