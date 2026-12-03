@@ -22,7 +22,11 @@ def delegated_resume(source, env, plugin, server):
     current,=Path(env['XDG_STATE_HOME'],'deadlion/refactoring').glob('*/plan-state.json')
     before=load(current); receipt=Path(before['results']['T1']['receipt']); receipt_hash=digest(receipt)
     assert 'NOT VERIFIED' in slash('refactor run') and not (current.parent/'active.json').exists()
+    # Resume the same saved session in a process that did not inherit the
+    # original launch environment. The grant still names the original policy.
+    del env['DL_ENGINEERING_POLICY']
     assert json.loads(slash('refactor run --plan-checks'))['status']=='DELEGATED'
+    assert json.loads(slash('refactor run --plan-checks'))['status']=='ALREADY DELEGATED'
     steps={0:('deadlion_verify',dict(action='bind_invariant',milestone='T2',path='actions.py',obligation='loss_resync',
                   node=NODE,reason='The lost writer cannot append history.')),1:write('actions.py','def value(): return 6*7\n'
                   'def recover_lost(): return "concurrent_modification", []\n'),2:VERIFY,3:VERIFY}

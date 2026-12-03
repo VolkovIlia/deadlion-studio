@@ -133,14 +133,25 @@ export function classify(prompt, policy = {}, contract = false) {
     scope: readOnly ? "read-only" : /\b(entire|whole|large.scale)\b|масштабн|весь проект/i.test(prompt) ? "project" : "unknown" };
 }
 
-export async function openTask(ctx, prompt) {
+async function taskPolicyInput(cwd, origin) {
+  const configured = process.env.DL_ENGINEERING_POLICY;
+  const policyFile = configured ? resolve(cwd, configured) : origin?.policyFile;
+  if (origin && policyFile !== origin.policyFile)
+    throw new Error("Campaign policy file differs from the original selection");
+  const bytes = policyFile && await readFile(policyFile);
+  const policyHash = bytes ? digest(bytes) : undefined;
+  if (origin && policyHash !== origin.policyHash)
+    throw new Error("Campaign policy file changed since the original baseline");
+  return { policyFile, policyHash, bytes };
+}
+
+export async function openTask(ctx, prompt, campaignOrigin) {
   const start = Date.now();
   const baseline = await snapshot(ctx.cwd);
   await pinRevision(baseline, ctx.cwd);
   const id = randomUUID();
   const directory = join(stateHome(), id);
-  const policyFile = process.env.DL_ENGINEERING_POLICY && resolve(ctx.cwd, process.env.DL_ENGINEERING_POLICY);
-  const approvedPolicy = policyFile && await readFile(policyFile);
+  const { policyFile, policyHash, bytes: approvedPolicy } = await taskPolicyInput(ctx.cwd, campaignOrigin);
   const policy = await selectPolicy(baseline.root, approvedPolicy);
   const modes = ["Standard", "Performance", "Research", "Evolution"];
   validatePolicy(policy, modes, baseline.files);
@@ -152,7 +163,7 @@ export async function openTask(ctx, prompt) {
   const contract = mode !== "Standard" && process.env.DL_PERF_CONTRACT ? resolve(ctx.cwd, process.env.DL_PERF_CONTRACT) :
     mode !== "Standard" && contracts.length === 1 ? resolve(baseline.root, contracts[0]) : undefined;
   const task = { id, directory, cwd: ctx.cwd, root: baseline.root, base: baseline.base, git: baseline.git,
-    kind, mode, route, policy, policyFile, policyHash: approvedPolicy ? digest(approvedPolicy) : undefined,
+    kind, mode, route, policy, policyFile, policyHash,
     policySource: policyFile ? "operator file" : policy.setupApproval ? "approved setup" : "none",
     contract, candidate: resolve(ctx.cwd, process.env.DL_PERF_CANDIDATE_DIR || "."),
     goal: prompt, started: start, ...executionLimits(policy, start), executionVersion: 1,

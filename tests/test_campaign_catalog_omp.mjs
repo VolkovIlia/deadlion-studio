@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {openTask,read,save,snapshot} from '../plugins/deadlion/omp/evidence.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
-import {startRefactor,bindMilestone,completeMilestone,finalRefactorTask,activeRefactor} from '../plugins/deadlion/omp/refactor.mjs';
-import {activateMilestone,state} from '../plugins/deadlion/omp/refactor-state.mjs';
+import {startRefactor,bindMilestone,createBoundMilestone,completeMilestone,finalRefactorTask,activeRefactor} from '../plugins/deadlion/omp/refactor.mjs';
+import {activateMilestone,optional,reservation,state} from '../plugins/deadlion/omp/refactor-state.mjs';
 import {campaignPreflight} from '../plugins/deadlion/omp/mission-preflight.mjs';
 import {verifyConstraints} from '../plugins/deadlion/omp/refactor-constraints.mjs';
 
@@ -93,6 +93,23 @@ test('no implicit authority; changed script or out-of-scope grant never authoriz
   const tampered=structuredClone(f.current);tampered.checkCatalog.revision.catalog[0].argv=['true'];
   await assert.rejects(proof(f,tampered,['T2']),/grant|fingerprint/i);
 });
+test('cold handoff never substitutes a policy file or accepts modified or missing bytes',async t=>{
+  const f=await fixture(t);
+  await grant(f,[child]);
+  const bind=()=>createBoundMilestone(f.ctx,'Implement T2','T2',false);
+  const path=f.origin.policyFile, substitute=path+'.copy';
+  await writeFile(substitute,'{}');
+  process.env.DL_ENGINEERING_POLICY=substitute;
+  await assert.rejects(bind,/policy file differs/i);
+  delete process.env.DL_ENGINEERING_POLICY;
+  await writeFile(path,'{ }\n');
+  await assert.rejects(bind,/policy file changed/i);
+  await rm(path);
+  await assert.rejects(bind,{code:'ENOENT'});
+  assert.ok(!await optional(reservation(f.directory)));
+  assert.equal((await read(state(f.directory))).checkpoint,f.current.checkpoint);
+});
+
 
 test('delegation can bind a frozen named pytest invariant, never a different oracle or wider command',async t=>{
   const f=await fixture(t);

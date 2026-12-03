@@ -75,7 +75,7 @@ async function bind(ctx, request) {
       throw new Error("Reapplied candidate changed before handoff");
     const tree = await snapshot(workspace.root, { signal: request.signal });
     if (digest(JSON.stringify(tree)) !== selected.source) throw new Error("Working tree changed while binding the milestone");
-    const task = request.task ?? await openTask(ctx, request.prompt);
+    const task = request.task ?? await openTask(ctx, request.prompt, selected.origin);
     try {
       task.autonomous = request.autonomous;
       if (task.baselineHash !== selected.source) throw new Error("Milestone checkout changed during task initialization");
@@ -110,6 +110,7 @@ async function chargeCapture(selected) {
 }
 
 async function bindInputs(task, origin, current, id, tree) {
+  if (origin.policyFile !== task.policyFile) throw new Error("Campaign policy file differs from the original selection");
   if (origin.policyHash !== task.policyHash || JSON.stringify(current.artifactPolicy?.initial ?? origin.policy) !== JSON.stringify(task.policy))
     throw new Error("Campaign engineering policy changed");
   Object.assign(task, current.execution);
