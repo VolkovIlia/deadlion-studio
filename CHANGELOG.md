@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.25] - 2026-12-03
+
+- Delegated `python -m pytest` checks count executed test phases even when repeated `-q` suppresses the summary. A failing test sends the agent back to the active milestone to repair and verify, without an operator changing `PYTEST_ADDOPTS`.
+- Late worker instructions cannot revive retired attempts. An autonomous pending operation remains visible in status without issuing repeated operator warnings.
+- The structural ratchet can use an operator-installed user-site Lizard without exposing the verifier to the checkout's Python imports. For older baselines captured without Lizard, it measures affected functions on hash-checked original bytes and records the recovery in the new check. Missing evidence does not count as zero debt.
+
 ## [4.6.24] - 2026-12-03
 
 - Delegated pytest milestones can add regressions to an existing test file without an operator approving the edited tests. The gate checks the original suite and records which new assertion fails on the checkpoint and passes on the candidate, without resetting the shared checkout.
@@ -291,7 +297,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.24...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.25...HEAD
+[4.6.25]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.25
 [4.6.24]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.24
 [4.6.23]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.23
 [4.6.22]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.22
