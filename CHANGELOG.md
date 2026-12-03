@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.26] - 2026-12-03
+
+- When the editor cannot resolve imports for a delegated Python milestone, Deadlion can rerun native Pyright with that milestone’s pinned pytest interpreter. The gate records the editor result and the new diagnostics; genuine type errors, missing packages and other required servers still block acceptance.
+
 ## [4.6.25] - 2026-12-03
 
 - Delegated `python -m pytest` checks count executed test phases even when repeated `-q` suppresses the summary. A failing test sends the agent back to the active milestone to repair and verify, without an operator changing `PYTEST_ADDOPTS`.
@@ -297,7 +301,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.25...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.26...HEAD
+[4.6.26]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.26
 [4.6.25]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.25
 [4.6.24]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.24
 [4.6.23]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.23
