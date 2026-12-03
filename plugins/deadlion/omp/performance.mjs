@@ -424,8 +424,10 @@ export class EngineeringSession {
       return { additionalContext: "Deadlion verification unavailable: " + error.message };
     }
     const view = this.campaigns.get(this.session(ctx));
-    if (view?.decision.kind === "waiting" && !task && ctx.agent?.kind !== "sub" &&
-        event.toolName === "deadlion_verify" && ["plan_checks","bind_invariant"].includes(event.input?.action)) return;
+    if (view?.decision.kind === "waiting" && !task && ctx.agent?.kind !== "sub") {
+      if (event.toolName === "todo") return; // Session notes, never campaign evidence.
+      if (event.toolName === "deadlion_verify" && ["plan_checks","bind_invariant"].includes(event.input?.action)) return;
+    }
     if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName)) return {block: true, reason: view.text};
     if (!task) return;
     const waiting = waitReason(task);

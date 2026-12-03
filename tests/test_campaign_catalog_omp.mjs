@@ -258,6 +258,45 @@ test('preflight gives a scoped invariant binding action only after delegation',a
   assert.doesNotMatch(after.action,/\/deadlion new/);
 });
 
+test('mixed preflight gaps preserve selection and stop after one evidence search',async t=>{
+  const {classifyCampaign}=await import('../plugins/deadlion/omp/campaign-replay.mjs');
+  const {planningTurn}=await import('../plugins/deadlion/omp/campaign-planning-turn.mjs');
+  const {planSource,revisePlan}=await import('../plugins/deadlion/omp/refactor-plan.mjs');
+  const schema='docs/contracts/workflow.yaml',queue='engine/queue.py';
+  const f=await fixture(t,{},step('T4',schema)+step('T37',queue));
+  const suite={milestones:['T37'],cwd:'.',argvPrefix:['python3','-m','pytest','-v'],testFiles:['tests/test_value.py']};
+  await grant(f,[child,{...child,name:'interface file',scope:[schema],milestones:['T4']},
+    {...child,name:'queue file',scope:[queue],milestones:['T37']}],{invariantSuites:[suite]});
+  const parent=step('T2','engine/value.txt');
+  await writeFile(join(f.cwd,'plan.md'),f.current.text.replace(parent,parent.replace('Depends: —','Depends: T102, T116'))+
+    step('T102','engine/value.txt')+step('T116','engine/value.txt'));
+  const {planHash}=await planSource(f.cwd,'plan.md');
+  await revisePlan(f,planHash+' prerequisites within original scope');
+  const ready=await authorizeCampaignRun(f.ctx);
+  assert.equal(ready.milestone,'T1');
+  await accepted(f,await begin(f,'T1'),'intro.md','Documented behavior.');
+  const ref={directory:f.directory,campaign:f.current.id};
+  const waiting=await classifyCampaign(f.ctx,ref);
+  assert.equal(waiting.kind,'waiting');
+  assert.match(waiting.reason,/T4[^\n]*workflow\.yaml[^\n]*interface[^\n]*uncovered[^\n]*scripts/i);
+  assert.match(waiting.reason,/T4[^\n]*plan: interface file[^\n]*file scope/i);
+  assert.match(waiting.action,/T102, T116[^.]*not named[^.]*original grant/i);
+  assert.match(waiting.action,/no .*eligible/i);
+  assert.deepEqual(waiting.bindable,[{milestone:'T37',path:queue,obligation:'queue_occupancy'}]);
+  for(const message of [waiting.action,(await planningTurn(f.ctx,waiting,{})).reason]){
+    assert.match(message,/only if[^.]*independent[^.]*baseline[^.]*demonstrates[^.]*bind_invariant/i);
+    assert.match(message,/if none[^.]*NOT VERIFIED/i);
+  }
+  assert.equal(await planningTurn(f.ctx,await classifyCampaign(f.ctx,ref),{}),undefined);
+  const current=await read(state(f.directory));
+  assert.deepEqual(Object.keys(current.results),['T1']);
+  assert.equal(JSON.stringify(current.checkCatalog),JSON.stringify(f.current.checkCatalog));
+  const ungranted=await proof(f,current,['T102','T116']);
+  assert.deepEqual(ungranted.eligible,[]);
+  assert.match(ungranted.action,/no .*eligible/i);
+  assert.doesNotMatch(ungranted.action,/complete independently eligible|bind_invariant|run --plan-checks/i);
+});
+
 test('missing and dirty verifier programs leave their stage unverified without suppressing other stages',async t=>{
   const f=await fixture(t);
   await writeFile(join(f.cwd,'scripts/proof.py'),'pass\n');

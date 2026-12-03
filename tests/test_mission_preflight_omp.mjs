@@ -65,6 +65,14 @@ test('policy schedule, exact artifacts and pinned oracle use distinct eligibilit
   assert.match(await run(task,noBaseline),/src\.py.*approved performance contract/);
 });
 
+test('a delayed check does not make an uncovered prerequisite actionable',async t=>{
+  const later=stage('T2','src.py').replace('Depends: —','Depends: T1');
+  const task=await fixture(t,stage('T1','src.py')+later,{checks:[suite(['src.py'],{eligibleFrom:'T2'})]});
+  const text=await run(task,noBaseline);
+  assert.match(text,/T1.*not yet eligible.*T2/);
+  assert.doesNotMatch(text,/complete eligible/i);
+});
+
 async function dag(t, initial = 42) {
   const {execFileSync}=await import('node:child_process');
   const {mkdir}=await import('node:fs/promises');

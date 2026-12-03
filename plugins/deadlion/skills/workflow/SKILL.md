@@ -42,6 +42,8 @@ For unattended startup, the external operator policy may pin `autonomousPlanChec
 
 When preflight names a missing invariant, inspect the relevant behavior and an existing baseline test. Call the native `deadlion_verify` tool directly, not through bash or eval, with `action=bind_invariant`, the milestone ID, affected path, obligation, exact pytest node ID (including its parameter ID when applicable) and a reason. `binding: REGISTERED` schedules that check; it does not certify the invariant. Only a passing result for that exact node counts. Leave behavior that the test does not exercise unverified.
 
+In a waiting campaign the main agent may update its native todo list to record a blocker. A todo is not a milestone result. If no baseline test exercises a required behavior, record that gap rather than binding an unrelated test.
+
 A quiet pytest run is verified from native test phases, not terminal dots. Do not ask the operator to set `PYTEST_ADDOPTS` or retry an old milestone. On a failed test call, repair the implementation in the current reservation and rerun the unchanged check. Passing tests on unchanged bytes are not an implemented milestone.
 
 If native Pyright alone reports missing imports on a delegated pytest path, request `deadlion_verify` before changing dependencies or rolling back. When the runner and server are uniquely pinned, the gate verifies the same document with the test interpreter and records both observations. A failing type check is not a passing pytest result, and a passing pytest result cannot clear a type error.

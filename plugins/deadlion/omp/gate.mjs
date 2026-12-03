@@ -1,7 +1,7 @@
+import { invariantRisk } from "./invariant-risk.mjs";
 import { join, basename, dirname, relative, resolve } from "node:path";
 import { receiptFor } from "./gate-receipt.mjs";
-import { readFile, realpath } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { realpath } from "node:fs/promises";
 import { activeForFile, mergeDiagnostic, requiredPythonProbe } from "./lsp.mjs";
 import { qualifyPyrightChecks } from "./qualified-pyright.mjs";
 import { boundRustReport } from "./rust-diagnostics.mjs";
@@ -369,67 +369,7 @@ export function escalateAlgorithmic(task, checks, area) {
   return task.route.algorithmic;
 }
 
-const riskClasses = [
-  { name: "state machine", obligations: ["terminal_state_absorption"],
-    trigger: /\bmatch\b|\bloop\s*\{|\bwhile\s+let\b|\brecv\s*\(|\bself\.(?:state|phase)\s*=(?!=)/,
-    parts: [/\benum\s+\w+/] },
-  { name: "queue occupancy", obligations: ["queue_occupancy"],
-    trigger: /(?:\.push\(|\.enqueue\(|\btry_send\s*\(|\.pop\(|\.dequeue\(|\btry_recv\s*\(|\bfn\s+(?:pushed|popped|enqueue|dequeue)\b)/,
-    parts: [/(?:high_water|occupancy|\.len\(\))/] },
-  { name: "loss handling", obligations: ["loss_resync"],
-    trigger: /(?:dropped|lost|overflow)/,
-    parts: [/(?:try_send|try_recv|enqueue|dequeue|queue|resync|recover|restore)/] },
-  { name: "retry consistency", obligations: ["retry_phase_index_consistency"],
-    trigger: /\bfn\s+(?:retry|recover|cancel_pending)\b/,
-    parts: [/(?:phase|cell_index|origin_us)/] },
-  { name: "persistence continuity", obligations: ["persistence_revision_continuity"],
-    trigger: /(?:\.save\(|\.load\(|write_all\(|\.write\(|\bfn\s+(?:save|persist|load)\b)/,
-    parts: [/(?:undo|restore)/] },
-];
-
-// Bounded Rust call summaries: the state definition, queue bound or persistence
-// pair may live in another changed file, so a same-file regex under-reports risk.
-async function rustSummaries(task, paths, options) {
-  const rust = paths.filter(path => path.endsWith(".rs"));
-  if (!rust.length) return undefined;
-  const helper = fileURLToPath(new URL("../skills/performance/scripts/call_paths.py", import.meta.url));
-  try {
-    const result = await execute(["python3", helper, "--summaries", ".", ...rust],
-      { cwd: task.root, timeout: 5000, ...options });
-    if (result.code) return undefined;
-    return JSON.parse(result.stdout);
-  } catch {
-    return undefined;
-  }
-}
-
-// Stateful and loss-sensitive changes need targeted invariant evidence, not just
-// positive-path unit tests. Detection stays heuristic; the gate only requests the evidence.
-export async function invariantRisk(task, paths, options, { declarationsOnly = false } = {}) {
-  const texts = {};
-  for (const absolute of await regular(task.root, paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p)))) {
-    const path = relative(task.root, absolute);
-    const text = await readFile(absolute, "utf8").catch(() => "");
-    if (text) texts[path] = text;
-  }
-  if (!Object.keys(texts).length) return [];
-  const summaries = declarationsOnly ? undefined : await rustSummaries(task, paths, options);
-  const rows = summaries?.summaries ?? [];
-  const risk = [];
-  for (const [path, text] of Object.entries(texts)) {
-    const summary = rows.filter(row => row.file === path);
-    const pushes = summary.some(row => row.pushes.length);
-    const classes = riskClasses.filter(item => (item.trigger.test(text) || item.name === "queue occupancy" && pushes) &&
-      item.parts.every(pattern => pattern.test(text) ||
-        Object.entries(texts).some(([other, body]) => other !== path && pattern.test(body))));
-    if (!classes.length) continue;
-    const local = classes.every(item => item.parts.every(pattern => pattern.test(text)));
-    risk.push({ path, classes: classes.map(item => item.name),
-      obligations: [...new Set(classes.flatMap(item => item.obligations))],
-      evidence: local ? "heuristic" : "cross-file" });
-  }
-  return risk;
-}
+export { invariantRisk };
 
 export function invariantRequirement(risk, checks) {
   const missing = risk.flatMap(row => {

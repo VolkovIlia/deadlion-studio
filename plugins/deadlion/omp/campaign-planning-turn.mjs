@@ -2,6 +2,13 @@ import { digest, read } from './evidence.mjs';
 import { chargeTokens, exhausted } from './execution.mjs';
 import { campaignAuthorized, optional, reservation, state, withCampaignLock } from './refactor-state.mjs';
 import { saveDurable } from './candidate-bundle.mjs';
+import { bindingAdvice } from './mission-preflight.mjs';
+
+function samePlanningCheckpoint(ctx,decision,current) {
+  return current.id === decision.campaign && current.checkpoint === decision.checkpoint &&
+    current.planHash === decision.planHash && current.status === 'ACTIVE' &&
+    !current.pendingRestore && campaignAuthorized(ctx,current) && current.checkCatalog;
+}
 
 // There is no writable engineering task during a binding gap. Account the planning
 // turn on the same campaign and emit at most one continuation per unchanged gap.
@@ -11,9 +18,7 @@ export async function planningTurn(ctx, decision, event, charge = false) {
   const {directory} = decision;
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory));
-    if (current.id !== decision.campaign || current.checkpoint !== decision.checkpoint ||
-        current.planHash !== decision.planHash || current.status !== 'ACTIVE' || current.pendingRestore ||
-        !campaignAuthorized(ctx,current) || !current.checkCatalog || await optional(reservation(directory))) return;
+    if (!samePlanningCheckpoint(ctx,decision,current) || await optional(reservation(directory))) return;
     const meter = current.execution;
     if (!meter || exhausted(meter)) return;
     if (charge) {
@@ -27,8 +32,8 @@ export async function planningTurn(ctx, decision, event, charge = false) {
     if (current.planningRequest === signature || current.planningStop?.checkpoint === current.checkpoint) return;
     current.planningRequest = signature;
     await saveDurable(state(directory),current);
-    return {decision:'block', reason:`Campaign ${current.id}: find and inspect an independent baseline pytest test for a missing obligation. ` +
-      `Call deadlion_verify action=bind_invariant with milestone, path, obligation, exact node and reason. ` +
-      `Do not ask the operator to write the check. If none demonstrates the behavior, report the gap, not PASS. ` + JSON.stringify(decision.bindable)};
+    const targets=decision.bindable.map(({milestone,path,obligation})=>`${milestone} → ${path} → ${obligation}`);
+    return {decision:'block', reason:`Campaign ${current.id}: inspect the delegated baseline tests for these obligations:\n` +
+      targets.join('\n')+'\n'+bindingAdvice};
   });
 }

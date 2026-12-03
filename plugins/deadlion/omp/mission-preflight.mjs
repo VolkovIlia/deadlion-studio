@@ -9,6 +9,7 @@ import { baseCampaignPolicy, catalogApplies, catalogForSteps, delegatedInvariant
 
 const newStart = 'Review /deadlion setup, approve the missing checks or contract and explicitly use /deadlion new to start a new task. Setup cannot replace this task’s pinned policy.';
 const artifactAction = 'On a selected task, existing artifact paths may receive additive checks via /deadlion policy propose and operator approval. Otherwise: ' + newStart;
+export const bindingAdvice = 'Only if an independent delegated baseline pytest test demonstrates the obligation, call the native deadlion_verify action=bind_invariant with milestone, path, obligation, exact node and reason. Registration is not PASS; the named test must pass. If none does, leave the obligation NOT VERIFIED and report the missing behavior.';
 const planClaim = check => ({ ...check, paths: check.scope, exact: check.type === 'artifact',
   name:'plan: '+check.name, type:check.type === 'invariant' ? 'functional' : check.type });
 const oracle = (contract, cwd, root) => ({...contractCoverage(contract.benchmark,cwd,root,contract.workload),type:'oracle'});
@@ -40,11 +41,19 @@ function scopePaths(scope, files) {
   return [...paths];
 }
 
-function missingScope(row, delayed) {
+function interfaceGap(row,supporting,claims) {
+  if (!row.interface) return '';
+  const uncovered=row.affectedComponents.filter(component=>!supporting.some(c=>coversPath(c,component)));
+  const fileCheck=claims.find(c=>c.paths?.includes(row.path) && !supporting.includes(c));
+  const detail=fileCheck ? fileCheck.name+' declares file scope, not the missing component coverage' : 'file-only scope is insufficient';
+  return ' for the shared interface (uncovered components: '+uncovered.join(', ')+'; '+detail+')';
+}
+
+function missingScope(row, delayed, supporting, claims) {
   if (verificationMetadata(row.path)) return ['exact executable artifact check', 'artifact'];
   const later=applicableScope(row,delayed).supporting.map(c=>`${c.name} eligibleFrom ${c.eligibleFrom}`);
   return ['scoped functional check or workload oracle' +
-    (row.interface?' covering affected components '+row.affectedComponents.join(', '):'') +
+    interfaceGap(row,supporting,claims) +
     (later.length?' (not yet eligible: '+later.join('; ')+')':''), later.length ? 'scheduled' : 'functional'];
 }
 
@@ -65,7 +74,7 @@ async function stageNeeds(task, steps, step, results, files, classify, oracles, 
   const required=claims.filter(c=>step.checks.includes(c.name));
   for (const row of area.filter(requiresCoverage)) {
     const { supporting,covered }=applicableScope(row,allClaims);
-    if (!covered) need(row.path,...missingScope(row,delayed));
+    if (!covered) need(row.path,...missingScope(row,delayed,supporting,claims));
     for (const claim of required)
       if (!coversPath(claim,row.path)) need(row.path,claim.name+' scope');
     if (needsPerformance(task,row,supporting,oracles)) need(row.path,'approved performance contract');
@@ -112,7 +121,7 @@ async function planPreflight(task, steps, candidates, results, tree, signal, cat
 function preflightResult(eligible,gaps,catalog) {
   const categories=new Set(gaps.values());
   const action=categories.has('scheduled') ?
-    'Complete eligible branches first; if the schedule cannot be reached, review the plan prerequisites. '+newStart :
+    'Review the prerequisites for the scheduled checks. '+newStart :
     categories.size===1 && categories.has('artifact') ? artifactAction : newStart;
   const obligations=catalog ? [...categories].filter(value=>typeof value==='object') : [];
   return {eligible,missing:[...gaps.keys()],action,...(obligations.length && {obligations})};
@@ -136,14 +145,26 @@ export async function campaignPreflight(current,directory,candidates,tree,signal
     const bindable=obligations.filter(row=>allowed.has(row.milestone));
     if(bindable.length)proof.bindable=bindable;
   }
-  if (proof.missing.length) proof.action=campaignAction(current,proof);
+  if (proof.missing.length) proof.action=campaignAction(current,proof,candidates);
   return proof;
 }
 
-function campaignAction(current,proof) {
-  if (!current.checkCatalog) return 'Review /deadlion refactor automate or delegate the registered plan checks once with /deadlion refactor run --plan-checks. Unsupported commands or missing contracts remain unverified.';
-  if (proof.bindable) return 'Use deadlion_verify action=bind_invariant with milestone, path, obligation, node (exact delegated baseline pytest identity) and reason. Call the native tool directly, not via bash or eval. Registration is not PASS: the named test must pass. Other reported gaps still require applicable evidence.';
-  return 'Complete independently eligible milestones. Resolve the listed scope, verifier input or contract gaps within the pinned policy; the existing grant does not authorize broader checks.';
+function campaignAction(current,proof,candidates) {
+  const eligible=new Set(proof.eligible.map(step=>step.id));
+  const next=[eligible.size ? 'Eligible candidates: '+[...eligible].join(', ')+'.' : 'No candidate milestone is eligible for implementation.'];
+  if (!current.checkCatalog) {
+    next.push('Review /deadlion refactor automate or delegate the registered plan checks once with /deadlion refactor run --plan-checks. Unsupported commands or missing contracts remain unverified.');
+    return next.join(' ');
+  }
+  const declarations=current.checkCatalog.revision.declarations;
+  const added=candidates.filter(step=>!eligible.has(step.id) && !Object.hasOwn(declarations,step.id)).map(step=>step.id);
+  if (added.length) next.push(added.join(', ')+' not named in the original grant. Added prerequisites do not inherit their parents’ milestone-specific checks.');
+  if (proof.bindable) {
+    const ids=new Set(proof.bindable.map(row=>row.milestone));
+    next.push('Delegated invariant scope: '+[...ids].join(', ')+'.',bindingAdvice);
+  }
+  next.push('Keep uncovered scope NOT VERIFIED. If broader functional checks are needed, report the missing scope for operator review; this campaign’s grant cannot be extended.');
+  return next.join(' ');
 }
 
 export async function missionPreflight(task,steps,signal) {

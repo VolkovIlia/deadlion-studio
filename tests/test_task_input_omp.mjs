@@ -30,7 +30,11 @@ test('released attempt replays as a waiting campaign, never a writable engineeri
     assert.equal(response.match(/\/deadlion\b/g)?.length, 1, 'give one next operator action');
     assert.doesNotMatch(response, /ENOENT|Continue authorized work using native OMP tools/);
     assert.equal(await controller.tool_call({ toolName: 'read', input: { path: 'T1.md' } }, ctx), undefined);
-    for (const toolName of ['write', 'edit', 'bash', 'deadlion_verify', 'task'])
+    const todo = {toolName:'todo', input:{op:'done',task:'Report the blocked milestone'}};
+    assert.equal(await controller.tool_call(todo, ctx), undefined);
+    await controller.tool_result({...todo,content:[{type:'text',text:'No open items'}]}, ctx);
+    assert.match((await client.verify('verify')).reason, /NOT VERIFIED/);
+    for (const toolName of ['write', 'edit', 'bash', 'eval', 'deadlion_verify', 'task'])
       assert.equal((await controller.tool_call({ toolName, input: { path: 'T1.md' } }, ctx))?.block, true, toolName);
     assert.equal((await controller.before_subagent_spawn({ agent: 'implementer' }, ctx))?.block, true);
     await controller.tool_result({ toolName: 'bash', input: {}, content: [] }, ctx);
