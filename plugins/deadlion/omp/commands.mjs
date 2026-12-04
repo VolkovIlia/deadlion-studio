@@ -54,12 +54,14 @@ async function evolve(task) {
   return { workspace: directory, commit: task.experiment.commit, import: "requires independent candidate acceptance" };
 }
 
-export function commands(pi, taskFor, fullCheck, transition, campaignStatus) {
+export function commands(pi, taskFor, fullCheck, transition, campaignStatus, preparing) {
   pi.registerCommand?.("deadlion", {
     description: "Engineering status, setup, doctor, analyze, verify, scale, evolve, requalify, contract, policy or report",
     handler: async (args, ctx) => {
       const command = args.trim() || "status";
       try {
+        const blocked = preparing?.(ctx);
+        if (blocked && command !== "stop") throw new Error(blocked);
         const data = await runCommand(command, ctx, { pi, taskFor, fullCheck, transition, campaignStatus });
         ctx.ui.notify(typeof data === "string" ? data : JSON.stringify(data), "info");
       } catch (error) { ctx.ui.notify("Deadlion NOT VERIFIED: " + error.message, "error"); }

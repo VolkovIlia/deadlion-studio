@@ -198,7 +198,7 @@ export async function movedCheckout(task, options = {}) {
   return {revision,external:external.length ? external : ["<unverified Git revision>"]};
 }
 
-export async function rejectPrompt(error, ctx, prompt) {
+export async function rejectPrompt(error, ctx, prompt, mayAbort = () => true) {
   const reason = error.message;
   showTaskStatus(ctx, 'Deadlion · NOT VERIFIED', reason);
   try {
@@ -208,7 +208,7 @@ export async function rejectPrompt(error, ctx, prompt) {
   }
   // A checkout conflict suspends verification, not the chat composer.
   // Never abort a new conversation or restore its text over the editor.
-  if (error.budget && !error.checkoutConflict) {
+  if (error.budget && !error.checkoutConflict && mayAbort()) {
     if (prompt && !ctx.ui?.getEditorText?.()) ctx.ui?.setEditorText?.(prompt);
     ctx.abort?.();
   }

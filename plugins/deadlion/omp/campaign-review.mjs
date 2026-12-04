@@ -5,7 +5,8 @@ import {attachPrerequisiteApproval,catalogForSteps,prerequisiteProposal} from '.
 import {attachInterfaceApproval,interfaceProposal} from './interface-witness.mjs';
 import {planSource} from './refactor-plan.mjs';
 import {saveDurable} from './candidate-bundle.mjs';
-import {state} from './refactor-state.mjs';
+import {readyMilestones,state} from './refactor-state.mjs';
+import {campaignPreflight} from './mission-preflight.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -37,27 +38,61 @@ async function review(current,tree,prerequisites,request){
   }
   const {missing,checks}=await catalogForSteps(next,[...stages].map(id=>current.steps[id]),tree,true);
   if(missing.length)throw new Error(missing.map(row=>row.reason).join('; '));
-  const challenge=hash({prerequisites:prerequisites.challenge,interface:witness?.challenge,checks});
+  const challenge=hash({prerequisites:prerequisites.challenge,'interface':witness?.challenge,checks});
   return {next,challenge,rows:prerequisites.rows,checks,witness};
+}
+
+function unavailablePrerequisites(current){
+  const grant=current.checkCatalog, approved=new Set((grant.prerequisites??[]).flatMap(p=>p.rows.map(r=>r.child)));
+  return readyMilestones(current).filter(s=>!Object.hasOwn(grant.revision.declarations,s.id) && !approved.has(s.id))
+    .map(s=>`${s.id}: no complete original pinned check group matches this prerequisite's parent, scope and Verify: ${s.verify}`);
+}
+
+async function existingDelegation(current,dir,tree,signal){
+  const ready=readyMilestones(current);
+  const proof=await campaignPreflight(current,dir,ready,tree,signal);
+  const identity={campaign:current.id,revision:current.revision};
+  if(proof.missing.length)return {...identity,status:'NOT VERIFIED',missing:proof.missing,eligible:proof.eligible.map(s=>s.id),
+    next:'Continue eligible work. For remaining scopes, review the reported pinned inputs and obligations; do not substitute a command.'};
+  if(!ready.length && Object.keys(current.steps).some(id=>!current.results[id]))return {...identity,status:'NOT VERIFIED',
+    next:'No milestone is ready. Inspect /deadlion refactor status for deferred work or unmet dependencies.'};
+  return {...identity,status:'ALREADY DELEGATED',next:'Continue.'};
+}
+
+async function savedRequest(pending,approval){
+  if(!/^[a-f0-9]{64}$/.test(approval))throw new Error('Expected a reviewed campaign check digest');
+  const saved=await read(pending).catch(e=>{if(e.code!=='ENOENT')throw e;});
+  if(saved?.challenge!==approval)throw new Error('Campaign check review is missing or stale; preview the current selections');
+  return saved.request;
+}
+
+async function inspect(current,dir,task,prerequisites,{approval,request},signal){
+  const tree=await checkedTree(current,dir,task,signal);
+  if(request || prerequisites.rows.length)return review(current,tree,prerequisites,request);
+  if(approval)throw new Error('Campaign check review is stale');
+  return existingDelegation(current,dir,tree,signal);
 }
 
 // Called only under the campaign lock after validating owner, reservation and remaining budget.
 export async function reviewDelegation(current,dir,task,{approval,request},signal){
   if(!['run','campaign'].includes(current.selection?.kind))throw new Error('A delegated campaign owner is required');
   const pending=join(dir,'check-review.json');
-  if(approval){
-    if(!/^[a-f0-9]{64}$/.test(approval))throw new Error('Expected a reviewed campaign check digest');
-    const saved=await read(pending).catch(e=>{if(e.code!=='ENOENT')throw e;});
-    if(saved?.challenge!==approval)throw new Error('Campaign check review is missing or stale; preview the current selections');
-    request=saved.request;
-  }
+  if(approval)request=await savedRequest(pending,approval);
   const prerequisites=prerequisiteProposal(current);
-  if(!request && !prerequisites.rows.length){
-    if(approval)throw new Error('Campaign check review is stale');
-    return {campaign:current.id,revision:current.revision,status:'ALREADY DELEGATED',next:'Continue.'};
+  if(!approval && !request && !prerequisites.rows.length){
+    const missing=unavailablePrerequisites(current);
+    if(missing.length)return {campaign:current.id,revision:current.revision,status:'NOT VERIFIED',missing,
+      next:'No partial grant was issued. Restore an exact supported parent group, or have the operator independently authorize the missing verification.'};
   }
-  const tree=await checkedTree(current,dir,task,signal);
-  const proposed=await review(current,tree,prerequisites,request);
+  let proposed;
+  try {
+    proposed=await inspect(current,dir,task,prerequisites,{approval,request},signal);
+  } catch(error){
+    if(approval || signal?.aborted || request)throw error;
+    return {campaign:current.id,revision:current.revision,status:'NOT VERIFIED',reason:error.message,
+      next:'Restore the registered checkout, approved executable and script inputs, then preview again. No checks were authorized.'};
+  }
+  if(proposed.status)return proposed;
   if(!approval){
     await saveDurable(pending,{challenge:proposed.challenge,request});
     return {status:'PROPOSAL',campaign:current.id,revision:current.revision,checkpoint:current.checkpoint,

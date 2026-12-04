@@ -23,6 +23,7 @@ import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
 import { adoptCampaignPython, boundRefusal, observeInputs, requalificationDigest } from "./requalify.mjs";
+import { runProjectedContracts } from "./contracts-command.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -499,6 +500,7 @@ async function approvedCommands(task, checks, run, area, current, revisions, opt
     if (step.type === "algorithmic") continue;
     const pytest = await campaignPytestCheck(task,step,current,revisions,options);
     if (pytest) checks.push(pytest);
+    else if (step.campaignCatalog && step.contractRuntime) await runProjectedContracts(step,cwd,run);
     else await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step, task);

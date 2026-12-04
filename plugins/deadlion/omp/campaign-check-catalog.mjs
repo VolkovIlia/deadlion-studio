@@ -10,6 +10,7 @@ import {npmFiles,witnessProjections} from './interface-witness.mjs';
 import {verifyToolInputs} from './gate.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
+import {projectedScriptInputs} from './prerequisite-contracts.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -208,7 +209,10 @@ async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts)
     const targets=await npmFiles(entry,expected,tree,base);
     await validateArtifactTargets({...entry,type:'artifact',scope:targets},current,tree,requireArtifacts);
   }
-  return {...entry,campaignCatalog:true,catalogInputs:Object.keys(expected.files),
+  const {contractPython,...spec}=entry;
+  const inputs=entry.projectedScript ? await projectedScriptInputs(current,entry,tree,requireArtifacts,expected.executable) :
+    {catalogInputs:Object.keys(expected.files)};
+  return {...spec,campaignCatalog:true,...inputs,
     ...(entry.type==='functional' && {requireTestCount:'catalog'})};
 }
 

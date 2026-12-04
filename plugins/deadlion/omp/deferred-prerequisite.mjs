@@ -56,6 +56,13 @@ async function accepted(current, directory, dep) {
       same(proof.ref.step,current.steps[dep])) return proof;
 }
 
+export async function acceptedSubjectTree(current,directory,parent){
+  if(!current.results[parent])return;
+  const proof=await accepted(current,directory,parent);
+  if(proof?.task.catalogRevision===current.checkCatalog.challenge && proof.gate.policy?.campaignGrant===proof.task.catalogRevision)
+    return pinnedTree(join(directory,`checkpoint-${parent}.json`),proof.gate.source,current.root);
+}
+
 function fileHash(tree, path) {
   const content = tree.files[path]?.[1];
   if (Number.isInteger(content?.[0]) && /^[a-f0-9]{64}$/.test(content[1])) return content[1];
@@ -88,6 +95,29 @@ async function failedAttempt(current, directory, id, record, path) {
       !old.gate.paths.includes(path) || !scoped(old.ref.step,path)) return;
   if (old.gate.checks?.some(check => check.status === old.gate.status && check.reason === record.reason) &&
       await frozenPlan(directory,old.ref)) return old;
+}
+
+// A revision may register a test-only repair for a different, already-deferred
+// parent. Its own frozen-test refusal (not the reviser's rationale) must name it.
+export async function deferredTestRefusal(current,directory,row,origin){
+  const id=row.parent, blocker=current.blockers?.[id], [path]=current.steps[row.child].scope;
+  if(!blocker || current.retired?.[blocker.task]!==id || Object.keys(blocker.inputs??{}).length ||
+      Object.keys(blocker.tools??{}).length || blocker.commands?.length)return;
+  const record=await refusal(directory,id,blocker);
+  if(record?.reason!==path+': revision must only add new test definitions')return;
+  const prior=await failedAttempt(current,directory,id,record,path);
+  if(!prior)return;
+  const {task,ref,gate}=prior, grant=current.checkCatalog;
+  if(!task.autonomous || ref.session!==current.selection.session || ref.revision!==origin.revision ||
+      ref.planHash!==origin.planHash || task.catalogRevision!==grant.challenge || gate.policy?.campaignGrant!==grant.challenge ||
+      !task.receipts?.includes(record.receipt) || gate.status!=='NOT VERIFIED')return;
+  const [test,artifact]=row.indices.map(i=>grant.revision.catalog[i]);
+  const observed=entry=>gate.checks.find(c=>c.name==='plan: '+entry.name);
+  const failed=observed(test), passed=observed(artifact);
+  if(failed?.reason===record.reason && failed.status==='NOT VERIFIED' && passed?.executed && passed.status==='PASS' &&
+      [test,artifact].every(entry=>gate.policy.checks.some(c=>c.campaignCatalog && c.name===entry.name && c.type===entry.type &&
+        same(c.argv,entry.argv) && c.cwd===entry.cwd && same(c.scope,entry.scope) && c.requirement===entry.requirement)))
+    return task;
 }
 
 // Additional proof for empty blocker records only. Waking requests a fresh

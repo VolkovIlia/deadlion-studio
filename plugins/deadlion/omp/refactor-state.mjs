@@ -96,7 +96,7 @@ export function matchesReservation(current, active, task) {
     (row.revision === undefined || row.revision === current.revision);
 }
 
-export async function activateMilestone(ctx, task) {
+export async function activateMilestone(ctx, task, signal) {
   const { directory } = task.refactor;
   await withCampaignLock(directory, async () => {
     const current = await read(state(directory));
@@ -107,6 +107,7 @@ export async function activateMilestone(ctx, task) {
       throw new Error("Resume the OMP session that owns this milestone");
     const owner = await ownerIdentity();
     const live = await ownerAlive(active.owner);
+    signal?.throwIfAborted();
     if (live && active.owner.pid !== owner.pid)
       throw new Error("Milestone is already running in another OMP process");
     if (current.pendingRestore) {
@@ -120,18 +121,19 @@ export async function activateMilestone(ctx, task) {
         { checkoutConflict: true, taskId: task.id });
     }
     await synchronizeCampaignPolicy(task,current);
-    await claimReservation(task,current,active,owner,live);
+    await claimReservation(task,current,active,owner,live,signal);
   });
 }
 
 // Caller holds the campaign lock and has checked the session and prior owner.
-export async function claimReservation(task,current,active,owner,live) {
+export async function claimReservation(task,current,active,owner,live,signal) {
   const {directory} = task.refactor;
   if (!live && active.owner && active.status === "ACTIVE") {
     const prior = await checkpoint(directory, current);
-    const tree = await snapshot(task.root);
+    const tree = await snapshot(task.root,{signal});
     await recordRecovery(directory, active, changes(prior, tree), "automatic-resume", current.checkpoint, tree);
   }
+  signal?.throwIfAborted();
   await save(reservation(directory), { ...active, owner, status: "ACTIVE" });
 }
 

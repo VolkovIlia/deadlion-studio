@@ -53,7 +53,7 @@ async function ticket(ctx, workspace, request) {
   const proof = await campaignPreflight(current, directory, [current.steps[request.id]], tree, request.signal, {global, origin});
   if (proof.missing.length) throw new Error(preflightText(proof));
   return { directory, campaign: current.id, revision: current.revision, planHash: current.planHash, checkpoint: current.checkpoint,
-    origin, policyHash: campaignPolicyHash(current), execution: current.execution,
+    origin, scope:current.steps[request.id].scope, policyHash: campaignPolicyHash(current), execution: current.execution,
     meter: { ...(request.task ?? origin), ...current.execution }, source, pending };
 }
 
@@ -64,7 +64,7 @@ async function bind(ctx, request) {
   let structure;
   try {
     structure = selected.pending ? await read(join(selected.pending.directory, "structural-baseline.json")) :
-      await captureStructure(selected.meter, request.signal);
+      await captureStructure(selected.meter, request.signal, selected.scope);
   } finally {
     await chargeCapture(selected);
   }
@@ -75,7 +75,7 @@ async function bind(ctx, request) {
       throw new Error("Reapplied candidate changed before handoff");
     const tree = await snapshot(workspace.root, { signal: request.signal });
     if (digest(JSON.stringify(tree)) !== selected.source) throw new Error("Working tree changed while binding the milestone");
-    const task = request.task ?? await openTask(ctx, request.prompt, selected.origin);
+    const task = request.task ?? await openTask(ctx, request.prompt, selected.origin, request.signal);
     try {
       task.autonomous = request.autonomous;
       if (task.baselineHash !== selected.source) throw new Error("Milestone checkout changed during task initialization");
@@ -85,6 +85,7 @@ async function bind(ctx, request) {
       await save(join(task.directory, "structural-baseline.json"), structure);
       if (!tree.files[current.path] && (await planSource(task.root, current.path)).text !== current.text)
         throw new Error("Ignored plan changed during milestone handoff");
+      request.signal?.throwIfAborted();
       await reserve(ctx, directory, current, task, request.id);
       return task;
     } catch (error) {

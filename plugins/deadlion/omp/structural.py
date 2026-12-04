@@ -310,6 +310,7 @@ def main():
     parser.add_argument("--discover-lizard", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--changed", type=changed_paths, metavar="JSON")
+    group.add_argument("--scope", type=changed_paths, metavar="JSON")
     group.add_argument("--frozen", type=Path, metavar="MANIFEST")
     parser.add_argument("version", nargs="?")
     args = parser.parse_args()
@@ -327,7 +328,11 @@ def main():
         if names is None:
             raise ValueError("refactoring baselines require a Git worktree")
         names = sorted({str(Path(name).relative_to(root)) for name in names})
-        result = structures(root, names, budget, lizard, args.changed)
+        changed = args.changed
+        if args.scope is not None and "." not in args.scope:
+            changed = {name for name in names if name in args.scope or
+                       any(str(parent) in args.scope for parent in Path(name).parents)}
+        result = structures(root, names, budget, lizard, changed)
     print(json.dumps(result, separators=(",", ":")))
 
 

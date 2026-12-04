@@ -215,7 +215,13 @@ export async function recoveryContext(controller, event, ctx) {
   const messages = event.messages;
   if (!messages?.length) return;
   const key = controller.session(ctx);
-  const selected = ctx.agent?.kind !== "sub" && await controller.tasks.get(key);
+  const job = controller.startup?.jobs.get(key);
+  // A stop continuation carries the actual policy in OMP's history. Unlock
+  // only when its owning session is about to deliver it, not when it was queued.
+  if (job?.delivering && ctx.agent?.kind !== "sub" && messages.some(message =>
+      custom(message,"session-stop-continuation") && message.content === job.continuation))
+    await controller.collectStartup(ctx);
+  const selected = ctx.agent?.kind !== "sub" && !controller.preparing?.(ctx) && await controller.tasks.get(key);
   const task = liveTask(controller, selected, key) ? selected : undefined;
   const filtered = filterOperations(messages, task, key);
   const pending = task?.recovery?.pending;

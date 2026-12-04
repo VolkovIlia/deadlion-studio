@@ -2,6 +2,7 @@ import {isAbsolute} from 'node:path';
 import {contains,scopeList} from './coverage.mjs';
 import {digest} from './evidence.mjs';
 import {planCheckProposal} from './plan-check-proposal.mjs';
+import {contractsGate} from './prerequisite-contracts.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -63,13 +64,24 @@ function canonicalGroup(parent,revision) {
     isAbsolute(s.argvPrefix[0]) && Object.hasOwn(s.scopes,parent.id));
   const checks=(revision.verifyRunners??suites.map(s=>s.argvPrefix)).map(argv=>({argv}));
   const generated=planCheckProposal({[parent.id]:parent},{checks});
-  if(generated.unsupported.length || generated.catalog.some(c=>c.type!=='functional'))return;
-  return {expected:generated.catalog,suites};
+  const expected=generated.catalog;
+  if(generated.unsupported.length || !expected.length)return;
+  if(!expected.every(c=>c.type==='functional') && !(expected.length===2 &&
+    expected[0].type==='functional' && same(expected[0].argv.slice(1,3),['-m','pytest']) &&
+    contractsGate(expected[1])))return;
+  return {expected,suites};
+}
+
+function exactArtifact(entry,check,files){
+  const script=entry.argv[1];
+  return entry.requirement===check.requirement && same(entry.scope,check.scope) &&
+    same(Object.keys(files),[script]) && (files[script]?.[0]&0o170000)===0o100000;
 }
 
 function exactCommand(entry,check,pin,suites) {
-  if(!check || entry.type!=='functional' || entry.invariants || entry.obligations || entry.milestones.length!==1)return false;
+  if(!check || entry.type!==check.type || entry.invariants || entry.obligations || entry.milestones.length!==1)return false;
   if(!same(entry.argv,check.argv) || (entry.cwd??'.')!==check.cwd || !pin?.executable || !pin.files)return false;
+  if(entry.type==='artifact' && !exactArtifact(entry,check,pin.files))return false;
   const runner=suites.find(s=>s.argvPrefix[0]===entry.argv[0]);
   return !runner || same(runner.executable,pin.executable);
 }
@@ -143,7 +155,8 @@ function prerequisiteGroups(current,revision,steps,missing) {
       continue;
     }
     groups.push(row.indices.map((index,i)=>({expected:revision.pins[index],entry:{...revision.catalog[index],
-      name:name(step.id,i),milestones:[step.id],scope:step.scope,...(inherited&&{inheritedPrerequisite:true})}})));
+      name:name(step.id,i),milestones:[step.id],scope:step.scope,...(inherited&&{inheritedPrerequisite:true}),
+      ...(revision.catalog[index].type==='artifact'&&{projectedScript:row.parent,contractPython:revision.pins[row.indices[0]].executable})}})));
   }
   return groups;
 }

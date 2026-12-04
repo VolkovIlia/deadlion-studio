@@ -200,7 +200,7 @@ export function registerVerifier(pi, controller) {
     name: "deadlion_verify", label: "Deadlion verification",
     loadMode: "essential", // Waiting campaigns allow the native tool, not a shell/eval wrapper.
     description: "Verify the current bytes. campaign starts a scoped DAG from a plan; replan adds prerequisites; defer selects independent work. plan_checks previews the registered plan commands without authorizing them. In a delegated campaign bind_invariant attaches an existing named pytest node using milestone, path, obligation, node and reason, then resumes eligible work. import_receipt attaches independently verified evidence; characterize_imports groups import checks; operation starts, polls, collects or cancels a long verifier job.",
-    parameters: pi.zod.object({ action: pi.zod.enum(["verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation"]).optional(),
+    parameters: pi.zod.object({ action: pi.zod.enum(["prepare", "verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation"]).optional(),
       op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       milestone: pi.zod.string().optional(), obligation: pi.zod.string().optional(), node: pi.zod.string().optional(),
@@ -208,6 +208,9 @@ export function registerVerifier(pi, controller) {
       ratchet: pi.zod.string().optional(), receipt: pi.zod.string().optional() }),
     async execute(_id, args, signal, _update, ctx) {
       if (ctx.agent.kind === "sub") throw new Error("The main session owns verification.");
+      if (args?.action === "prepare")
+        return result({status:"NOT VERIFIED",next:await controller.collectStartup(ctx,signal)});
+      if (controller.preparing?.(ctx)) throw new Error("Collect the owning request preparation before verification");
       if (args?.action === "plan_checks") {
         const request = args.components === undefined ? undefined :
           {milestone:args.milestone,path:args.path,components:JSON.parse(args.components)};

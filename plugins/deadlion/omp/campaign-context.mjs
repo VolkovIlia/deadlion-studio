@@ -27,9 +27,11 @@ export async function selectCampaign(controller, ctx, input, advance, signal, re
   let d;
   try { d = await classifyCampaign(ctx, input, signal, { reconsider: advance, repairAnnotations }); }
   catch (error) {
+    signal?.throwIfAborted();
     d = { kind: 'corrupt', campaign: input.refactor?.campaign ?? input.missionId ?? input.campaign,
       reason: error.message, action: '/deadlion refactor status' };
   }
+  signal?.throwIfAborted();
   if (!d) return;
   if (d.kind === 'active') {
     if (d.resumedPython) controller.verified.delete(d.task.id);

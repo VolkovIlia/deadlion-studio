@@ -145,9 +145,9 @@ async function taskPolicyInput(cwd, origin) {
   return { policyFile, policyHash, bytes };
 }
 
-export async function openTask(ctx, prompt, campaignOrigin) {
+export async function openTask(ctx, prompt, campaignOrigin, signal) {
   const start = Date.now();
-  const baseline = await snapshot(ctx.cwd);
+  const baseline = await snapshot(ctx.cwd, {signal});
   await pinRevision(baseline, ctx.cwd);
   const id = randomUUID();
   const directory = join(stateHome(), id);
@@ -180,7 +180,7 @@ export async function openTask(ctx, prompt, campaignOrigin) {
   }
   task.usage = { cached: 0, input: 0, output: 0 };
   task.baselineHash = digest(JSON.stringify(baseline));
-  task.tools = await inventory(task.root, policy);
+  task.tools = await inventory(task.root, policy, {signal});
   await save(join(directory, "baseline.json"), baseline);
   if (contract) await freezeContract(task);
   await freezeWorkloads(task);

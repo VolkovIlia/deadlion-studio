@@ -28,6 +28,7 @@ import { loadTask, taskEntry as entry, terminal } from "./task-selection.mjs";
 import { hashTree, measureBaseline, registerVerifier, requiresLongOperation, reusableReceipt, verifierOperation } from "./task-verification.mjs";
 import { activeOperation, foreignOperation, onOperationSettled, parkOperation, restoreCompletedOperation, startOperation, stopOperations } from "./operations.mjs";
 import { captureImportCheck, startImportCheck } from "./import-evidence.mjs";
+import { Startup, preparationSignal, preparing, refusedCommand } from "./startup.mjs";
 // Across OMP factory instances, share only unambiguous parent identities.
 const owners = new Map();
 const delegates = new WeakMap();
@@ -37,7 +38,7 @@ function locateParent(ctx) {
 }
 const transitionEntry = "deadlion.engineering.transition";
 export class EngineeringSession {
-  constructor(pi) { this.pi = pi; }
+  constructor(pi, startupSlice) { this.pi = pi; this.startup = new Startup(startupSlice); }
   tasks = new Map();
   campaigns = new Map();
   unavailable = new Set();
@@ -52,9 +53,14 @@ export class EngineeringSession {
   nativeGoals = new Map();
   blockingContinuations = new Map();
   session(ctx) { return ctx.sessionManager?.getSessionId() ?? ctx.cwd; }
+  preparing(ctx) { return this.startup.blocked(this.session(ctx),ctx); }
+  collectStartup(ctx,signal) {
+    return this.startup.collect(this.session(ctx),ctx,signal);
+  }
 
   async taskFor(ctx, prompt = "", newRequest = false, existingOnly = false, verify = false) {
     const key = this.session(ctx);
+    if (!ctx[preparationSignal] && this.preparing(ctx)) throw new Error(preparing);
     if (!newRequest && !existingOnly && this.unavailable.has(key)) return;
     const prior = this.tasks.get(key);
     const recorded = newRequest && ctx.sessionManager?.getBranch().filter(e =>
@@ -86,14 +92,16 @@ export class EngineeringSession {
   async resumeReserved(ctx, id) {
     const task = migrateExecution(await loadReservedTask(ctx, join(stateHome(), id), id));
     if (!waitReason(task)) resumeTask(task, "resume");
-    await activateMilestone(ctx, task);
+    await activateMilestone(ctx, task, ctx[preparationSignal]);
+    ctx[preparationSignal]?.throwIfAborted();
     this.rememberTask(task);
     return task;
   }
 
   async createTask(ctx, prompt, milestone, autonomous = false, signal = this.signal(ctx), expected) {
     const created = milestone ? await createBoundMilestone(ctx, prompt, milestone, autonomous, signal, expected) :
-      await openTask(ctx, prompt);
+      await openTask(ctx, prompt, undefined, signal);
+    signal?.throwIfAborted();
     this.rememberTask(created);
     this.campaigns.delete(this.session(ctx));
     return created;
@@ -109,7 +117,7 @@ export class EngineeringSession {
     this.timers.delete(key);
     this.active.get(key)?.abort();
     this.active.delete(key);
-    owners.delete(key);
+    if (owners.get(key)?.controller === this) owners.delete(key);
     if (!task) return;
     this.lastScan.delete(task.id);
     this.verified.delete(task.id);
@@ -120,6 +128,13 @@ export class EngineeringSession {
 
   async transition(command, ctx) {
     const key = this.session(ctx);
+    if (this.preparing(ctx)) {
+      if (command !== "stop") throw new Error(preparing);
+      if (!await this.startup.cancel(key)) {
+        ctx.abort?.();
+        return "Request cancelled; the pending preparation cannot authorize work.";
+      }
+    }
     if (command === "refactor run --plan-checks" || /^refactor automate(?:\s|$)/.test(command)) {
       const delegate = command === "refactor run --plan-checks";
       const approval = delegate ? undefined : command.slice("refactor automate".length).trim();
@@ -290,9 +305,11 @@ export class EngineeringSession {
 
   signal(ctx, signal) {
     const current = ctx && this.active.get(this.session(ctx))?.signal;
-    return current && signal ? AbortSignal.any([current, signal]) : current ?? signal;
+    const sources = [current, signal, ctx?.[preparationSignal]].filter(Boolean);
+    return sources.length > 1 ? AbortSignal.any(sources) : sources[0];
   }
   async fullCheck(task, signal, ctx, fromOperation = false) {
+    if (ctx && !fromOperation && this.preparing(ctx)) throw new Error(preparing);
     if (operatorWait(task)) return task.last;
     if (task.preflightBlocker) throw new Error(task.preflightBlocker);
     // Direct slash commands must not bypass a pending checkout conflict.
@@ -328,6 +345,22 @@ export class EngineeringSession {
   async before_agent_start(event, ctx) {
     if (ctx.agent?.kind === "sub") return;
     const key = this.session(ctx);
+    const pending = this.startup.jobs.get(key);
+    if (!pending && this.preparing(ctx)) {
+      const reason = "Another controller owns preparation for this session.";
+      this.checkoutConflicts.set(key,reason);
+      this.unavailable.add(key);
+      return {message:{customType:"deadlion.unavailable",display:false,content:reason}};
+    }
+    // Some OMP versions prepare even their own hidden stop continuation. Join
+    // that still-gated job instead of restarting it with the control message.
+    if (pending?.continuation && pending.cwd === ctx.cwd && !event.images?.length &&
+        event.prompt === pending.continuation) return;
+    return this.startup.begin(key,ctx,(scoped,job) => this.prepareRequest(event,scoped,key,job),
+      usage => this.accountTurn({message:{usage}},ctx));
+  }
+
+  async prepareRequest(event,ctx,key,job) {
     this.unavailable.delete(key);
     this.checkoutConflicts.delete(key);
     showTaskStatus(ctx, "Deadlion: preparing request…");
@@ -335,22 +368,28 @@ export class EngineeringSession {
     try {
       const nativeGoal = this.nativeGoals.get(this.session(ctx));
       task = await this.taskFor(ctx, nativeGoal?.objective ?? event.prompt, true);
-      if (!task && this.campaigns.has(key)) return showCampaign(ctx, this.campaigns.get(key));
+      job.abort.signal.throwIfAborted();
+      if (!task && this.campaigns.has(key)) return await showCampaign(ctx, this.campaigns.get(key));
       const reason = waitReason(task);
       if (reason) {
         showTaskStatus(ctx, reason);
         return { message: { customType: "deadlion.waiting", display: false, content: reason } };
       }
       if (nativeGoal && !task.nativeGoal) task.nativeGoal = nativeGoal.id;
-      if (task.refactor) await activateMilestone(ctx, task);
+      if (task.refactor) await activateMilestone(ctx, task, job.abort.signal);
+      job.abort.signal.throwIfAborted();
       await this.prepareTask(task, ctx);
+      job.abort.signal.throwIfAborted();
       const pending = task.recovery?.pending;
       if (pending?.collectSession === key && pending.record.receipt === task.last?.receipt)
         await dispatchRecovery(this, task, key, pending);
       else this.blockingContinuations.delete(key);
+      return await this.policyMessage(task);
     } catch (error) {
-      if (task?.refactor || this.campaigns.has(key)) error.checkoutConflict = true;
+      if (job.abort.signal.aborted) throw error;
+      if (task?.refactor || this.campaigns.has(key) || job.detached && error.budget) error.checkoutConflict = true;
       this.unavailable.add(key);
+      if (error.budget) this.checkoutConflicts.set(key,error.message);
       if (error.checkoutConflict) {
         this.checkoutConflicts.set(key,error.message);
         // Stop an owned worker, but do not change the stored baseline or
@@ -359,8 +398,11 @@ export class EngineeringSession {
         if (activeOperation(prior) && !foreignOperation(prior, ctx.sessionManager?.getSessionId())) await stopOperations(prior).catch(()=>{});
       }
       this.release(ctx, task);
-      return rejectPrompt(error, ctx, event.prompt);
+      return rejectPrompt(error, ctx, event.prompt, () => !job.detached && !job.abort.signal.aborted);
     }
+  }
+
+  async policyMessage(task) {
     const skills = task.mode === "Standard" ? "workflow, unix-design, build and verify" :
       "workflow, unix-design, decompose, write-plan, performance, build and verify";
     const policy = await effectivePolicy(task);
@@ -380,7 +422,7 @@ export class EngineeringSession {
     if (!this.active.has(key)) this.active.set(key, new AbortController());
     const generation = this.active.get(key);
     task.semgrepTools = this.pi.getActiveTools?.().filter(name => /semgrep/i.test(name)) ?? [];
-    owners.set(this.session(ctx), { cwd: ctx.cwd, agent: ctx.agent?.id, task, ctx });
+    owners.set(key, { controller:this, cwd:ctx.cwd, agent:ctx.agent?.id, task, ctx });
     clearTimeout(this.timers.get(key));
     const remaining = limit(task.deadline) - Date.now();
     if (remaining <= 2 ** 31 - 1) {
@@ -392,7 +434,7 @@ export class EngineeringSession {
       timer.unref();
       this.timers.set(key, timer);
     }
-    await restoreCompletedOperation(task, generation.signal, ctx.sessionManager?.getSessionId(), {
+    await restoreCompletedOperation(task, this.signal(ctx), ctx.sessionManager?.getSessionId(), {
       run: signal => this.fullCheck(task, signal, ctx, true), inputs: verifyToolInputs,
     });
     if (activeOperation(task)) {
@@ -400,12 +442,18 @@ export class EngineeringSession {
       return;
     }
     task.designIssue = await design(task);
+    ctx[preparationSignal]?.throwIfAborted();
+    if (generation.signal.aborted) throw Object.assign(new Error(exhausted(task) ?? "Mission cancelled"),{budget:true});
     task.state = task.designIssue ? "DESIGN" : "IMPLEMENTATION";
     await persist(task);
     showTaskStatus(ctx, "Deadlion: working…");
   }
 
   async tool_call(event, ctx) {
+    if (this.preparing(ctx)) {
+      if (ctx.agent?.kind !== "sub" && event.toolName === "deadlion_verify" && event.input?.action === "prepare") return;
+      return {block:true,reason:preparing};
+    }
     const conflict=this.checkoutConflicts.get(this.session(ctx));
     if (conflict) {
       // Only native inspection is allowed until the operator resolves the
@@ -454,6 +502,7 @@ export class EngineeringSession {
   }
 
   async before_subagent_spawn(event, ctx) {
+    if (this.preparing(ctx)) return {block:true,reason:preparing};
     if (this.checkoutConflicts.has(this.session(ctx)))
       return {block:true,reason:"Checkout review required before delegating work"};
     const task = ctx.agent?.kind === "sub" ? locateParent(ctx) : await this.taskFor(ctx, "", false, true);
@@ -471,6 +520,7 @@ export class EngineeringSession {
   }
 
   async tool_result(event, ctx) {
+    if (this.preparing(ctx)) return;
     const sub = ctx.agent?.kind === "sub";
     const task = sub ? locateParent(ctx) : await this.taskFor(ctx);
     if (!task || waitReason(task)) return;
@@ -522,6 +572,12 @@ export class EngineeringSession {
   }
 
   async turn_end(event, ctx) {
+    if (this.startup.charge(this.session(ctx),event.message?.usage)) return;
+    if (this.preparing(ctx)) return;
+    return this.accountTurn(event,ctx);
+  }
+
+  async accountTurn(event,ctx) {
     if (this.unavailable.has(this.session(ctx))) return;
     const sub = ctx.agent?.kind === "sub";
     const task = sub ? locateParent(ctx) : await this.tasks.get(this.session(ctx));
@@ -539,10 +595,16 @@ export class EngineeringSession {
     await stopOperations(task).catch(() => {});
     task.state = "INCOMPLETE";
     task.last = { status: "NOT VERIFIED", reason };
-    try { await outcome(task, ctx); } finally { ctx.abort?.(); }
+    if (this.preparing(ctx)) this.checkoutConflicts.set(this.session(ctx),reason);
+    try { await outcome(task, ctx); } finally { if (!this.preparing(ctx)) ctx.abort?.(); }
   }
 
   async agent_end(event, ctx) {
+    if (this.preparing(ctx)) {
+      const last=event.messages?.findLast(m => m.role === "assistant");
+      if (event.willContinue || !["error","aborted"].includes(last?.stopReason) ||
+          !await this.startup.cancel(this.session(ctx))) return;
+    }
     if (event.willContinue || this.unavailable.has(this.session(ctx))) return;
     if (ctx.agent?.kind === "sub") {
       const parent = locateParent(ctx);
@@ -559,8 +621,11 @@ export class EngineeringSession {
 
   async session_shutdown(_event, ctx) {
     const key = this.session(ctx);
-    owners.delete(key);
-    const selected = await this.tasks.get(key);
+    const settled = await this.startup.cancel(key,true);
+    // An uncooperative selector is not an owned task. Never await its promise
+    // at shutdown; the cancelled generation cannot publish a late decision.
+    const owner = owners.get(key);
+    const selected = owner && owner.controller !== this ? undefined : settled ? await this.tasks.get(key) : owner?.task;
     const task = foreignOperation(selected, ctx.sessionManager?.getSessionId()) ? undefined : selected;
     const unavailable = this.unavailable.has(key);
     // Park only a complete, un-aborted operation before releasing the mission
@@ -587,6 +652,13 @@ export class EngineeringSession {
   }
 
   async session_stop(event, ctx) {
+    if (ctx.agent?.kind !== "sub" && this.preparing(ctx)) {
+      if (!this.startup.jobs.has(this.session(ctx))) return;
+      if (!event.signal?.aborted && !["error","aborted"].includes(event.last_assistant_message?.stopReason))
+        return this.startup.stop(this.session(ctx),event.signal);
+      await this.startup.cancel(this.session(ctx));
+      return;
+    }
     if (ctx.agent?.kind === "sub" || this.unavailable.has(this.session(ctx))) return;
     let task;
     try {
@@ -696,6 +768,7 @@ export class EngineeringSession {
   }
 
   async collectSettled(task, ctx, job, key) {
+    if (this.preparing(ctx)) return; // The admitted turn now owns collection at stop.
     if (owners.get(key)?.task !== task || this.session(ctx) !== key || task.state !== "PENDING" ||
         task.lastOperation?.collected || task.lastOperation?.id !== job.id) return;
     const signal = this.signal(ctx);
@@ -716,6 +789,7 @@ export class EngineeringSession {
   }
 
   async deliverHandoff(task, ctx, key, next) {
+    if (this.preparing(ctx)) return;
     const owner = owners.get(key)?.task;
     if (!owner || this.session(ctx) !== key || exhausted(owner) || terminal.has(owner.state)) return;
     const campaign = task.refactor?.campaign ?? task.missionId;
@@ -790,6 +864,8 @@ export default function performance(pi) {
   pi.on("before_agent_start", controller.before_agent_start.bind(controller));
   pi.on("goal_updated", controller.goal_updated.bind(controller));
   pi.on("tool_call", controller.tool_call.bind(controller));
+  for (const event of ["user_bash","user_python"])
+    pi.on(event,(input,ctx) => controller.preparing(ctx) ? refusedCommand(input) : undefined);
   pi.on("before_subagent_spawn", controller.before_subagent_spawn.bind(controller));
   pi.on("tool_result", controller.tool_result.bind(controller));
   pi.on("turn_end", controller.turn_end.bind(controller));
@@ -797,5 +873,5 @@ export default function performance(pi) {
   pi.on("session_shutdown", controller.session_shutdown.bind(controller));
   pi.on("session_stop", controller.session_stop.bind(controller));
   commands(pi, controller.taskFor.bind(controller), controller.fullCheck.bind(controller), controller.transition.bind(controller),
-    ctx => controller.campaigns.get(controller.session(ctx))?.text);
+    ctx => controller.campaigns.get(controller.session(ctx))?.text, ctx => controller.preparing(ctx) && preparing);
 }

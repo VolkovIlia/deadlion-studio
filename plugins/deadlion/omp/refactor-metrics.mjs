@@ -78,9 +78,12 @@ function structuralOptions(task, signal, now = Date.now()) {
   return { signal, timeout: Math.min(operationTimeout(task), timeLeft(task, now)) };
 }
 
-async function captureStructure(task, signal) {
+async function captureStructure(task, signal, scope) {
   const started = Date.now();
   const options = structuralOptions(task, signal, started);
-  try { return await structuralMetrics(task.root, options); }
+  // Outside-scope edits fail the milestone gate. Project totals still cover the entire checkout.
+  const paths = scope && JSON.stringify(scope);
+  const args = paths && Buffer.byteLength(paths) <= 32768 ? ["--scope", paths] : [];
+  try { return await measure(task.root, args, options); }
   finally { chargeAnalysis(task, started); }
 }

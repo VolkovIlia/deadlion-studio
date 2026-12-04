@@ -1,3 +1,4 @@
+import { preparationSignal } from './startup.mjs';
 import { persist, restoreTask } from './evidence.mjs';
 import { selectCampaign } from './campaign-context.mjs';
 import { foreignOperation, stopOperations } from './operations.mjs';
@@ -16,6 +17,7 @@ export async function loadTask(controller, ctx, request) {
   const verify = request.verify && (!view || view.decision.kind === 'diverged');
   if (view && !newRequest && !existingOnly && !verify) return;
   let task = await prior ?? view?.reference ?? await restoreTask(ctx, taskEntry, { allowMoved: newRequest && ctx.mode === 'tui' });
+  ctx[preparationSignal]?.throwIfAborted();
   if (foreignOperation(task, ctx.sessionManager?.getSessionId()))
     throw Object.assign(new Error("Open the owning session for this verification operation"), {checkoutConflict:true});
   if (transition === 'milestone' && expected) {
@@ -43,7 +45,9 @@ export async function loadTask(controller, ctx, request) {
 async function ordinaryRequest(controller, ctx, task, { newRequest, prompt, selection }, milestone) {
   const input = resolveTaskInput(task, ctx, selection, newRequest);
   const nativeGoal = controller.nativeGoals.get(controller.session(ctx));
-  const moved = newRequest && task ? await movedCheckout(task) : { external: [] };
+  const signal = ctx[preparationSignal];
+  const moved = newRequest && task ? await movedCheckout(task,{signal}) : { external: [] };
+  signal?.throwIfAborted();
   if (moved.external.length && selection !== 'new' && task.state !== 'VERIFIED' && !milestone) {
     throw Object.assign(new Error('Checkout moved during unfinished mission. Review the changes, then explicitly /deadlion resume or /deadlion new; original baseline retained.'),
       { checkoutConflict: true, taskId: task.id, revision: moved.revision, paths: moved.external });

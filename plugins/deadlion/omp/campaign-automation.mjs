@@ -70,8 +70,12 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     if (activeOperation(task) || ['COMPLETE','PENDING'].includes(task.lastOperation?.status) && !task.lastOperation.collected)
       throw new Error('Collect the verification operation before delegating checks');
     if (current.checkCatalog) {
-      if (delegate || active && !approval && !request)
-        return {campaign:current.id, revision:current.revision, status:'ALREADY DELEGATED', next:'Continue.'};
+      if (delegate && current.revision===current.checkCatalog.revision.revision)
+        return {campaign:current.id,revision:current.revision,status:'ALREADY DELEGATED',
+          next:'The original catalog is installed. Use deadlion_verify action=plan_checks to inspect current verification gaps.'};
+      if (active && !approval && !request)
+        return {campaign:current.id,revision:current.revision,status:'NOT VERIFIED',milestone:active.id,
+          next:'Finish or defer the reserved milestone before reviewing additional checks.'};
       if (active) throw new Error('Cannot amend checks during a milestone reservation');
       return reviewDelegation(current,directory,task,{approval,request},signal);
     }
