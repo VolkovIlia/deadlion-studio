@@ -241,6 +241,27 @@ def integration_digest():
     return digest.hexdigest()
 
 
+def runtime_key(binary):
+    # JSON numbers in the controller cannot round-trip inode or nanosecond timestamps.
+    target = os.path.realpath(binary)
+    return [binary, target, *(str(field) for field in identity(target))]
+
+
+def runtime_version(previous_key):
+    binary = shutil.which("omp")
+    if not binary:
+        return {"ompKey": None, "omp": None}
+    binary = os.path.join(os.getcwd(), binary)
+    key = runtime_key(binary)
+    if key == previous_key:
+        return {"ompKey": key}
+    probe = subprocess.run([binary, "--version"], stdout=subprocess.PIPE, text=True, check=True)
+    version = probe.stdout.strip()
+    if not version or runtime_key(binary) != key:
+        raise ValueError("omp --version empty or executable changed during probe")
+    return {"ompKey": key, "omp": version}
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--discover"]:
         print(json.dumps(discover()))
@@ -254,12 +275,11 @@ if __name__ == "__main__":
         for path in sorted((core / parent).rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
                 h.update(str(path.relative_to(core)).encode() + b"\0" + path.read_bytes())
-    binary = shutil.which("omp")
-    version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=2).stdout.strip() if binary else None
     policy = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
+    runtime = runtime_version(json.loads(sys.argv[2]) if len(sys.argv) > 2 else None)
     print(json.dumps(dict(core=h.hexdigest(), integration=integration_digest(), inputs=approval_inputs(policy),
                           configs=sorted(config_inputs()), protected=sorted(protected_inputs(policy)),
                           approvedCommands=approved_commands(policy, Path.cwd()),
                           protectedArtifacts=sorted(protected_inputs(policy, include_executable=False)),
                           tools=inventory(policy.get("projectVenv", ".venv")),
-                          omp=version)))
+                          **runtime)))

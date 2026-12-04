@@ -8,7 +8,7 @@ import { discover, projectPolicy } from "./setup.mjs";
 import { scopeList, OBLIGATIONS } from "./coverage.mjs";
 import { validMultiReview, validSingleReview } from "./complexity-review.mjs";
 import { sameCargoAudit } from "./test-result.mjs";
-import { executionLimits, exhausted, migrateExecution, timeLeft } from "./execution.mjs";
+import { executionLimits, exhausted, migrateExecution, operationTimeout, timeLeft } from "./execution.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
 import { missingVerifier, verifierMoved } from "./runtime.mjs";
 
@@ -64,12 +64,17 @@ export async function snapshot(cwd, options = {}) {
   return Object.defineProperty(JSON.parse(result.stdout), "fingerprint", { value: digest(result.stdout) });
 }
 
+let runtimeCache;
 export async function inventory(cwd, policy = {}, options = {}) {
-  const result = await execute(["python3", "-I", capabilities, JSON.stringify(policy)], { ...options, cwd,
-    timeout: Math.min(3000, options.timeout ?? 3000) });
+  const previous = runtimeCache;
+  const result = await execute(["python3", "-I", capabilities, JSON.stringify(policy),
+    JSON.stringify(previous?.key ?? null)], { ...options, cwd });
   if (missingVerifier(result)) throw verifierMoved();
   if (result.code) throw new Error(result.stderr);
-  return JSON.parse(result.stdout);
+  const {ompKey, ...observed} = JSON.parse(result.stdout);
+  if (!Object.hasOwn(observed, "omp")) observed.omp = previous.version;
+  runtimeCache = ompKey ? {key: ompKey, version: observed.omp} : undefined;
+  return observed;
 }
 
 export async function integrationFingerprint() {
@@ -180,7 +185,7 @@ export async function openTask(ctx, prompt, campaignOrigin, signal) {
   }
   task.usage = { cached: 0, input: 0, output: 0 };
   task.baselineHash = digest(JSON.stringify(baseline));
-  task.tools = await inventory(task.root, policy, {signal});
+  task.tools = await inventory(task.root, policy, {signal, timeout: Math.min(operationTimeout(task), timeLeft(task))});
   await save(join(directory, "baseline.json"), baseline);
   if (contract) await freezeContract(task);
   await freezeWorkloads(task);

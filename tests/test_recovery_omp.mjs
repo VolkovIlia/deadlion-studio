@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -302,68 +302,102 @@ test("missing check inputs are recorded relative to the check working directory"
   assert.deepEqual(blockerInputs(task, { files: {} }).inputs, {});
 });
 
-test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
-  const ctx = await structuralFixture(t);
-  const approved = join(process.env.XDG_STATE_HOME, "..", "scan-policy.json");
-  const previous = process.env.DL_ENGINEERING_POLICY;
-  await writeFile(approved, JSON.stringify({ testsScope: ["module.py"], tests: ["python3", "-I", "-c",
-    "from pathlib import Path; assert 'answer' in Path('module.py').read_text()"] }));
-  process.env.DL_ENGINEERING_POLICY = approved;
-  t.after(() => { if (previous === undefined) delete process.env.DL_ENGINEERING_POLICY; else process.env.DL_ENGINEERING_POLICY = previous; });
-  const task = await openTask(ctx, "Refactor module.");
-  task.policy.operationSeconds = 42;
-  const timeouts = [];
-  // executeChild arms an absolute deadline after spawn; elapsed clock time
-  // can reduce the first timer by a few milliseconds. Never allow overshoot.
-  const assertTimeout = expected => {
-    const actual = timeouts.splice(0);
-    assert.equal(actual.length, 1);
-    assert.ok(actual[0] <= expected && actual[0] >= expected - 1000,
-      `Expected timer bounded by ${expected} ms, observed ${actual[0]} ms`);
+async function scanProbe(t, root) {
+  const bin = join(root, "..", "bin");
+  await mkdir(bin);
+  // Only delay the structural analyzer; every invocation still delegates to the real Python.
+  await writeFile(join(bin, "python3"), `#!/bin/sh
+for arg do
+  case "$arg" in */structural.py)
+    bin=\${0%/*}
+    read -r phase delay < "$bin/phase" || exit 1
+    echo "$phase" >> "$bin/scans"
+    if [ "$delay" != 0 ]; then sleep "$delay"; fi
+    break ;;
+  esac
+done
+PATH=\${PATH#*:} exec python3 "$@"
+`, { mode: 0o700 });
+  const previous = process.env.PATH;
+  process.env.PATH = bin + delimiter + previous;
+  t.after(() => { process.env.PATH = previous; });
+  return {
+    phase: (name, seconds = 0) => writeFile(join(bin, "phase"), `${name} ${seconds}\n`),
+    scans: () => readFile(join(bin, "scans"), "utf8"),
   };
-  const timer = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
-    if (new Error().stack.includes("at structuralMetrics")) timeouts.push(delay);
-    return timer(callback, delay, ...args);
-  });
+}
 
-  task.analysisMs = 0;
-  await assert.rejects(startRefactor(ctx, "plan.md", task), /analysis budget exhausted/);
-  await assert.rejects(startRefactor(ctx, "plan.md", { ...task, analysisMs: null }, undefined, false, AbortSignal.abort()), /CANCELLED/);
-  assert.deepEqual(timeouts, []);
-  task.analysisMs = null;
-  await startRefactor(ctx, "plan.md", task);
-  assertTimeout(42000);
-
-  const campaign = await activeRefactor(ctx.cwd);
-  const file = state(campaign.directory);
-  const current = campaign.current;
-  const child = await openTask(ctx, "Refactor module.");
-  child.policy = task.policy;
-  current.execution.analysisMs = 0;
-  await save(file, current);
-  await assert.rejects(bindMilestone(ctx, "T1", child), /analysis budget exhausted/);
-  await assert.rejects(read(reservation(campaign.directory)), { code: "ENOENT" });
-  assert.deepEqual(timeouts, []);
-  current.execution.analysisMs = 27000;
-  await save(file, current);
-  await bindMilestone(ctx, "T1", child);
-  assertTimeout(27000);
-  const remaining = (await read(file)).execution.analysisMs;
-  assert.ok(remaining < 27000 && remaining === child.analysisMs);
-  await refactorStatus(ctx, true);
-  assertTimeout(remaining);
+async function checkReportBudget(ctx, campaign, file, probe) {
   const next = await read(file);
+  const report = () => refactorStatus(ctx, true);
+  await probe.phase("report");
+  assert.match(await report(), /SLOC 1 → 1\b/);
+  next.execution.analysisMs = 500;
+  await save(file, next);
+  await probe.phase("limited-report", 3);
+  assert.match(await report(), /NOT MEASURED/);
+  const issue = async () => (await read(join(campaign.directory, "comparison.json"))).structureIssue;
+  assert.equal(await issue(), "analysis timeout");
   next.execution.analysisMs = 0;
   await save(file, next);
-  assert.match(await refactorStatus(ctx, true), /NOT MEASURED/);
+  await probe.phase("exhausted-report");
+  assert.match(await report(), /NOT MEASURED/);
+  assert.equal(await issue(), "analysis budget exhausted");
 
   const receipt = join(campaign.directory, "final-gate.json");
   const evidence = { source: next.checkpoint, checks: [{ name: "structural ratchet", data: { sloc: 42, projects: {} } }] };
   await save(receipt, evidence);
   await save(join(campaign.directory, "final-receipt.json"), { receipt, receiptHash: digest(JSON.stringify(evidence)) });
-  assert.match(await refactorStatus(ctx, true), /→ 42/);
-  assert.deepEqual(timeouts, []);
+  assert.match(await report(), /→ 42/);
+}
+
+test("campaign scans use the configured operation deadline and the remaining shared budget", async t => {
+  const ctx = await structuralFixture(t);
+  const approved = join(process.env.XDG_STATE_HOME, "..", "scan-policy.json");
+  const previous = process.env.DL_ENGINEERING_POLICY;
+  await writeFile(approved, JSON.stringify({ operationSeconds: 30, testsScope: ["module.py"], tests: ["python3", "-I", "-c",
+    "from pathlib import Path; assert 'answer' in Path('module.py').read_text()"] }));
+  process.env.DL_ENGINEERING_POLICY = approved;
+  t.after(() => { if (previous === undefined) delete process.env.DL_ENGINEERING_POLICY; else process.env.DL_ENGINEERING_POLICY = previous; });
+  const probe = await scanProbe(t, ctx.cwd);
+  await probe.phase("not-started");
+  const task = await openTask(ctx, "Refactor module.");
+  updateBudget(task, "operationSeconds 1");
+
+  task.analysisMs = 0;
+  await assert.rejects(startRefactor(ctx, "plan.md", task), /analysis budget exhausted/);
+  await assert.rejects(startRefactor(ctx, "plan.md", { ...task, analysisMs: null }, undefined, false, AbortSignal.abort()), /CANCELLED/);
+  await probe.phase("operation", 3);
+  task.analysisMs = null;
+  await assert.rejects(startRefactor(ctx, "plan.md", task), /analysis timeout/);
+  updateBudget(task, "operationSeconds 30");
+  await probe.phase("start");
+  await startRefactor(ctx, "plan.md", task);
+
+  const campaign = await activeRefactor(ctx.cwd);
+  const file = state(campaign.directory);
+  const current = campaign.current;
+  const child = await openTask(ctx, "Refactor module.");
+  await probe.phase("exhausted-bind");
+  current.execution.analysisMs = 0;
+  await save(file, current);
+  await assert.rejects(bindMilestone(ctx, "T1", child), /analysis budget exhausted/);
+  await assert.rejects(read(reservation(campaign.directory)), { code: "ENOENT" });
+  current.execution.analysisMs = 500;
+  await save(file, current);
+  await probe.phase("limited-bind", 3);
+  await assert.rejects(bindMilestone(ctx, "T1", child), /analysis timeout/);
+  assert.equal((await read(file)).execution.analysisMs, 0);
+  await assert.rejects(read(reservation(campaign.directory)), { code: "ENOENT" });
+  current.execution.analysisMs = 27000;
+  await save(file, current);
+  await probe.phase("bind");
+  await bindMilestone(ctx, "T1", child);
+  const remaining = (await read(file)).execution.analysisMs;
+  assert.ok(remaining > 0 && remaining < 27000 && remaining === child.analysisMs);
+  await checkReportBudget(ctx, campaign, file, probe);
+  assert.deepEqual((await probe.scans()).trim().split("\n"),
+    ["operation", "start", "limited-bind", "bind", "report", "limited-report"]);
 });
 
 test("rust-analyzer accepts only validated complete clean diagnostics", () => {
