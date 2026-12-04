@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - A delegated campaign can schedule a test-only repair of a deferred codegen milestone without a new operator command when the recorded refusal and the original pytest and contracts checks match. A preview no longer reports an ungranted prerequisite as already delegated.
 - Starting a milestone no longer measures functions outside its scope. Slow request preparation keeps the original OMP prompt and holds edits until the controller has returned the campaign decision.
+- Repeated verifier inventories reuse the observed OMP version while the executable is unchanged. Replacing OMP triggers a fresh version probe; verifier inputs are still checked on every inventory.
 
 ## [4.6.32] - 2026-12-04
 
