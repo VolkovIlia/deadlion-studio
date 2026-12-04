@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import venv
 
 import pytest
@@ -23,8 +22,7 @@ def offline_python(tmp_path_factory, request, distributed):
     """Install just the running pytest and its imports into an offline disposable venv."""
     prefix = tmp_path_factory.mktemp('runtime')
     request.addfinalizer(lambda: shutil.rmtree(prefix))
-    venv.EnvBuilder(symlinks=True, system_site_packages=True).create(prefix)
-    base_libs = [Path(sys.base_prefix, lib) for lib in ('lib', 'lib64')]
+    venv.EnvBuilder(symlinks=True).create(prefix)
     site = next(prefix.glob('lib/python*/site-packages'))
     packages = ('pytest', '_pytest', 'py', 'pluggy', 'packaging', 'pygments', 'iniconfig', 'exceptiongroup', 'tomli')
     for name in packages + (('xdist', 'execnet') if distributed else ()):
@@ -32,8 +30,6 @@ def offline_python(tmp_path_factory, request, distributed):
         if not spec or not spec.origin:
             continue
         path = Path(spec.origin)
-        if any(path.is_relative_to(base) for base in base_libs):
-            continue
         if spec.submodule_search_locations is None:
             shutil.copy(path, site / path.name)
         else:
@@ -292,5 +288,5 @@ def test_bound_invariant_without_xdist(tmp_path, python):
     result = invoke(tmp_path, python, args=['-v', node], serial_node=node)
     report = result['pytestReport']
     assert report is not None, result
-    assert result['code'] == report['exit'] == 0
+    assert result['code'] == report['exit'] == 0, result
     assert report['items'][node]['phases'] == dict.fromkeys(('setup', 'call', 'teardown'), 'passed')
