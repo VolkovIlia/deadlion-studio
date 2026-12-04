@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { applicationTarget, assertRestoreProgress, captureEntries, checkRestoreTemps, classifyCandidatePaths, materialize, readBundle, replayMaterialization, saveBundle }
   from "../plugins/deadlion/omp/candidate-bundle.mjs";
 import { changedBlockerTools } from "../plugins/deadlion/omp/deferred-inputs.mjs";
-import { digest, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
+import { digest, read, save, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
+import { applyCandidate, reintegrateCandidates, retryCandidate } from "../plugins/deadlion/omp/refactor-candidates.mjs";
+import * as candidates from "../plugins/deadlion/omp/refactor-candidates.mjs";
+import { state, withCampaignLock } from "../plugins/deadlion/omp/refactor-state.mjs";
 
 const identity = files => digest(JSON.stringify(files));
 
@@ -200,4 +205,135 @@ test("journal replay is idempotent after interruption at every file boundary", a
   await writeFile(join(root,"text.txt"),"foreign user edit");
   await assert.rejects(replayMaterialization(root,checkpoint,target,saved.entries,saved.blobs,token),/Unexpected checkout edit/);
   assert.equal(await readFile(join(root,"text.txt"),"utf8"),"foreign user edit");
+});
+
+async function application(t, {scope=["text.txt","binary.bin"], paths=scope, manual=false}={}) {
+  const root = await repository(t);
+  const home = await mkdtemp(join(tmpdir(), "dl-application-"));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const directory = join(home, "deadlion", "refactoring", digest(root));
+  if (manual) {
+    const before = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = home;
+    t.after(() => before === undefined ? delete process.env.XDG_STATE_HOME : process.env.XDG_STATE_HOME = before);
+  }
+  const base = await snapshot(root);
+  const original = await captureEntries(root, base, paths);
+  for (const path of paths) await writeFile(join(root,path),`candidate ${path}\n`);
+  const candidate = await snapshot(root);
+  const captured = await captureEntries(root, candidate, paths);
+  await materialize(root, original.entries, original.blobs);
+  const task = "11234567-1234-1234-1234-123456789abc";
+  const bundle = join(directory, "candidates", "21234567-1234-1234-1234-123456789abc");
+  const checkpoint = identity(base);
+  const manifest = {schema:1, milestone:"T1", task, checkpoint, base, candidate, paths, entries:captured.entries};
+  await saveBundle(bundle, manifest, captured.blobs);
+  const manifestHash = identity(manifest);
+  const blocker = {task:"31234567-1234-1234-1234-123456789abc", record:"deferrals/41234567-1234-1234-1234-123456789abc.json"};
+  const retry = {task:blocker.task, deferred:blocker.record, reason:"fresh failure", receiptHash:digest("clean blocker"),
+    candidate:{task, bundle, manifestHash, receiptHash:digest("candidate failure"), source:identity(candidate)}};
+  const steps = {T1:{id:"T1", scope, depends:[]}};
+  const current = {id:"campaign", root, status:"ACTIVE", revision:1, planHash:identity(steps), checkpoint,
+    checkpointPath:"checkpoint.json", steps, candidates:{T1:[bundle]}, blockers:{T1:blocker},
+    milestones:{T1:"DEFERRED"}, results:{}, selection:{kind:"campaign", session:"owner"}, execution:{analysisMs:10000}};
+  await save(state(directory),current);
+  await save(join(directory,current.checkpointPath),base);
+  await save(join(directory,"global.json"),{baselineTask:join(home,"baseline")});
+  await save(join(home,"baseline","task.json"),{root,policy:{}});
+  return {root, directory, base, candidate, current, selected:{id:"T1", task, bundle, manifestHash, retry}};
+}
+
+const applyAutonomous = f => withCampaignLock(f.directory, () =>
+  candidates.applyAutonomousCandidate(f.current,f.directory,f.selected));
+const resumeAutonomous = f => withCampaignLock(f.directory, async () =>
+  candidates.resumeAutonomousCandidate(await read(state(f.directory)),f.directory));
+
+async function interruptApplication(f) {
+  const rename = fs.rename;
+  fs.rename = async (from,to) => {
+    if (to === join(f.root,"binary.bin")) throw new Error("simulated power loss after first rename");
+    return rename(from,to);
+  };
+  syncBuiltinESMExports();
+  try { await assert.rejects(applyAutonomous(f),/simulated power loss/); }
+  finally {
+    fs.rename = rename;
+    syncBuiltinESMExports();
+  }
+}
+
+test("autonomous candidate journal resumes forward once with both task identities", async t => {
+  const f = await application(t);
+  await interruptApplication(f);
+  const pending = await read(state(f.directory));
+  assert.equal(pending.milestones.T1,"DEFERRED");
+  assert.equal(pending.retryHistory,undefined);
+  assert.equal(pending.reapplied.T1.status,"PENDING");
+  assert.equal(pending.reapplied.T1.origin,"autonomous");
+  assert.equal(await readFile(join(f.root,"text.txt"),"utf8"),"candidate text.txt\n");
+  assert.equal(identity(await snapshot(f.root))===identity(f.candidate),false);
+  const inode = (await stat(join(f.root,"text.txt"))).ino;
+  assert.deepEqual(await resumeAutonomous(f),{kind:"ready",milestone:"T1"});
+  assert.equal((await stat(join(f.root,"text.txt"))).ino,inode,"already reached rows are not rewritten");
+  assert.deepEqual(await snapshot(f.root),f.candidate);
+  const finished = await read(state(f.directory));
+  assert.equal(finished.checkpoint,identity(f.base),"candidate was not accepted");
+  assert.equal(finished.reapplied.T1.source,identity(f.candidate));
+  assert.equal(finished.milestones.T1,"READY");
+  assert.deepEqual(finished.results,{});
+  assert.deepEqual(finished.retryHistory.T1,[{...f.selected.retry,checkpoint:finished.checkpoint}]);
+  assert.ok(finished.execution.analysisMs < pending.execution.analysisMs + 1);
+  assert.equal(await resumeAutonomous(f),undefined);
+  assert.deepEqual(await read(state(f.directory)),finished);
+});
+
+test("a corrupt or conflicting recovery does not write other candidate rows", async t => {
+  const f = await application(t);
+  await interruptApplication(f);
+  const pending = await read(state(f.directory));
+  const binary = join(f.root,"binary.bin");
+  await writeFile(join(f.root,"text.txt"),"foreign edit");
+  await assert.rejects(resumeAutonomous(f),/Unexpected checkout edit/);
+  assert.equal(await readFile(join(f.root,"text.txt"),"utf8"),"foreign edit");
+  assert.deepEqual(await readFile(binary),Buffer.from([0,1,0,2]));
+  assert.deepEqual(await read(state(f.directory)),pending);
+  await writeFile(join(f.root,"text.txt"),"candidate text.txt\n");
+  const manifestPath = join(f.selected.bundle,"manifest.json");
+  await save(manifestPath,{...(await read(manifestPath)),otherTask:"not the authenticated manifest"});
+  await assert.rejects(resumeAutonomous(f),/manifest|identity/i);
+  assert.deepEqual(await readFile(binary),Buffer.from([0,1,0,2]));
+  assert.deepEqual(await read(state(f.directory)),pending);
+});
+
+test("autonomous apply refuses out-of-scope bundles, obsolete checkpoints and ignored occupants", async t => {
+  const outside = await application(t,{scope:["text.txt"],paths:["text.txt","binary.bin"]});
+  await assert.rejects(applyAutonomous(outside),/scope/);
+  assert.deepEqual(await snapshot(outside.root),outside.base);
+  const stale = await application(t);
+  await writeFile(join(stale.root,"gone.txt"),"unverified outside edit");
+  await assert.rejects(applyAutonomous(stale),/checkpoint/i);
+  assert.equal(await readFile(join(stale.root,"gone.txt"),"utf8"),"unverified outside edit");
+  const ignored = await application(t,{paths:["text.txt","new.txt"],scope:["text.txt","new.txt"]});
+  await writeFile(join(ignored.root,".git","info","exclude"),"new.txt\n");
+  await writeFile(join(ignored.root,"new.txt"),"private ignored occupant");
+  assert.deepEqual(await snapshot(ignored.root),ignored.base);
+  await assert.rejects(applyAutonomous(ignored),/Unexpected checkout edit/);
+  assert.equal(await readFile(join(ignored.root,"new.txt"),"utf8"),"private ignored occupant");
+  assert.equal(await readFile(join(ignored.root,"text.txt"),"utf8"),"original\n");
+});
+
+test("manual application remains explicit and never records an autonomous retry", async t => {
+  const f = await application(t,{manual:true});
+  const ctx = {cwd:f.root};
+  assert.equal(JSON.parse(await reintegrateCandidates(ctx,"T1")).applied,false);
+  assert.deepEqual(await snapshot(f.root),f.base);
+  assert.match(await applyCandidate(ctx,"T1"),/applied but not verified/);
+  assert.deepEqual(await snapshot(f.root),f.candidate);
+  assert.equal(await resumeAutonomous(f),undefined);
+  const applied = await read(state(f.directory));
+  assert.equal(applied.milestones.T1,"DEFERRED");
+  assert.equal(applied.retryHistory,undefined);
+  assert.equal(applied.reapplied.T1.status,"APPLIED");
+  assert.match(await retryCandidate(ctx,"T1"),/queued for a fresh attempt/);
+  assert.equal((await read(state(f.directory))).milestones.T1,"READY");
 });

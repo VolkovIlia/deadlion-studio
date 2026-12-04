@@ -4,13 +4,66 @@ import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {loadCheckpointBytes} from './candidate-bundle.mjs';
 import {execute} from './process.mjs';
-import {scopeList} from './coverage.mjs';
+import {contains,scopeList} from './coverage.mjs';
+import {digest,read} from './evidence.mjs';
+import {state} from './refactor-state.mjs';
+import {explicitPytestFiles} from './plan-check-proposal.mjs';
 import {runPytestCapsule} from './pytest-capsule.mjs';
 import {withScratch} from './scratch.mjs';
 import {testImages,withTestServices} from './pytest-services.mjs';
 
 const copier=fileURLToPath(new URL('./pytest_workspace.py',import.meta.url));
 const regular=identity=>Number.isInteger(identity?.[0]) && identity[0]>=0o100000 && identity[0]<=0o100777;
+const identityAt=(tree,path)=>tree.files[path]?.[1];
+const sameIdentity=(a,b)=>regular(a) && regular(b) && a[0]===b[0] && a[1]===b[1];
+
+function prerequisites(steps,id){
+  const pending=[...(steps[id]?.depends??[])], seen=new Set();
+  while(pending.length){
+    const next=pending.pop();
+    if(seen.has(next))continue;
+    seen.add(next);
+    pending.push(...steps[next].depends);
+  }
+  return seen;
+}
+
+async function acceptedTree(directory,campaign,id,result,path){
+  const receipt=await read(result.receipt), scope=receipt.receiptScope;
+  if(receipt.status!=='PASS' || receipt.stableInputs!==true || receipt.task!==result.task ||
+     receipt.source!==result.source || digest(JSON.stringify(receipt))!==result.receiptHash ||
+     scope?.kind!=='CHANGED_SCOPE' || scope.mission!==campaign.id || scope.task!==result.task ||
+     scope.baselineHash!==receipt.baselineHash || !scope.changedPaths.includes(path) || !receipt.paths.includes(path))
+    throw new Error('Invalid accepted pytest prerequisite receipt: '+id);
+  const tree=await read(join(directory,`checkpoint-${id}.json`));
+  if(digest(JSON.stringify(tree))!==result.source)throw new Error('Invalid accepted pytest prerequisite checkpoint: '+id);
+  return tree;
+}
+
+async function prerequisiteInputs({task,current,step},paths,args,frozen){
+  const staged=new Set(paths);
+  const external=[...(explicitPytestFiles(args)??[])].filter(p=>!staged.has(p) && !current.files[p]?.[0]);
+  if(!external.length || !step)return [];
+  const directory=task.refactor?.directory??task.refactorFinal;
+  if(!directory)throw new Error('Missing campaign for external pytest inputs');
+  const campaign=await read(state(directory));
+  if(campaign.root!==task.root || campaign.id!==(task.refactor?.campaign??task.missionId))
+    throw new Error('Campaign changed before freezing external pytest inputs');
+  const owners=task.refactor ? [task.refactor.id] : step.milestones;
+  const dependencies=owners.map(id=>prerequisites(campaign.steps,id));
+  const accepted=Object.entries(campaign.results).reverse()
+    .filter(([id])=>dependencies.length && dependencies.every(ids=>ids.has(id)));
+  for(const path of external){
+    const source=accepted.find(([,result])=>result.paths.includes(path));
+    if(!source)throw new Error('No accepted prerequisite for explicit pytest test: '+path);
+    const [id,result]=source;
+    const tree=await acceptedTree(directory,campaign,id,result,path);
+    const pin=identityAt(tree,path);
+    if(!sameIdentity(pin,identityAt(current,path)) || frozen && !sameIdentity(pin,identityAt(frozen.tree,path)))
+      throw new Error('Explicit pytest test differs from its accepted prerequisite: '+path);
+  }
+  return external;
+}
 
 async function inputs(frozen,{current,newTests,production},work,paths){
   const before=new Map(), after=new Map();
@@ -50,8 +103,9 @@ async function withWorkspace({task,current,python,options,codegenPython,serialNo
   },cache);
 }
 
-export function runCandidatePytest(spec,paths,args){
-  return withWorkspace(spec,paths,async(work,run)=>{
+export async function runCandidatePytest(spec,paths,args){
+  const external=await prerequisiteInputs(spec,paths,args);
+  return withWorkspace(spec,[...paths,...external],async(work,run)=>{
     for(const [path,bytes] of spec.restore??[])await writeFile(join(work,path),bytes);
     return run(args);
   });
@@ -64,7 +118,8 @@ export async function withPytestTrials(spec,prove){
     if(tests.includes(path) && JSON.stringify(frozen.tree.files[path]?.[1])!==JSON.stringify(pin))
       throw new Error('Interface test checkpoint differs from its reviewed bytes: '+path);
   const paths=[...tests,...production];
-  return withWorkspace(spec,paths,async(work,executePytest)=>{
+  const external=await prerequisiteInputs(spec,paths,spec.step?.argv.slice(3)??[],frozen);
+  return withWorkspace(spec,[...paths,...external],async(work,executePytest)=>{
     const {before,after}=await inputs(frozen,spec,work,paths);
     const oldPaths=new Set();
     const run=async(variant,args)=>{

@@ -137,6 +137,7 @@ async function saveBase(task, current, { directory, pending }, tree, id) {
   await save(join(task.directory, "baseline.json"), original);
   task.baselineHash = current.checkpoint;
   task.base = original.base;
+  if (pending.origin === "autonomous") task.recoveredCandidate = true;
 }
 
 async function reserve(ctx, directory, current, task, id) {

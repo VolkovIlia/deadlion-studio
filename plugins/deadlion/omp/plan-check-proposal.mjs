@@ -34,16 +34,20 @@ const pytestTarget = arg => {
   return testFile(file) && file.endsWith('.py') && (ids.every(id => /^\w+$/.test(id)) || pytestNodeFile(arg) === file);
 };
 
-export function supportedPytestArgs(args) {
-  let targets = 0;
+export function explicitPytestFiles(args) {
+  const targets = new Set();
   for (let i = 0; i < args.length; i++) {
     if (pytestFlags.has(args[i])) continue;
     if (args[i] === '-o' && args[i+1] === 'addopts=') { i++; continue; }
     if (args[i] === '-k' && /^[\w ().-]+$/.test(args[i+1] ?? '')) { i++; continue; }
-    if (!pytestTarget(args[i])) return false;
-    targets++;
+    if (!pytestTarget(args[i])) return;
+    targets.add(args[i].split('::',1)[0]);
   }
-  return targets > 0;
+  if (targets.size) return targets;
+}
+
+export function supportedPytestArgs(args) {
+  return !!explicitPytestFiles(args);
 }
 
 function checkType(argv) {

@@ -120,7 +120,7 @@ function handoffTarget(task, session) {
 
 function stepInstruction(task) {
   if (task.refactorFinal) return "Run deadlion_verify for final verification against the original campaign baseline.";
-  return milestonePrompt(task.refactor?.step);
+  return milestonePrompt(task.refactor?.step, task.recoveredCandidate);
 }
 
 function collectedJob(task, key) {

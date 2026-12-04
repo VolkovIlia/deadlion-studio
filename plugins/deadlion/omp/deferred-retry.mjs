@@ -1,8 +1,8 @@
 import {basename,join} from 'node:path';
 import {emptyPytestReport} from './blocker-inputs.mjs';
-import {saveDurable} from './candidate-bundle.mjs';
+import {readBundle,saveDurable} from './candidate-bundle.mjs';
 import {catalogRevision} from './campaign-check-catalog.mjs';
-import {declaration} from './catalog-prerequisites.mjs';
+import {approvedDeclaration,declaration} from './catalog-prerequisites.mjs';
 import {pytestNodeFile} from './catalog-invariants.mjs';
 import {contains} from './coverage.mjs';
 import {accepted,recordedRefusal,frozenPlan} from './deferred-prerequisite.mjs';
@@ -28,10 +28,11 @@ async function refusal(current,directory,id) {
   if(!previous)return;
   const {task,gate,ref,record}=previous;
   if(!finishedOwnerAttempt(task,current.selection.session) || !retainsAuthority(current,task,gate))return;
-  if(!scopedFailure(gate,ref.step) || !same(current.steps[id],ref.step) || !await frozenPlan(directory,ref))return;
+  if(!scopedFailure(gate,ref.step) && !unchangedCheckout(gate) ||
+      !same(current.steps[id],ref.step) || !await frozenPlan(directory,ref))return;
   const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && c.reason===record.reason);
   if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status && f.reason===record.reason))return;
-  if(!retryableFailure(failure,record,task))return;
+  if(!retryableFailure(current,failure,record,task))return;
   return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,deferred:blocker.record};
 }
 
@@ -47,6 +48,13 @@ function scopedFailure(gate,step) {
     !gate.checks.some(check=>check.restartRequired || check.requalification);
 }
 
+// The controller itself withheld an implementation that never reached the
+// checkout. That refusal names no path, so the milestone scope is the record.
+function unchangedCheckout(gate) {
+  return gate.receiptScope.kind==='UNCHANGED_CHECKOUT' && gate.status==='NOT VERIFIED' && !gate.paths.length &&
+    !gate.checks.some(check=>check.restartRequired || check.requalification);
+}
+
 function retainsAuthority(current,task,gate) {
   const grant=current.checkCatalog;
   if(!same(task.policy,gate.policy))return false;
@@ -59,9 +67,12 @@ function retainsAuthority(current,task,gate) {
     entry.name===check.name && Object.keys(entry).every(key=>same(entry[key],check[key]))));
 }
 
-function retryableFailure(failure,record,task) {
+function retryableFailure(current,failure,record,task) {
   const inputs=Object.entries(record.inputs??{});
   if(failure.reusedEvidence)return false;
+  if(failure.name==='milestone changes')
+    return !inputs.length && record.reason==='No changes from the milestone checkpoint' &&
+      record.checkpoint!==current.checkpoint;
   if(!emptyPytestReport(failure))return !inputs.length && !/no selected pytest nodes/.test(record.reason) &&
     (failure.executed===true || failure.name==='structural ratchet');
   const check=failedPytestCheck(failure,task.policy);
@@ -87,8 +98,11 @@ async function admitted(current,directory,step,grant) {
   const proof=await refusal(current,directory,step.id);
   if(!proof)return;
   const old=await optional(join(directory,'plans','1.json'));
-  if(!old?.steps || hash(old.steps)!==old.planHash || !old.steps[step.id] ||
-      declaration(step)!==declaration(old.steps[step.id]))return;
+  if(!old?.steps || hash(old.steps)!==old.planHash)return;
+  // A replanned technical substep has no line in revision 1. Its own approved
+  // grant declaration is the pin for that exact scope and verification.
+  if(old.steps[step.id] ? declaration(old.steps[step.id])!==declaration(step) :
+      grant?.declarations?.[step.id]!==declaration(step) && approvedDeclaration(current,step.id)!==hash(step))return;
   if(grant && (grant.revision===1 && old.planHash!==grant.planHash || grant.declarations[step.id]!==declaration(step)))return;
   for(const dep of step.depends)if(!await accepted(current,directory,dep))return;
   return proof;
@@ -102,6 +116,21 @@ function openCheckpoint(ctx,current,tree) {
 function retryDue(current,{id,depends}) {
   return current.milestones?.[id]==='DEFERRED' && !current.results[id] && depends.every(dep=>current.results[dep]) &&
     !current.retryHistory?.[id]?.some(row=>row.checkpoint===current.checkpoint);
+}
+
+// A preserved bundle proves the deferred attempt's own bytes at this checkpoint.
+// Any other bundle is stale: the fresh attempt starts from the checkpoint, never
+// from unverified bytes, and the caller applies the selected one under its lock.
+async function candidateLineage(current,id,proof) {
+  for(const bundle of [...(current.candidates?.[id]??[])].reverse()) {
+    const manifest=await readBundle(bundle).then(bundle=>bundle.manifest,()=>undefined);
+    if(!manifest || manifest.milestone!==id || manifest.task!==proof.task ||
+        manifest.checkpoint!==current.checkpoint || !manifest.paths.length)continue;
+    const manifestHash=hash(manifest);
+    return {id,bundle,manifestHash,task:proof.task,
+      retry:{task:proof.task,deferred:proof.deferred,receiptHash:proof.receiptHash,reason:proof.reason,
+        candidate:{task:manifest.task,receiptHash:proof.receiptHash,source:hash(manifest.candidate),bundle,manifestHash}}};
+  }
 }
 
 // Called under the campaign lock, after ordinary ready work was preflighted and
@@ -120,6 +149,8 @@ export async function retryAtHandoff(ctx,current,directory,tree,signal,wanted) {
     if(hash(await snapshot(current.root,{signal}))!==current.checkpoint || exhausted(current.execution??{}))
       throw new Error('Checkout or budget changed before deferred milestone retry');
     signal?.throwIfAborted();
+    const candidate=await candidateLineage(current,id,proof);
+    if(candidate)return {kind:'ready',milestone:id,candidate};
     const history=current.retryHistory??={};
     (history[id]??=[]).push({...proof,checkpoint:current.checkpoint});
     current.milestones[id]='READY';

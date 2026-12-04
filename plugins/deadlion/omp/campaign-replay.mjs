@@ -12,6 +12,7 @@ import { exhausted } from "./execution.mjs";
 import { activeOperation } from "./operations.mjs";
 import { currentApproval } from "./approval-wait.mjs";
 import { resumeQualifiedPython } from "./requalify.mjs";
+import * as candidates from "./refactor-candidates.mjs";
 import { campaignAuthorized, campaignWorkspace, checkpoint, loadReservedTask, optional, ownerAlive,
   claimReservation, ownerIdentity, readyMilestones, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 
@@ -187,17 +188,23 @@ async function released(ctx, current, directory, input, authorized, signal, reco
   if (current.pendingRestore) return corrupt("pending restoration has no milestone reservation");
   if (!alreadyReleased(current, input))
     return corrupt(`missing reservation for active milestone ${input.refactor.id}`);
-  const checkout = await checkoutState(current, directory, signal, await planProblem(current));
+  const planIssue = await planProblem(current);
+  const budget = exhausted(current.execution ?? {});
+  const advance = reconsider && authorized && current.status === "ACTIVE" && !budget;
+  if (!planIssue && advance && retryOwner(ctx,current)) {
+    const resumed = await candidates.resumeAutonomousCandidate(current,directory,signal);
+    if (resumed) return resumed;
+  }
+  const checkout = await checkoutState(current, directory, signal, planIssue);
   if (!checkout.tree) return checkout;
   if (current.status === "COMPLETED") return stop("completed", "Campaign has recorded its final comparison.", "/deadlion refactor report");
   if (current.status !== "ACTIVE") return stop("waiting", "Campaign is " + current.status,
     current.status === "PAUSED" ? "/deadlion refactor resume" : status);
-  const budget = exhausted(current.execution ?? {});
   if (authorized && budget) return stop("waiting", budget, "Leave unfinished milestones NOT VERIFIED.");
-  const {ready,proof} = await readyForHandoff(ctx,current,directory,checkout.tree,reconsider && authorized,signal);
+  const {ready,proof} = await readyForHandoff(ctx,current,directory,checkout.tree,advance,signal);
   const first = proof.eligible[0];
-  if (!first && reconsider && authorized && !input?.refactorFinal) {
-    const retried = await retryAtHandoff(ctx,current,directory,checkout.tree,signal);
+  if (!first && advance && !input?.refactorFinal) {
+    const retried = await resumeDeferred(ctx,current,directory,checkout.tree,signal);
     if (retried) return retried;
   }
   if (!first && proof.missing.length)
@@ -208,6 +215,11 @@ async function released(ctx, current, directory, input, authorized, signal, reco
   if (!authorized) return { ...stop("waiting", "This session has no authorization to run the campaign.", run), milestone: first?.id };
   if (input?.refactorFinal) return validateFinal(ctx, current, input, finished);
   return first ? { kind: "ready", milestone: first.id } : { kind: "final" };
+}
+
+async function resumeDeferred(ctx,current,directory,tree,signal,wanted) {
+  const next = await retryAtHandoff(ctx,current,directory,tree,signal,wanted);
+  return next?.candidate ? candidates.applyAutonomousCandidate(current,directory,next.candidate,signal) : next;
 }
 
 async function readyForHandoff(ctx,current,directory,tree,advance,signal) {
@@ -312,11 +324,16 @@ export async function retryDeferredMilestone(ctx, ref, {milestone}, signal) {
         ref.revision !== undefined && staleSelection(current,ref) || await optional(reservation(directory)))
       throw new Error("Deferred retry requires the current owning session and a released checkout");
     if (current.milestones?.[milestone] !== "DEFERRED") throw new Error("Milestone is not deferred: " + milestone);
-    const checkout = await checkoutState(current,directory,signal,await planProblem(current));
+    const planIssue = await planProblem(current);
+    if (!planIssue && current.reapplied?.[milestone]?.status === "PENDING") {
+      const resumed = await candidates.resumeAutonomousCandidate(current,directory,signal);
+      if (resumed) return {...selection(current,directory), ...resumed, authorized:true};
+    }
+    const checkout = await checkoutState(current,directory,signal,planIssue);
     if (!checkout.tree) throw new Error(checkout.reason);
     const ready = await campaignPreflight(current,directory,readyMilestones(current),checkout.tree,signal);
     if (ready.eligible.length) throw new Error("Continue the independent ready milestone: " + ready.eligible[0].id);
-    const next = await retryAtHandoff(ctx,current,directory,checkout.tree,signal,milestone);
+    const next = await resumeDeferred(ctx,current,directory,checkout.tree,signal,milestone);
     if (!next) throw new Error("No eligible fresh retry at this checkpoint; the milestone remains NOT VERIFIED");
     return {...selection(current,directory), ...next, authorized:true};
   });

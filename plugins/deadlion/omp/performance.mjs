@@ -457,7 +457,7 @@ export class EngineeringSession {
       `Effective policy: ${policy.source}, SHA256 ${policy.hash}; project policy ${policy.projectPolicy.status}. ` +
       "Use native deadlion_verify actions to manage setup, campaign, new and retry yourself. Ask a genuine user decision through OMP, never by handing back a slash command. " +
       (policy.projectPolicy.status === "INACTIVE" ? "Do not execute the discovered project policy without operator approval. " : "") +
-      (task.designIssue ?? "Supply executable evidence.") + " " + milestonePrompt(task.refactor?.step) } };
+      (task.designIssue ?? "Supply executable evidence.") + " " + milestonePrompt(task.refactor?.step, task.recoveredCandidate) } };
   }
 
   async prepareTask(task, ctx) {

@@ -4,6 +4,7 @@ import {stateHome} from './evidence.mjs';
 import {runCandidatePytest,withPytestTrials} from './pytest-workspace.mjs';
 import {candidateEvidence,provePytestRevision} from './pytest-revision.mjs';
 import {budgetPath,checkerPath,frozenBoundary} from './boundary-grant.mjs';
+import {explicitPytestFiles} from './plan-check-proposal.mjs';
 
 const pytestModule = /^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/;
 const delegatedPytest = step => step.campaignCatalog && step.type==='functional' &&
@@ -62,11 +63,12 @@ function trialProduction(step,task,p){
 
 async function regressionCheck(task,step,ctx,spec,python,options){
   const name='plan: '+step.name;
-  if(!spec.tests.every(p=>pytestModule.test(p) && step.argv.slice(3).some(arg=>arg.split('::')[0]===p)) ||
+  const targets=explicitPytestFiles(step.argv.slice(3));
+  if(!spec.tests.every(p=>pytestModule.test(p) && targets?.has(p)) ||
      !spec.newTests.every(p=>step.scope.includes(p) && (task.refactorFinal || task.refactor.step.scope.includes(p))) ||
      !spec.production.length || !spec.production.every(p=>trialProduction(step,task,p)))
     throw new Error('Differential proof needs an explicit pytest target and scoped frozen production inputs');
-  const result=await withPytestTrials({...spec,witnessTestPins:step.witnessTestPins,codegenPython:step.codegenPython,task,python,options},
+  const result=await withPytestTrials({...spec,witnessTestPins:step.witnessTestPins,codegenPython:step.codegenPython,task,step,python,options},
     inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
   const {status,data,reason,failureKind,phase,...trials}=result;
   const prior=ctx.final?.get(name);
@@ -105,14 +107,16 @@ export async function campaignPytestCheck(task,step,current,ctx,options){
     if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
     if(step.boundary && step.milestones[0]===step.boundary.parent)
       throw new Error('Resumed boundary checker requires a fresh differential pytest regression');
-    const paths=Object.keys(current.files).filter(p=>!current.files[p][0] && step.scope.some(s=>contains(s,p)));
+    const scope=task.refactor?.step.scope??step.scope;
+    const paths=Object.keys(current.files).filter(p=>!current.files[p][0] &&
+      step.scope.some(s=>contains(s,p)) && scope.some(s=>contains(s,p)));
     const args=step.argv.slice(3), serialNode=boundInvariantNode(step,args);
     let restore;
     if(step.boundary){
       const frozen=await frozenBoundary(step.boundary);
       restore=new Map([step.boundary.oracle,checkerPath].map(p=>[p,frozen.blobs.get(frozen.tree.files[p][1][1])]));
     }
-    const result=await runCandidatePytest({task,current,python,options,codegenPython:step.codegenPython,serialNode,restore},paths,args);
+    const result=await runCandidatePytest({task,step,current,python,options,codegenPython:step.codegenPython,serialNode,restore},paths,args);
     return {name,executed:true,...candidateEvidence(result,step)};
   } catch(error){
     if(options().signal?.aborted)throw error;

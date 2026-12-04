@@ -70,6 +70,6 @@ async function handoff(controller, ctx, input, d, signal) {
   controller.release(ctx, input.refactor || input.refactorFinal ? input : undefined);
   controller.campaigns.delete(key);
   controller.tasks.set(key, task);
-  return { task, next: d.kind === 'ready' ? milestonePrompt(task.refactor.step) :
+  return { task, next: d.kind === 'ready' ? milestonePrompt(task.refactor.step, task.recoveredCandidate) :
     'Run deadlion_verify for final verification against the original campaign baseline.' };
 }

@@ -187,6 +187,11 @@ export function recordInherited(current,row,origin){
   grant.prerequisiteHash=challenge;
 }
 
+// The approved row pins the child's exact step bytes, including depends.
+export function approvedDeclaration(current,candidate) {
+  return approvedRows(current).get(candidate)?.row.declaration;
+}
+
 export function approvedPrerequisiteName(current,candidate) {
   return [...approvedRows(current).values()].some(({row})=>row.indices.some((_,i)=>name(row.child,i)===candidate));
 }

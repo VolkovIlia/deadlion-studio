@@ -11,15 +11,22 @@ import {activateMilestone,state} from '../plugins/deadlion/omp/refactor-state.mj
 import {attachCatalogGrant,prepareCatalogGrant} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import {withPytestTrials} from '../plugins/deadlion/omp/pytest-workspace.mjs';
 import {saveCheckpointBytes} from '../plugins/deadlion/omp/candidate-bundle.mjs';
+import {campaignPytestCheck} from '../plugins/deadlion/omp/pytest-campaign.mjs';
 
 const existing='tests/test_replies.py', added='tests/test_terminal.py';
+const witness='tests/test_witness.py', unrelated='tests/test_unrelated.py';
+const witnessSuite=`from pathlib import Path
+
+def test_witness():
+    assert not Path('${unrelated}').exists()
+`;
 const plan=target=>`Status: active\n\n### T3: Preserve the final phase\nFiles: replies.py, ${target}\nChange: Preserve terminal phases\nTest: Assert a completed transition cannot reopen\nVerify: python3 -m pytest -q ${target}\nDepends: —\n`;
 const original='def transition(state, requested):\n    return requested\n';
 const fixed='def transition(state, requested):\n    return state if state == "done" else requested\n';
 const suite='from replies import transition\n\ndef test_open_transition():\n    assert transition("open", "done") == "done"\n';
 const regression='\n\ndef test_final_transition():\n    assert transition("done", "open") == "done"\n';
 const newModule='def test_final_transition():\n    from replies import transition\n    assert transition("done", "open") == "done"\n';
-async function setup(t,target=existing){
+async function setup(t,target=existing,withWitness=false){
   const temp=await mkdtemp(join(tmpdir(),'regression-proof-')),cwd=join(temp,'repo');
   const env={XDG_STATE_HOME:join(temp,'state'),DL_ENGINEERING_POLICY:join(temp,'policy.json')};
   const old=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
@@ -27,14 +34,32 @@ async function setup(t,target=existing){
   Object.assign(process.env,env);await mkdir(join(cwd,'tests'),{recursive:true});
   await writeFile(env.DL_ENGINEERING_POLICY,'{}');
   await writeFile(join(cwd,'pytest.ini'),'[pytest]\naddopts = -q\n');
-  for(const [name,text] of [['replies.py',original],[existing,suite],['plan.md',plan(target)],['.gitignore','__pycache__/\n.pytest_cache/\n']])await writeFile(join(cwd,name),text);
+  const witnessNode=witness+'::test_witness';
+  const prerequisite=`\n### T20: Establish the independent witness\nFiles: ${witness}\nChange: Add witness\nTest: Check the private test workspace\nVerify: python3 -m pytest -q ${witnessNode}\nDepends: —\n`;
+  const planText=withWitness ? plan(target)
+    .replace('Depends: —', 'Depends: T20')
+    .replace(`-q ${target}`,`-q ${target} ${witnessNode}`)+prerequisite : plan(target);
+  for(const [name,text] of [['replies.py',original],[existing,suite],['plan.md',planText],['.gitignore','__pycache__/\n.pytest_cache/\n']])await writeFile(join(cwd,name),text);
   const git=(...args)=>execFileSync('git',['-C',cwd,'-c','user.name=Fixture','-c','user.email=t@example.invalid',...args]);
   git('init','-q');git('add','.');git('commit','-qm','original');
+  if(withWitness)await writeFile(join(cwd,unrelated),'raise AssertionError("unapproved test module")\n');
   const ctx={cwd,sessionManager:{getSessionId:()=>'regression-session'}};
   const origin=await openTask(ctx,'Implement the campaign');await startRefactor(ctx,'plan.md',origin);
   const {directory,current}=await activeRefactor(cwd);
   const step={name:'T3 Verify 1',type:'functional',scope:current.steps.T3.scope,milestones:['T3'],cwd:'.',argv:['python3','-m','pytest','-q',target]};
-  attachCatalogGrant(current,await prepareCatalogGrant(origin,current,[step]));await save(state(directory),current);
+  if(withWitness)step.argv.push(witnessNode);
+  const steps=[step];
+  if(withWitness)steps.unshift({name:'T20 Verify 1',type:'functional',scope:[witness],milestones:['T20'],
+    cwd:'.',argv:['python3','-m','pytest','-q',witnessNode]});
+  attachCatalogGrant(current,await prepareCatalogGrant(origin,current,steps));await save(state(directory),current);
+  if(withWitness){
+    const first=await openTask(ctx,'Implement T20');await bindMilestone(ctx,'T20',first);await activateMilestone(ctx,first);
+    await writeFile(join(cwd,witness),witnessSuite);
+    const result=await verify(first,undefined,Infinity);
+    assert.equal(result.status,'PASS',JSON.stringify(result.failures));
+    assert.equal(result.receiptScope.kind,'CHANGED_SCOPE');
+    await completeMilestone(first,result);
+  }
   const task=await openTask(ctx,'Implement T3');await bindMilestone(ctx,'T3',task);await activateMilestone(ctx,task);
   return {task,ctx,cwd};
 }
@@ -129,4 +154,33 @@ test('trial substitutions of a new module delete and recreate only the private c
   await writeFile(join(cwd,existing),suite);
   await reject({directory,checkpoint:digest(JSON.stringify(deleted)),current:await snapshot(cwd),
     tests:[existing],newTests:[existing],production:[]});
+});
+
+test('a prerequisite test-new checkpoint supplies an unchanged explicit pytest selector to every trial and final replay',async t=>{
+  const {task,ctx,cwd}=await setup(t,existing,true);
+  const path=join(cwd,witness), node=witness+'::test_witness';
+  const step=task.policy.checks.find(check=>check.name==='T3 Verify 1');
+  const candidate=async()=>campaignPytestCheck(task,step,await snapshot(cwd),undefined,()=>({cwd}));
+  const before=await candidate();
+  assert.equal(before.status,'PASS',before.reason ?? before.data.stderr);
+  await writeFile(path,witnessSuite+'\n# Changed outside current scope\n');
+  assert.equal((await candidate()).status,'NOT VERIFIED');
+  await rm(path);
+  assert.equal((await candidate()).status,'NOT VERIFIED');
+  await writeFile(path,witnessSuite);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(join(cwd,existing),suite+regression);
+  const check=async result=>{
+    assert.equal(result.status,'PASS',JSON.stringify(result.failures));
+    const proof=(await read(result.receipt)).checks.find(c=>c.name==='plan: '+step.name);
+    assert.deepEqual(proof.coverage.argv,step.argv);
+    assert.ok(proof.testRevision.original.nodes.includes(node));
+    assert.deepEqual(proof.testRevision.red.nodes,[existing+'::test_final_transition']);
+    assert.equal(proof.testRevision.green.executed,3);
+    assert.ok(proof.coverage.execution.passedNames.includes(node));
+  };
+  const result=await verify(task,undefined,Infinity);
+  await check(result);
+  await completeMilestone(task,result);
+  await check(await verify(await finalRefactorTask(ctx),undefined,Infinity));
 });

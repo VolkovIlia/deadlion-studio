@@ -349,9 +349,11 @@ function withinAssigned(paths, scope, owners, child, assigned) {
     (child || !assigned.some(item => contains(item, path) || contains(path, item))));
 }
 
-export function milestonePrompt(step) {
+export function milestonePrompt(step, recoveredCandidate) {
   if (!step) return "";
-  return `Milestone ${step.id}. Changes must stay in ${step.scope.join(", ")}. ` +
+  const recovery = recoveredCandidate ?
+    "The controller reapplied preserved changes, not a verdict. Run deadlion_verify on these bytes, then repair any failing checks within scope. " : "";
+  return `Milestone ${step.id}. Changes must stay in ${step.scope.join(", ")}. ` + recovery +
     `Expected change ${step.change} Checks ${step.checks.join(", ") || step.verify} ${step.advisory.join(" ")}`;
 }
 

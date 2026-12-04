@@ -75,7 +75,7 @@ async function durableFile(path, bytes, mode = 0o600) {
   try { await file.writeFile(bytes); await file.chmod(mode); await file.sync(); }
   finally { await file.close(); }
 }
-async function syncDirectory(path) {
+export async function syncDirectory(path) {
   const dir = await openFile(path, "r");
   try { await dir.sync(); } finally { await dir.close(); }
 }
@@ -212,6 +212,16 @@ export async function replayMaterialization(root, before, target, entries, blobs
   assertRestoreProgress(before,target,withoutTemps,paths);
   await checkRestoreTemps(root,entries,token,true);
   assertRestoreProgress(before,target,await snapshot(root),paths);
+  // A path the snapshot cannot see is an ignored or private occupant, not a row
+  // of this journal. Refuse before replacing unverified bytes.
+  for (const entry of entries) {
+    if (entry.kind === "deleted" || withoutTemps.files[entry.path]) continue;
+    const present = await lstat(join(root,entry.path)).then(() => true, error => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    });
+    if (present) throw new Error("Unexpected checkout edit: " + entry.path);
+  }
   await materialize(root,entries,blobs,token);
   const after = await snapshot(root);
   if (digest(JSON.stringify(after)) !== digest(JSON.stringify(target)))
@@ -257,6 +267,12 @@ export async function materialize(root, entries, blobs, transaction) {
       if (removed) await syncDirectory(parent);
       continue;
     }
+    // A resumed journal may reach rows it already restored. Rewriting identical
+    // bytes would change the inode and lose that proven progress.
+    const current = await lstat(full).catch(error => { if (error.code !== "ENOENT") throw error; });
+    if (entry.kind === "symlink" && current?.isSymbolicLink() && await readlink(full) === entry.target) continue;
+    if (entry.kind === "file" && current?.isFile() && (current.mode & 0o7777) === (entry.mode & 0o7777) &&
+        sha256(await readFile(full)) === entry.sha256) continue;
     await mkdir(parent, { recursive: true });
     if (await realpath(parent) !== parent) throw new Error("Symlink parent: " + entry.path);
     const temporary = transaction ? restoreTemp(root, entry, transaction) :
