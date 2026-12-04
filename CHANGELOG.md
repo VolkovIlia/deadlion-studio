@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.33] - 2026-12-04
+
+- A delegated campaign can schedule a test-only repair of a deferred codegen milestone without a new operator command when the recorded refusal and the original pytest and contracts checks match. A preview no longer reports an ungranted prerequisite as already delegated.
+- Starting a milestone no longer measures functions outside its scope. Slow request preparation keeps the original OMP prompt and holds edits until the controller has returned the campaign decision.
+
 ## [4.6.32] - 2026-12-04
 
 - Delegated campaigns can schedule a narrower technical prerequisite using its failed parent’s unchanged native checks without waiting for another operator digest. A verified prerequisite that repairs a deferred milestone’s input can requeue that milestone for fresh verification. Python docstrings no longer impose heuristic invariants by themselves.
@@ -325,7 +330,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.32...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.33...HEAD
+[4.6.33]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.33
 [4.6.32]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.32
 [4.6.31]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.31
 [4.6.30]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.30
