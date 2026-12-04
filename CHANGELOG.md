@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ## [4.6.35] - 2026-12-04
 
 - Native OMP planning and approved-plan execution no longer start an unselected Deadlion campaign. An agent starting a managed campaign can register scoped offline tests, bind an existing component test and refresh a blocked preflight without asking the user to type commands. New host-side verifier permissions use a native OMP question.
-- An owning campaign can retry eligible deferred work without an operator command.
+- A verified prerequisite repair makes its parent ready in plan order. When no work is otherwise eligible, an owning campaign can retry a deferred milestone without an operator command.
 - Named pytest invariants run on the exact selected node, with or without pytest-xdist installed. They do not inherit parallel workers from project defaults. Deliberately distributed suites still require structured worker results, not console output.
 
 ## [4.6.34] - 2026-12-04
