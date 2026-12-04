@@ -213,16 +213,12 @@ async function released(ctx, current, directory, input, authorized, signal, reco
 async function readyForHandoff(ctx,current,directory,tree,advance,signal) {
   if (advance) await installBootstrapAtCheckpoint(ctx,current,directory,tree,signal);
   const derive = advance && canDerive(ctx,current);
-  const assess = async () => {
-    const ready = readyMilestones(current);
-    if (derive) await inheritReady(current,directory,ready,tree,signal);
-    return {ready, proof:await campaignPreflight(current,directory,ready,tree,signal)};
-  };
-  const independent = await assess();
-  if (!advance || independent.proof.eligible.length) return independent;
-  const changed = await reconsiderDeferredLocked(current,directory,current.root,signal,tree,
+  // A proved repair makes its parent ready in plan order; it is not a speculative retry.
+  if (advance) await reconsiderDeferredLocked(current,directory,current.root,signal,tree,
     {acceptedPrerequisites:derive, authenticatedInputs:retryOwner(ctx,current)});
-  return changed ? assess() : independent;
+  const ready = readyMilestones(current);
+  if (derive) await inheritReady(current,directory,ready,tree,signal);
+  return {ready, proof:await campaignPreflight(current,directory,ready,tree,signal)};
 }
 
 function canDerive(ctx,current) {
