@@ -3,6 +3,7 @@ import {contains,documentation} from './coverage.mjs';
 import {stateHome} from './evidence.mjs';
 import {runCandidatePytest,withPytestTrials} from './pytest-workspace.mjs';
 import {candidateEvidence,provePytestRevision} from './pytest-revision.mjs';
+import {budgetPath,checkerPath,frozenBoundary} from './boundary-grant.mjs';
 
 const pytestModule = /^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/;
 const delegatedPytest = step => step.campaignCatalog && step.type==='functional' &&
@@ -25,6 +26,9 @@ export function revisionContext(task,baseline,current,paths,testInput,final){
 export function revisionDeficit(ctx,checks){
   if(!ctx)return;
   const covered=new Set(checks.filter(c=>c.status==='PASS' && c.testRevision).flatMap(c=>Object.keys(c.testRevision.files)));
+  for(const c of checks)if(c.status==='PASS' && c.boundaryBudget?.originalGate===0 &&
+    c.boundaryBudget.changedModules.length && ctx.current?.files[budgetPath]?.[1]?.[1]===c.boundaryBudget.after)
+    covered.add(budgetPath);
   const missing=ctx.tests.filter(p=>!covered.has(p));
   if(missing.length)checks.push({name:'tests changed with production code',status:'NOT VERIFIED',
     reason:'No frozen regression proof for the changed test bytes: '+missing.join(', ')});
@@ -99,9 +103,16 @@ export async function campaignPytestCheck(task,step,current,ctx,options){
     const spec=trial(task,step,ctx);
     checkWitnessPins(step,current,spec);
     if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
+    if(step.boundary && step.milestones[0]===step.boundary.parent)
+      throw new Error('Resumed boundary checker requires a fresh differential pytest regression');
     const paths=Object.keys(current.files).filter(p=>!current.files[p][0] && step.scope.some(s=>contains(s,p)));
     const args=step.argv.slice(3), serialNode=boundInvariantNode(step,args);
-    const result=await runCandidatePytest({task,current,python,options,codegenPython:step.codegenPython,serialNode},paths,args);
+    let restore;
+    if(step.boundary){
+      const frozen=await frozenBoundary(step.boundary);
+      restore=new Map([step.boundary.oracle,checkerPath].map(p=>[p,frozen.blobs.get(frozen.tree.files[p][1][1])]));
+    }
+    const result=await runCandidatePytest({task,current,python,options,codegenPython:step.codegenPython,serialNode,restore},paths,args);
     return {name,executed:true,...candidateEvidence(result,step)};
   } catch(error){
     if(options().signal?.aborted)throw error;

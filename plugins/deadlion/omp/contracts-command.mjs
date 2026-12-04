@@ -3,6 +3,7 @@ import {lstat,open,readdir,realpath,stat} from 'node:fs/promises';
 import {dirname,isAbsolute,join} from 'node:path';
 import {digest} from './evidence.mjs';
 import {withScratch} from './scratch.mjs';
+import {contractsInvocation} from './contracts-boundary-overlay.mjs';
 
 export const scriptFingerprint=identities=>digest(JSON.stringify(identities));
 
@@ -66,8 +67,9 @@ export async function runProjectedContracts(step,cwd,run){
   if(scriptFingerprint(identities)!==files)throw new Error('Verifier scripts/ changed before execution');
   // No caller hooks, cached project bytecode, shell functions, Git filters
   // from the user's home, inherited PYTHONPATH, or relative executable lookup.
-  return withScratch(({directory})=>run('plan: '+step.name,step.argv,false,{
+  return withScratch(async({directory})=>run('plan: '+step.name,await contractsInvocation(step,cwd,directory),false,{
     PATH:'/usr/bin:/bin',HOME:directory,TMPDIR:directory,LC_ALL:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',
     PYTHONNOUSERSITE:'1',PYTHONSAFEPATH:'1',PYTHONPYCACHEPREFIX:join(directory,'pycache'),
+    ...(step.contractRuntime.overlay && {GATE_REPORT_DIR:join(directory,'reports'),RUFF_CACHE_DIR:join(directory,'ruff-cache')}),
   },cwd));
 }

@@ -62,6 +62,13 @@ function matchesCatalogEvidence(command,row) {
   const type=command.type==="invariant" ? "functional" : command.type;
   if (proof?.type!==type || JSON.stringify(proof.argv)!==JSON.stringify(command.argv) ||
       JSON.stringify(proof.paths)!==JSON.stringify(command.scope)) return false;
+  if(command.boundary){
+    const {parent,target,checkpoint}=command.boundary, resumed=command.milestones[0]===parent;
+    if(command.type==='functional' && (proof.execution?.source!=='pytest phase report' || resumed && !row.testRevision?.red?.nodes?.length))return false;
+    const budget=row.boundaryBudget;
+    if(command.type==='artifact' && (budget?.originalGate!==0 || resumed && budget.candidateGate!==0 ||
+      budget.after!==target || budget.checkpoint!==checkpoint || !budget.changedModules.length))return false;
+  }
   if (command.interfaceWitness !== undefined || proof.interfaceWitness !== undefined)
     return command.type === "functional" && command.interfaceWitness !== undefined && executedInterfaceWitness(row, command.interfaceWitness);
   return matchesCatalogResult(command, proof);

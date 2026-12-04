@@ -24,6 +24,7 @@ import { contractEnvironment, contractIdentity, loadContractEvidence } from "./c
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
 import { adoptCampaignPython, boundRefusal, observeInputs, requalificationDigest } from "./requalify.mjs";
 import { runProjectedContracts } from "./contracts-command.mjs";
+import { runBoundaryGate } from "./boundary-command.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
 export const testInput = /(?:^|\/)(?:conftest\.py|pytest\.ini|tests?\/.+|test_[^/]+\.py|[^/]+_test\.go|[^/]+\.(?:spec|test)\.[^/]+)$/i;
@@ -500,6 +501,10 @@ async function approvedCommands(task, checks, run, area, current, revisions, opt
     if (step.type === "algorithmic") continue;
     const pytest = await campaignPytestCheck(task,step,current,revisions,options);
     if (pytest) checks.push(pytest);
+    else if (step.campaignCatalog && step.boundaryRuntime) {
+      const {result,boundaryBudget}=await runBoundaryGate(task,step,current,options);
+      checks.push({...commandEvidence("plan: "+step.name,result,false),executed:true,boundaryBudget});
+    }
     else if (step.campaignCatalog && step.contractRuntime) await runProjectedContracts(step,cwd,run);
     else await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);

@@ -11,6 +11,7 @@ import {contains} from './coverage.mjs';
 import {chargeAnalysis,timeLeft} from './execution.mjs';
 import {deferredTestRefusal} from './deferred-prerequisite.mjs';
 import {frozenTestGroup} from './prerequisite-contracts.mjs';
+import {boundaryOrigin} from './boundary-grant.mjs';
 
 const hash=v=>digest(JSON.stringify(v));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -21,7 +22,7 @@ const native=entry=>entry.argv[0]==='npm' || entry.argv[0]==='node' ||
 function registeredEdge(current,row,before,after){
   const prior=before.steps[row.parent], parent=after.steps[row.parent];
   if(!prior || !parent?.depends.includes(row.child) || !current.revisionCauses?.includes(after.cause))return false;
-  return !row.root || same(parent,current.steps[row.parent]) &&
+  return !(row.root || row.boundaryParent) || same(parent,current.steps[row.parent]) &&
     same(prior,{...parent,depends:after.steps[row.child].depends});
 }
 
@@ -109,6 +110,7 @@ function nestedRefusal(current,row,{task,gate},checks){
 function canInherit(current,row,tree){
   const child=current.steps[row.child], parent=current.steps[row.parent], status=current.milestones[row.parent];
   if(current.results[row.parent])return false;
+  if(row.boundaryParent)return status==='REPLANNING';
   if(row.root)return status==='REPLANNING' && frozenTestGroup(current,row,tree);
   if(!parent.scope.some(p=>!child.scope.some(s=>contains(s,p))))return false;
   if(status==='DEFERRED')return frozenTestGroup(current,row,tree);
@@ -152,6 +154,12 @@ async function inheritedCatalog(current,dir,rows,tree,signal){
     if(!refusal)continue;
     const author=refusal.task, task=deferred ? await deferredTestRefusal(current,dir,row,origin) : author;
     if(!task)continue;
+    if(row.boundaryParent){
+      const parent=await catalogForSteps(current,[current.steps[row.parent]],tree);
+      if(parent.missing.length)continue;
+      origin.boundary=await boundaryOrigin(current,dir,row,refusal,tree,parent.checks);
+      if(!origin.boundary)continue;
+    }
     if(row.root){
       origin.node=await refusedNode(current,row,refusal.gate,tree,signal);
       if(!origin.node)continue;

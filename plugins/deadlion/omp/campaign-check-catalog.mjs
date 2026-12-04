@@ -5,12 +5,13 @@ import {contains,scopeList} from './coverage.mjs';
 import {digest,read,snapshot,validatePolicy} from './evidence.mjs';
 import {freezeSuites,invariantFile,invariantPin} from './catalog-invariants.mjs';
 import {validateArtifactTargets} from './catalog-artifacts.mjs';
-import {approvedPrerequisiteName,declaration,proposePrerequisites,recordPrerequisites,selectPrerequisites} from './catalog-prerequisites.mjs';
+import {approvedPrerequisiteName,boundaryParents,declaration,proposePrerequisites,recordPrerequisites,selectPrerequisites} from './catalog-prerequisites.mjs';
 import {npmFiles,witnessProjections} from './interface-witness.mjs';
 import {verifyToolInputs} from './gate.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
 import {projectedScriptInputs} from './prerequisite-contracts.mjs';
+import {boundaryInputs} from './boundary-projection.mjs';
 import {qualifyCodegenGroups} from './pytest-codegen-group.mjs';
 import {replacementRecords,reviewReplacement} from './catalog-replacements.mjs';
 
@@ -217,6 +218,8 @@ async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts)
     await validateArtifactTargets({...entry,type:'artifact',scope:targets},current,tree,requireArtifacts);
   }
   const {contractPython,...spec}=entry;
+  if(entry.boundary && entry.type==='artifact')
+    return {...spec,campaignCatalog:true,...await boundaryInputs(current,entry,tree,requireArtifacts,expected.executable)};
   const inputs=entry.projectedScript ? await projectedScriptInputs(current,entry,tree,requireArtifacts,expected.executable) :
     {catalogInputs:Object.keys(expected.files)};
   return {...spec,campaignCatalog:true,...inputs,
@@ -285,6 +288,7 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
   const revision=catalogRevision(current);
   const checks=[],missing=[],cache=new Map();
   const entries=revision ? [...revision.catalog,...current.checkCatalog.bindings??[]] : [];
+  const boundary=boundaryParents(current,revision);
   for(const [i,entry] of entries.entries()){
     const targets=steps.filter(step=>namesStage(entry,step));
     if(!targets.length)continue;
@@ -295,7 +299,8 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
     try {
       const expected=i<revision.catalog.length ? revision.pins[i] : invariantPin(revision,entry);
       if(!expected)throw new Error(revision.unavailable.find(row=>row.name===entry.name)?.reason??'approved input unavailable');
-      checks.push(await selectedCheck(current,entry,expected,tree,cache,requireArtifacts));
+      const profile=i<revision.catalog.length && boundary.get(i);
+      checks.push(await selectedCheck(current,profile ? {...entry,boundary:profile} : entry,expected,tree,cache,requireArtifacts));
     } catch(error){missing.push({entry,reason:`${entry.name}: ${error.message}`});}
   }
   if(revision){

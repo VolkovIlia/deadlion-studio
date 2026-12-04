@@ -51,7 +51,10 @@ async function withWorkspace({task,current,python,options,codegenPython,serialNo
 }
 
 export function runCandidatePytest(spec,paths,args){
-  return withWorkspace(spec,paths,(_work,run)=>run(args));
+  return withWorkspace(spec,paths,async(work,run)=>{
+    for(const [path,bytes] of spec.restore??[])await writeFile(join(work,path),bytes);
+    return run(args);
+  });
 }
 
 export async function withPytestTrials(spec,prove){

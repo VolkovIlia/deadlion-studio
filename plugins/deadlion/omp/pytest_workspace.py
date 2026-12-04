@@ -37,7 +37,7 @@ def copy_file(source, dest, identity, remaining):
         return size
 
 
-def stage(root, spec, work):
+def stage(root, spec, work, require_all=False):
     files, scoped = json.loads(Path(spec).read_bytes())
     scoped = set(scoped)
     remaining = MAX_BYTES
@@ -48,6 +48,8 @@ def stage(root, spec, work):
         if path.is_absolute() or str(path) != name or '..' in path.parts:
             raise ValueError('invalid capsule path')
         if not identity or not isinstance(identity[0], int) or not allowed(path.parts):
+            if require_all:
+                raise ValueError(f'ineligible required verification input: {name}')
             continue
         if not index and name not in scoped:
             continue
@@ -64,4 +66,4 @@ def stage(root, spec, work):
 
 
 if __name__ == '__main__':
-    stage(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+    stage(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4:] == ['--all-inputs'])

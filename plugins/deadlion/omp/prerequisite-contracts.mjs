@@ -3,6 +3,8 @@ import {changes,digest,read} from './evidence.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {acceptedSubjectTree} from './deferred-prerequisite.mjs';
 import {checkScriptInventory,contractsRuntime,scriptFingerprint} from './contracts-command.mjs';
+import {contractsOverlay} from './contracts-boundary-overlay.mjs';
+import {checkerPath} from './boundary-grant.mjs';
 
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const modulePath=/^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/;
@@ -44,6 +46,8 @@ export async function projectedScriptInputs(current,entry,tree,requireArtifacts,
     throw new Error('Original campaign baseline changed');
   const original=global.baseline.files, paths=Object.keys(original).filter(p=>p.startsWith('scripts/')).sort();
   const allowed=await acceptedSubjects(current,entry,original,tree,directory);
+  const overlay=await contractsOverlay(current,directory,entry,original,tree);
+  if(overlay)allowed.add(checkerPath); // substituted, never executed from these candidate bytes
   const mismatch=paths.find(p=>!original[p][0] || (original[p][1]?.[0]&0o170000)!==0o100000 ||
     !same(original[p],tree.files[p]) && !allowed.has(p)) ??
     Object.keys(tree.files).find(p=>p.startsWith('scripts/') && !Object.hasOwn(original,p));
@@ -55,5 +59,6 @@ export async function projectedScriptInputs(current,entry,tree,requireArtifacts,
     const outside=changes(await checkpoint(directory,current),tree).find(p=>!entry.scope.includes(p));
     if(outside)throw new Error('Restore changes outside the prerequisite before running its approved checks: '+outside);
   }
-  return {catalogInputs:paths,contractRuntime:{python:entry.contractPython,shell,files:scriptFingerprint(paths.map(p=>tree.files[p][1]))}};
+  return {catalogInputs:paths,contractRuntime:{python:entry.contractPython,shell,
+    files:scriptFingerprint(paths.map(p=>tree.files[p][1])),...(overlay && {overlay})}};
 }

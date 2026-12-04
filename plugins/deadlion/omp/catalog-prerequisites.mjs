@@ -3,6 +3,7 @@ import {contains,scopeList} from './coverage.mjs';
 import {digest} from './evidence.mjs';
 import {planCheckProposal} from './plan-check-proposal.mjs';
 import {contractsGate} from './prerequisite-contracts.mjs';
+import {boundaryGate,boundaryShape} from './boundary-grant.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -36,7 +37,7 @@ function approvedRows(current) {
       throw new Error('Campaign prerequisite approval fingerprint changed');
     for(const row of record.rows) {
       if(rows.has(row.child))throw new Error('Duplicate campaign prerequisite approval: '+row.child);
-      rows.set(row.child,{row,inherited:c.kind==='inherited',node:c.origin?.node});
+      rows.set(row.child,{row,inherited:c.kind==='inherited',node:c.origin?.node,boundary:c.origin?.boundary});
     }
     previous=record.challenge;
   }
@@ -68,7 +69,7 @@ function canonicalGroup(parent,revision) {
   if(generated.unsupported.length || !expected.length)return;
   if(!expected.every(c=>c.type==='functional') && !(expected.length===2 &&
     expected[0].type==='functional' && same(expected[0].argv.slice(1,3),['-m','pytest']) &&
-    contractsGate(expected[1])))return;
+    (contractsGate(expected[1]) || boundaryGate(expected[1]))))return;
   return {expected,suites};
 }
 
@@ -107,6 +108,11 @@ function derive(step,revision,authority) {
   if(!parent || revision.declarations[parent.id]!==declaration(parent) || step.verify!==parent.verify ||
      !bounded(parent.scope) || !within(step.scope,parent.scope))return;
   const indices=fullGroup(parent,step,revision,authority);
+  if(indices?.some(i=>boundaryGate(revision.catalog[i]))){
+    if(boundaryShape(step,parent,revision,indices))
+      return {child:step.id,parent:parent.id,declaration:hash(step),indices,boundaryParent:hash(parent)};
+    return;
+  }
   if(indices)return {child:step.id,parent:parent.id,declaration:hash(step),indices};
 }
 
@@ -140,7 +146,7 @@ export function nestedCandidates(current,revision,steps){
   const approved=approvedRows(current), authority=authorities(current,revision);
   const issued=nestedChildren(approved);
   return steps.filter(s=>!approved.has(s.id) && !current.results[s.id] && !issued.has(authority.parents.get(s.id)?.id))
-    .map(s=>nestedRow(s,revision,authority,approved)).filter(Boolean);
+    .map(s=>{const row=derive(s,revision,authority);return row?.boundaryParent ? row : nestedRow(s,revision,authority,approved);}).filter(Boolean);
 }
 
 function matchesRow(step,current,revision,authority,approved,children,{row,inherited}){
@@ -158,7 +164,7 @@ export function proposePrerequisites(current,revision) {
   if(current.revision>revision.revision)for(const step of Object.values(current.steps)) {
     if(current.results?.[step.id] || approved.has(step.id))continue;
     const row=derive(step,revision,authority);
-    if(row)rows.push(row);
+    if(row && !row.boundaryParent)rows.push(row);
   }
   return {rows,challenge:hash({context:context(current),rows})};
 }
@@ -185,13 +191,32 @@ export function approvedPrerequisiteName(current,candidate) {
   return [...approvedRows(current).values()].some(({row})=>row.indices.some((_,i)=>name(row.child,i)===candidate));
 }
 
+// The resumed original group gets the same immutable data authority. Validate
+// the child edge even when only its parent is being selected.
+export function boundaryParents(current,revision){
+  const parents=new Map();
+  if(!current.checkCatalog?.prerequisites?.some(r=>r.rows.some(row=>row.boundaryParent)))return parents;
+  const approved=approvedRows(current), authority=authorities(current,revision);
+  for(const {row,inherited,boundary} of approved.values()){
+    if(!row.boundaryParent)continue;
+    if(!inherited || !boundary || row.indices.some(i=>parents.has(i)) || !same(row,derive(current.steps[row.child],revision,authority)))
+      throw new Error('Registered boundary prerequisite no longer matches its original group');
+    const profile={...boundary,parent:row.parent,child:row.child};
+    for(const index of row.indices)parents.set(index,profile);
+  }
+  return parents;
+}
+
 function prerequisiteGroups(current,revision,steps,missing) {
-  if(!current.checkCatalog.prerequisiteHash && !current.checkCatalog.prerequisites)return [];
+  const budgetSplit=steps.some(step=>!Object.hasOwn(revision.declarations,step.id) && same(step.scope,['tests/module-shim-baseline.json']));
+  if(!budgetSplit && !current.checkCatalog.prerequisiteHash && !current.checkCatalog.prerequisites)return [];
   const approved=approvedRows(current), authority=authorities(current,revision), groups=[];
   const children=nestedChildren(approved);
   for(const step of steps) {
     const approvedChild=approved.get(step.id);
     if(!approvedChild){
+      if(budgetSplit && derive(step,revision,authority)?.boundaryParent)
+        missing.push({entry:{scope:step.scope},step:step.id,reason:`${step.id}: requires the failed parent's authenticated original boundary group and JSON budget delta`});
       if(!Object.hasOwn(revision.declarations,step.id) &&
          [...approved.values()].some(({row,inherited})=>inherited && current.steps[row.child]?.depends.includes(step.id)))
         missing.push({entry:{scope:step.scope},step:step.id,reason:`${step.id}: nested split requires a unique parent's authenticated refusal and complete original test group on owner continuation`});
@@ -205,7 +230,8 @@ function prerequisiteGroups(current,revision,steps,missing) {
     groups.push(row.indices.map((index,i)=>({expected:revision.pins[index],entry:{...revision.catalog[index],
       name:name(step.id,i),milestones:[step.id],scope:step.scope,...(inherited&&{inheritedPrerequisite:true}),
       ...(i===0 && children.has(step.id) && {requiredPytestNode:children.get(step.id).node}),
-      ...(revision.catalog[index].type==='artifact'&&{projectedScript:row.root??row.parent,contractPython:revision.pins[row.indices[0]].executable})}})));
+      ...(row.boundaryParent ? {boundary:{...approvedChild.boundary,parent:row.parent,child:row.child}} :
+        revision.catalog[index].type==='artifact' && {projectedScript:row.root??row.parent,contractPython:revision.pins[row.indices[0]].executable})}})));
   }
   return groups;
 }
