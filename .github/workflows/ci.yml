@@ -52,7 +52,7 @@ jobs:
             "$gate" "$contract" | tee -a "$RUNNER_TEMP/performance.jsonl"
           done
       - name: Performance diagnostics
-        run: plugins/deadlion/skills/performance/scripts/dl-analyze --all --deep --json
+        run: python tests/ci_performance_diagnostics.py
       - name: export-skills
         run: sh tests/test_export_skills.sh
       # The npm package ships the real binary as a per-platform optional
