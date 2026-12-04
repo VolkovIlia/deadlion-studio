@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.34] - 2026-12-04
+
+- Isolated pytest can run the real DTO generator and Ruff for a delegated contracts check without exposing the host environment. An owner can continue a nested test-only repair with the original pytest and contracts commands; the parent still needs fresh evidence.
+
 ## [4.6.33] - 2026-12-04
 
 - A delegated campaign can schedule a test-only repair of a deferred codegen milestone without a new operator command when the recorded refusal and the original pytest and contracts checks match. A preview no longer reports an ungranted prerequisite as already delegated.
@@ -331,7 +335,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.33...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.34...HEAD
+[4.6.34]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.34
 [4.6.33]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.33
 [4.6.32]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.32
 [4.6.31]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.31
