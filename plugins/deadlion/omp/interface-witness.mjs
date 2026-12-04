@@ -127,7 +127,7 @@ async function npmScript(pin,tree,base){
   return scripts.test;
 }
 
-async function npmFiles(entry,pin,tree,component){
+export async function npmFiles(entry,pin,tree,component){
   const paths=npmSelectors(entry,component);
   if(await npmScript(pin,tree,component)==='vitest run')assertVitestTargets(tree,component,paths);
   return paths.map(p=>join(component,p));

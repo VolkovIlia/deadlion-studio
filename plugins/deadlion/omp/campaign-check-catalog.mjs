@@ -6,7 +6,7 @@ import {digest,read,snapshot,validatePolicy} from './evidence.mjs';
 import {freezeSuites,invariantFile,invariantPin} from './catalog-invariants.mjs';
 import {validateArtifactTargets} from './catalog-artifacts.mjs';
 import {approvedPrerequisiteName,declaration,proposePrerequisites,recordPrerequisites,selectPrerequisites} from './catalog-prerequisites.mjs';
-import {witnessProjections} from './interface-witness.mjs';
+import {npmFiles,witnessProjections} from './interface-witness.mjs';
 import {verifyToolInputs} from './gate.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
@@ -203,6 +203,11 @@ export async function bindCatalogInvariant(current,entry,tree){
 async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts) {
   await validateArtifactTargets(entry,current,tree,requireArtifacts);
   if(!same(await pin(entry,current.root,tree,cache),expected))throw new Error('approved input changed');
+  if(entry.inheritedPrerequisite && entry.argv[0]==='npm'){
+    const base=join(entry.cwd??'.',entry.argv[1]==='--prefix'?entry.argv[2]:'.');
+    const targets=await npmFiles(entry,expected,tree,base);
+    await validateArtifactTargets({...entry,type:'artifact',scope:targets},current,tree,requireArtifacts);
+  }
   return {...entry,campaignCatalog:true,catalogInputs:Object.keys(expected.files),
     ...(entry.type==='functional' && {requireTestCount:'catalog'})};
 }

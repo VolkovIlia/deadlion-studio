@@ -1,3 +1,4 @@
+import {inheritReady} from "./auto-prerequisite.mjs";
 import { join } from "node:path";
 import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { reconsiderDeferredLocked } from "./deferred-inputs.mjs";
@@ -188,8 +189,7 @@ async function released(ctx, current, directory, input, authorized, signal, reco
   if (current.status === "COMPLETED") return stop("completed", "Campaign has recorded its final comparison.", "/deadlion refactor report");
   if (current.status !== "ACTIVE") return stop("waiting", "Campaign is " + current.status,
     current.status === "PAUSED" ? "/deadlion refactor resume" : status);
-  if (reconsider && authorized) await reconsiderDeferredLocked(current, directory, current.root, signal, checkout.tree);
-  const ready = readyMilestones(current);
+  const ready = await readyForHandoff(ctx,current,directory,checkout.tree,reconsider && authorized,signal);
   const proof = await campaignPreflight(current, directory, ready, checkout.tree, signal);
   const first = proof.eligible[0];
   if (!first && proof.missing.length)
@@ -200,6 +200,20 @@ async function released(ctx, current, directory, input, authorized, signal, reco
   if (!authorized) return { ...stop("waiting", "This session has no authorization to run the campaign.", run), milestone: first?.id };
   if (input?.refactorFinal) return validateFinal(ctx, current, input, finished);
   return first ? { kind: "ready", milestone: first.id } : { kind: "final" };
+}
+
+async function readyForHandoff(ctx,current,directory,tree,advance,signal) {
+  if (!advance) return readyMilestones(current);
+  const owner = canDerive(ctx,current);
+  await reconsiderDeferredLocked(current,directory,current.root,signal,tree,{acceptedPrerequisites:owner});
+  const ready = readyMilestones(current);
+  if (owner) await inheritReady(current,directory,ready,tree,signal);
+  return ready;
+}
+
+function canDerive(ctx,current) {
+  return ctx.agent?.kind === "main" && current.selection?.session === ctx.sessionManager?.getSessionId() &&
+    ["run","campaign"].includes(current.selection?.kind) && !!current.checkCatalog && !exhausted(current.execution??{});
 }
 
 async function validateFinal(ctx, current, task, finished) {

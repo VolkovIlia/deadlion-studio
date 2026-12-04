@@ -35,7 +35,7 @@ function approvedRows(current) {
       throw new Error('Campaign prerequisite approval fingerprint changed');
     for(const row of record.rows) {
       if(rows.has(row.child))throw new Error('Duplicate campaign prerequisite approval: '+row.child);
-      rows.set(row.child,row);
+      rows.set(row.child,{row,inherited:c.kind==='inherited'});
     }
     previous=record.challenge;
   }
@@ -118,22 +118,32 @@ export function recordPrerequisites(current,proposal,expected,token) {
   grant.prerequisiteHash=record.challenge;
 }
 
+// Distinct audit origin: do not re-label controller derivation as owner approval.
+export function recordInherited(current,row,origin){
+  const grant=current.checkCatalog, rows=[row];
+  const ctx={...context(current),kind:'inherited',origin};
+  const challenge=hash({context:ctx,rows});
+  grant.prerequisites=[...grant.prerequisites??[],{context:ctx,rows,challenge}];
+  grant.prerequisiteHash=challenge;
+}
+
 export function approvedPrerequisiteName(current,candidate) {
-  return [...approvedRows(current).values()].some(row=>row.indices.some((_,i)=>name(row.child,i)===candidate));
+  return [...approvedRows(current).values()].some(({row})=>row.indices.some((_,i)=>name(row.child,i)===candidate));
 }
 
 function prerequisiteGroups(current,revision,steps,missing) {
   if(!current.checkCatalog.prerequisiteHash && !current.checkCatalog.prerequisites)return [];
   const approved=approvedRows(current), authority=authorities(current,revision), groups=[];
   for(const step of steps) {
-    const row=approved.get(step.id);
-    if(!row)continue;
+    const approvedChild=approved.get(step.id);
+    if(!approvedChild)continue;
+    const {row,inherited}=approvedChild;
     if(!same(row,derive(current.steps[step.id],revision,authority)) || hash(step)!==row.declaration) {
       missing.push({entry:{scope:step.scope},step:step.id,reason:step.id+': registered prerequisite approval no longer matches'});
       continue;
     }
     groups.push(row.indices.map((index,i)=>({expected:revision.pins[index],entry:{...revision.catalog[index],
-      name:name(step.id,i),milestones:[step.id],scope:step.scope}})));
+      name:name(step.id,i),milestones:[step.id],scope:step.scope,...(inherited&&{inheritedPrerequisite:true})}})));
   }
   return groups;
 }

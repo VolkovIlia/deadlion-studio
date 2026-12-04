@@ -651,7 +651,7 @@ export function neededInMilestone(task, check, area) {
 export function bindTestEvidence(check, step, task) {
   // Quiet project defaults can suppress the console summary despite complete native phase records.
   const revision = check.testRevision;
-  const count = step.interfaceWitness && basename(step.argv[0]) === "npm" ? "interface" :
+  const count = (step.interfaceWitness || step.inheritedPrerequisite) && basename(step.argv[0]) === "npm" ? "interface" :
     step.requireTestCount ?? Boolean(step.expectedSkipped || step.verifiesSkipped);
   const stats = check.execution ?? (revision ? {source:"pytest phase report",passed:revision.green.executed,incomplete:false,
     passedNames:[...revision.original.nodes,...revision.green.nodes]} : testResult(step.argv, check.data.stdout + "\n" + check.data.stderr,

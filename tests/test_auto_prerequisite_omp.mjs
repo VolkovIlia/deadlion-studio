@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {dirname,join} from 'node:path';
+import test from 'node:test';
+import {openTask,persist,read,save} from '../plugins/deadlion/omp/evidence.mjs';
+import {startRefactor,createBoundMilestone,completeMilestone,finalRefactorTask} from '../plugins/deadlion/omp/refactor.mjs';
+import {activeRefactor,activateMilestone,state} from '../plugins/deadlion/omp/refactor-state.mjs';
+import {automateCampaign} from '../plugins/deadlion/omp/campaign-automation.mjs';
+import {adoptTechnicalPlan} from '../plugins/deadlion/omp/refactor-plan.mjs';
+import {classifyCampaign} from '../plugins/deadlion/omp/campaign-replay.mjs';
+import {recoveryDecision} from '../plugins/deadlion/omp/recovery.mjs';
+import {verify} from '../plugins/deadlion/omp/gate.mjs';
+
+const file='ui/tests/groups.test.cjs', source='ui/groups.cjs';
+const command='npm --prefix ui test -- tests/groups.test.cjs';
+const stage=(id,scope,deps,verify=command)=>`### ${id}: Implement ${id}\nFiles: ${scope}\nChange: Work on ${id}\nTest: Group dates\nVerify: ${verify}\nDepends: ${deps}\n\n`;
+const plan=dep=>'Status: active\n\n'+stage('T92',`${source}, ${file}`,dep);
+async function fixture(t){
+  const home=await mkdtemp(join(tmpdir(),'dl-auto-prereq-')),root=join(home,'project');
+  const previous={XDG_STATE_HOME:process.env.XDG_STATE_HOME,DL_ENGINEERING_POLICY:process.env.DL_ENGINEERING_POLICY,NODE_TEST_CONTEXT:process.env.NODE_TEST_CONTEXT};
+  process.env.XDG_STATE_HOME=join(home,'state');process.env.DL_ENGINEERING_POLICY=join(home,'policy.json');delete process.env.NODE_TEST_CONTEXT;
+  t.after(async()=>{for(const [k,v]of Object.entries(previous))if(v===undefined)delete process.env[k];else process.env[k]=v;await rm(home,{recursive:true,force:true});});
+  const write=async(p,text)=>{await mkdir(dirname(join(root,p)),{recursive:true});return writeFile(join(root,p),text);};
+  await writeFile(process.env.DL_ENGINEERING_POLICY,'{}');await write('plan.md',plan('—'));
+  await write('ui/package.json','{"scripts":{"test":"node --test"}}');await write(source,'module.exports=42;\n');
+  const git=(...args)=>execFileSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=t@example.invalid',...args]);
+  git('init','-q');git('add','.');git('commit','-qm','frozen parent without test file');
+  const ctx={cwd:root,agent:{kind:'main'},sessionManager:{getSessionId:()=>'owner'}};
+  await startRefactor(ctx,'plan.md',await openTask(ctx,'Implement grouped dates'));
+  await automateCampaign(ctx,{delegate:true});const {directory,current}=await activeRefactor(root);
+  const task=await createBoundMilestone(ctx,'Implement T92','T92',true);await activateMilestone(ctx,task);
+  task.last=await verify(task,undefined,Infinity);assert.notEqual(task.last.status,'PASS');task.receipts.push(task.last.receipt);
+  recoveryDecision(task,task.last);await persist(task);
+  await adoptTechnicalPlan(task,plan('T120')+stage('T120',file,'—'),'First characterize the missing calendar test',ctx);
+  return {root,write,ctx,directory,task,ref:{directory,campaign:current.id}};
+}
+
+test('owner advance schedules a narrowed technical substep without digest and requires fresh child, parent and final checks',async t=>{
+  const f=await fixture(t), path=state(f.directory), before=await readFile(path), original=JSON.parse(before);
+  const classify=(ctx=f.ctx,reconsider=true)=>classifyCampaign(ctx,f.ref,undefined,{reconsider});
+  assert.equal((await classify(f.ctx,false)).kind,'waiting');
+  assert.equal((await classify({...f.ctx,sessionManager:{getSessionId:()=>'other'}})).kind,'waiting');
+  assert.equal((await classify({...f.ctx,agent:{kind:'sub'}})).kind,'waiting');
+  await f.write(f.task.refactor.step.scope[0],'changed\n');assert.equal((await classify()).kind,'diverged');await f.write(source,'module.exports=42;\n');
+  assert.deepEqual(await readFile(path),before);
+  const receipt=f.task.last.receipt, sealed=await readFile(receipt);
+  await writeFile(receipt,'{}\n');assert.equal((await classify()).kind,'waiting');await writeFile(receipt,sealed);
+  assert.deepEqual(await readFile(path),before);
+  const handoff=await classify();assert.equal(handoff.kind,'ready',JSON.stringify(handoff));assert.equal(handoff.milestone,'T120');
+  const issued=await read(path);assert.deepEqual(issued.results,original.results);assert.equal(issued.checkpoint,original.checkpoint);
+  assert.deepEqual(issued.checkCatalog.revision,original.checkCatalog.revision);assert.equal(issued.checkCatalog.prerequisites.at(-1).context.kind,'inherited');
+  await classify();assert.deepEqual(await read(path),issued);
+  const child=await createBoundMilestone(f.ctx,'Implement T120','T120',true,undefined,handoff);await activateMilestone(f.ctx,child);
+  const suite="const test=require('node:test'),assert=require('node:assert/strict');\ntest('groups',()=>assert.equal(require('../groups.cjs'),42));\n";
+  await f.write(file,suite.replace(',42)',',43)'));assert.notEqual((await verify(child,undefined,Infinity)).status,'PASS');
+  await f.write(file,suite);const checked=await verify(child,undefined,Infinity);assert.equal(checked.status,'PASS',JSON.stringify(checked.failures));await completeMilestone(child,checked);
+  const parent=await createBoundMilestone(f.ctx,'Continue T92','T92',true);await activateMilestone(f.ctx,parent);await f.write(source,'module.exports=6*7;\n');
+  const done=await verify(parent,undefined,Infinity);assert.equal(done.status,'PASS',JSON.stringify(done.failures));await completeMilestone(parent,done);
+  const last=await verify(await finalRefactorTask(f.ctx),undefined,Infinity);assert.equal(last.status,'PASS',JSON.stringify(last.failures));
+  const e=await read(last.receipt);for(const id of ['T92','T120'])assert.ok(e.checks.some(c=>c.name==='plan: '+id+' Verify 1' && c.executed));
+});

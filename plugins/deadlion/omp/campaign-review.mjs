@@ -10,7 +10,7 @@ import {state} from './refactor-state.mjs';
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
-async function checkedTree(current,dir,task,signal){
+export async function checkedTree(current,dir,task,signal){
   const global=await read(join(dir,'global.json'));
   if(hash(global.baseline)!==current.baseline || global.source!==current.baseline)throw new Error('Original campaign baseline changed');
   if(task.policyFile && digest(await readFile(task.policyFile))!==task.policyHash)throw new Error('Original operator policy changed');

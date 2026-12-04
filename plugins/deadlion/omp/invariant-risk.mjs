@@ -43,12 +43,12 @@ async function rustSummaries(task, paths, options) {
   }
 }
 
-const commentInventory = fileURLToPath(new URL("./invariant_comments.py", import.meta.url));
+const proseInventory = fileURLToPath(new URL("./invariant_comments.py", import.meta.url));
 const capture = promisify(execFile);
 const inventoryBytes = 8 * 1024 * 1024;
 
-async function pythonCommentRows(candidates, options) {
-  const args = ["-I", "-S", commentInventory];
+async function pythonProseSpans(candidates, options) {
+  const args = ["-I", "-S", proseInventory];
   const { signal, timeout } = options;
   let bytesLeft = inventoryBytes;
   for (const file of candidates) {
@@ -65,6 +65,22 @@ async function pythonCommentRows(candidates, options) {
     signal?.throwIfAborted();
     return undefined; // No inventory is not evidence that a raw match is harmless.
   }
+}
+
+function withoutProse(text, spans) {
+  const lines = text.split(/\r\n?|\n/);
+  for (const [first, begin, last, end] of spans) {
+    const prefix = lines[first].slice(0, begin) + " ";
+    const suffix = lines[last].slice(end);
+    if (first === last) {
+      lines[first] = prefix + suffix;
+    } else {
+      lines[first] = prefix;
+      lines.fill("", first + 1, last);
+      lines[last] = suffix;
+    }
+  }
+  return lines.join("\n");
 }
 
 function triggered(item, path, text) {
@@ -86,6 +102,18 @@ function scanInvariantText(entries, rows) {
       evidence: local ? "heuristic" : "cross-file" });
   }
   return risk;
+}
+
+async function excludePythonProse(entries, options, remaining) {
+  const candidates = entries.filter(file => file.path.endsWith(".py") && /[#'"]/.test(file.text));
+  if (!candidates.length) return false;
+  const spans = await pythonProseSpans(candidates, {...options, timeout:remaining()});
+  remaining();
+  if (!spans?.some(locations => locations.length)) return false;
+  for (const [i, locations] of spans.entries()) {
+    if (locations.length) candidates[i].text = withoutProse(candidates[i].text, locations);
+  }
+  return true;
 }
 
 // Stateful and loss-sensitive changes need targeted invariant evidence, not just
@@ -115,16 +143,8 @@ export async function invariantRisk(task, paths, options = {}, { declarationsOnl
   const raw = scanInvariantText(entries, rows);
   remaining();
   if (!raw.length) return raw;
-  const candidates = entries.filter(file => file.path.endsWith(".py") && file.text.includes("#"));
-  if (!candidates.length) return raw;
-  const comments = await pythonCommentRows(candidates, {...options, timeout:remaining()});
+  if (!await excludePythonProse(entries, options, remaining)) return raw;
+  const risk = scanInvariantText(entries, rows);
   remaining();
-  if (!comments?.some(locations => locations.length)) return raw;
-  for (const [i, locations] of comments.entries()) {
-    if (!locations.length) continue;
-    const entry = candidates[i], lines = entry.text.split(/\r\n?|\n/);
-    for (const [line, column] of locations) lines[line] = lines[line].slice(0, column);
-    entry.text = lines.join("\n");
-  }
-  return scanInvariantText(entries, rows);
+  return risk;
 }

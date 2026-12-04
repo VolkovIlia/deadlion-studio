@@ -54,11 +54,49 @@ test('cross-file evidence must come from outside Python comments', async t => {
   await check(t, source, [loss('event.py', 'cross-file')]);
 });
 
+test('T45: losing score weight and restoring settings in docstrings are not loss handling', async t => {
+  const score = 'def score():\n    """When a signal is lost, its score weight is lost too."""\n    return 1\n';
+  const settings = 'async def reset(): "restore the default settings"\n';
+  await check(t, {'score.py': score, 'settings.py': settings}, []);
+  await check(t, {'score.py': score, 'settings.py': 'def restore(): pass\n'}, []);
+  await check(t, {'score.py': 'lost = True\n', 'settings.py': settings}, []);
+  await check(t, {'score.py': 'lost = True\n', 'settings.py': 'def restore(): pass\n'},
+    [loss('score.py', 'cross-file')]);
+});
+
+test('ignore only docstrings in their declaring scope, including CRLF and Unicode columns', async t => {
+  const nested = [
+    '("lost"  # module documentation', ' " events")',
+    'class 𐐀𐐀𐐀𐐀: "lost"; restore()',
+    'def outer():', '    ("lost" " weight")',
+    '    class Inner:', '        """lost', '        weight"""',
+    '        async def measure(self): r"lost"; restore()',
+  ].join('\r\n');
+  await check(t, {'nested.py': nested}, []);
+  await check(t, {
+    'handler.py': 'def on_lost(): """help\ntext""";restore()  # retained handler\n',
+    'suffix.py': 'class 𐐀𐐀𐐀𐐀: "guide";lost=restore()\r\n',
+  }, [loss('handler.py'), loss('suffix.py')]);
+});
+
+test('non-docstring expressions and runtime literals remain loss evidence', async t => {
+  const files = {
+    'call.py': 'restore("""lost\nweight""")\n',
+    'later.py': 'def restore(): pass; "lost"\n',
+    'conditional.py': 'if restore():\n    "lost"\n',
+    'formatted.py': 'def restore(): f"lost {event}"\n',
+    'bytes.py': 'def restore(): b"lost"\n',
+  };
+  await check(t, files, Object.keys(files).map(path => loss(path)));
+});
+
 test('malformed Python retains its raw risk without contaminating valid files', async t => {
   await check(t, {
     'broken.py': 'def worker(queue)\n    pass  # lost event\n',
+    'broken_doc.py': '"lost"\nif restore(:\n',
+    'broken_scope.py': '"lost"\nreturn restore()\n',
     'calendar.py': `queue = []  ${comment}\n`,
-  }, [loss('broken.py')]);
+  }, [loss('broken.py'), loss('broken_doc.py'), loss('broken_scope.py')]);
 });
 
 test('mixed-language scan preserves Rust evidence', async t => {
@@ -70,7 +108,7 @@ test('mixed-language scan preserves Rust evidence', async t => {
 
 test('tokenization does not run source, project Python, or project imports', async t => {
   const marker = "open('executed', 'w').close()\n";
-  const root = await checkout(t, {'source.py': marker + `queue = []  ${comment}\n`,
+  const root = await checkout(t, {'source.py': '"lost"\n' + marker + 'queue = []\n',
     'tokenize.py': marker, 'sitecustomize.py': marker, 'python3': '#!/bin/sh\ntouch executed\nexit 1\n'});
   await chmod(join(root, 'python3'), 0o755);
   const gate = new URL('../plugins/deadlion/omp/gate.mjs', import.meta.url);
@@ -86,8 +124,9 @@ test('tokenization does not run source, project Python, or project imports', asy
 });
 
 test('risk-free Python needs no subprocess; scanning a risky scope needs at most one', async t => {
-  const files = Object.fromEntries(Array.from({length: 12}, (_, i) => [`scope${i}.py`, `queue = []  ${comment}\n`]));
-  const root = await checkout(t, {...files, 'safe.py': 'name = 1  # safe\n'});
+  const files = Object.fromEntries(Array.from({length: 12}, (_, i) => [`scope${i}.py`,
+    i % 2 ? `queue = []  ${comment}\n` : '"lost"\nqueue = []\n']));
+  const root = await checkout(t, {...files, 'safe.py': '"documentation"\nname = 1  # safe\n'});
   const spawns = channel('child_process');
   let count = 0;
   const countSpawn = () => { count++; };
@@ -101,16 +140,27 @@ test('risk-free Python needs no subprocess; scanning a risky scope needs at most
 });
 
 test('interrupted or exhausted scans cannot return a clean verdict', async t => {
-  const root = await checkout(t, {'worker.py': `queue = []  ${comment}\n`});
+  const root = await checkout(t, {'worker.py': '"lost"\nqueue = []\n'});
   for (const options of [{signal: AbortSignal.abort()}, {timeout: 0}]) {
     await assert.rejects(invariantRisk({root}, ['worker.py'], options), /abort|cancel|budget|timeout/i);
   }
 });
 
-test('the optional comment pass retains raw risk when its aggregate source budget is exceeded', async t => {
-  const body = `#${'é'.repeat(128 * 1024)}\nqueue = []  ${comment}\n`;
-  const root = await checkout(t, {'first.py': body});
+test('aborting the active Python inventory cannot suppress raw risk', async t => {
+  const root = await checkout(t, {'worker.py': '"lost"\nqueue = []\n'});
+  const controller = new AbortController();
+  const spawns = channel('child_process');
+  const abort = () => queueMicrotask(() => controller.abort());
+  spawns.subscribe(abort);
+  t.after(() => spawns.unsubscribe(abort));
+  await assert.rejects(invariantRisk({root}, ['worker.py'], {signal: controller.signal}), {name: 'AbortError'});
+});
+
+test('the optional prose pass retains raw risk when its aggregate source budget is exceeded', async t => {
+  const padding = 'é'.repeat(128 * 1024);
+  const root = await checkout(t, {'doc.py': `"lost ${padding}"\nqueue = []\n`,
+    'comment.py': `#${padding}\nqueue = []  ${comment}\n`});
   const paths = Array.from({length: 32}, (_, i) => `worker${i}.py`);
-  for (const path of paths) await link(join(root, 'first.py'), join(root, path));
+  for (const [i, path] of paths.entries()) await link(join(root, i % 2 ? 'doc.py' : 'comment.py'), join(root, path));
   assert.deepEqual(await invariantRisk({root}, paths), paths.map(path => loss(path)));
 });
