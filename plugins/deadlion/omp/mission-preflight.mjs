@@ -159,7 +159,7 @@ function campaignAction(current,proof,candidates) {
   }
   const declarations=current.checkCatalog.revision.declarations;
   const added=candidates.filter(step=>!eligible.has(step.id) && !Object.hasOwn(declarations,step.id)).map(step=>step.id);
-  if (added.length) next.push(added.join(', ')+' not named in the original grant. On owner continuation, a technical substep may inherit its failed parent’s exact pinned native checks inside a narrower scope. Other selections require review with deadlion_verify action=plan_checks.');
+  if (added.length) next.push(added.join(', ')+' not named in the original grant. On owner continuation at the clean checkpoint, a technical substep may inherit its failed parent’s exact pinned native checks inside a narrower scope. A same-module test split needs authenticated parent evidence and the entire original pytest and contracts group. Review unsupported selections with deadlion_verify action=plan_checks.');
   if (proof.bindable) {
     const ids=new Set(proof.bindable.map(row=>row.milestone));
     next.push('Delegated invariant scope: '+[...ids].join(', ')+'.',bindingAdvice);

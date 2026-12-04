@@ -7,6 +7,7 @@ import {planSource} from './refactor-plan.mjs';
 import {saveDurable} from './candidate-bundle.mjs';
 import {readyMilestones,state} from './refactor-state.mjs';
 import {campaignPreflight} from './mission-preflight.mjs';
+import {nestedCandidates} from './catalog-prerequisites.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -44,8 +45,10 @@ async function review(current,tree,prerequisites,request){
 
 function unavailablePrerequisites(current){
   const grant=current.checkCatalog, approved=new Set((grant.prerequisites??[]).flatMap(p=>p.rows.map(r=>r.child)));
-  return readyMilestones(current).filter(s=>!Object.hasOwn(grant.revision.declarations,s.id) && !approved.has(s.id))
-    .map(s=>`${s.id}: no complete original pinned check group matches this prerequisite's parent, scope and Verify: ${s.verify}`);
+  const ready=readyMilestones(current), nested=new Map(nestedCandidates(current,grant.revision,ready).map(r=>[r.child,r.parent]));
+  return ready.filter(s=>!Object.hasOwn(grant.revision.declarations,s.id) && !approved.has(s.id))
+    .map(s=>nested.has(s.id) ? `${s.id}: continue the owning run at the clean checkpoint to authenticate ${nested.get(s.id)}'s refusal and inherit its entire original group; no review digest is required.` :
+      `${s.id}: no complete original pinned check group matches this prerequisite's parent, scope and Verify: ${s.verify}`);
 }
 
 async function existingDelegation(current,dir,tree,signal){
@@ -56,7 +59,8 @@ async function existingDelegation(current,dir,tree,signal){
     next:'Continue eligible work. For remaining scopes, review the reported pinned inputs and obligations; do not substitute a command.'};
   if(!ready.length && Object.keys(current.steps).some(id=>!current.results[id]))return {...identity,status:'NOT VERIFIED',
     next:'No milestone is ready. Inspect /deadlion refactor status for deferred work or unmet dependencies.'};
-  return {...identity,status:'ALREADY DELEGATED',next:'Continue.'};
+  return {...identity,status:'ALREADY DELEGATED',eligible:proof.eligible.map(s=>s.id),
+    next:'Continue the owning run; fresh verification is required.'};
 }
 
 async function savedRequest(pending,approval){
@@ -82,7 +86,7 @@ export async function reviewDelegation(current,dir,task,{approval,request},signa
   if(!approval && !request && !prerequisites.rows.length){
     const missing=unavailablePrerequisites(current);
     if(missing.length)return {campaign:current.id,revision:current.revision,status:'NOT VERIFIED',missing,
-      next:'No partial grant was issued. Restore an exact supported parent group, or have the operator independently authorize the missing verification.'};
+      next:'Follow the milestone-specific guidance. No partial grant was issued; unsupported verifiers require independent operator approval.'};
   }
   let proposed;
   try {

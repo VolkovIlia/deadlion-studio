@@ -1,3 +1,4 @@
 pytest
+pytest-xdist
 lizard
 ruff==0.15.4

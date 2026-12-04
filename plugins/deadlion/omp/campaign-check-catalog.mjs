@@ -11,6 +11,7 @@ import {verifyToolInputs} from './gate.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
 import {projectedScriptInputs} from './prerequisite-contracts.mjs';
+import {qualifyCodegenGroups} from './pytest-codegen-group.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -270,6 +271,7 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
     const select=(entry,pin)=>selectedCheck(current,entry,pin,tree,cache,requireArtifacts);
     await selectPrerequisites(current,revision,steps,{checks,missing},select);
     await selectWitnesses(current,steps,tree,checks,missing,select);
+    missing.push(...await qualifyCodegenGroups(checks,revision));
   }
   return {checks,missing};
 }

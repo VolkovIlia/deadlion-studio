@@ -1,5 +1,7 @@
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import { checkExecutable } from './contracts-command.mjs';
+import { codegenMounts } from './pytest-codegen-tools.mjs';
 
 const systemPaths = ['/usr/bin', '/usr/lib', '/usr/lib64', '/lib', '/lib64', '/bin', '/usr/share/zoneinfo'];
 const ro = (src, dst) => ['--ro-bind', src, dst];
@@ -9,9 +11,20 @@ async function optional(operation) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-async function systemMounts() {
+async function systemMounts(codegen, executable) {
   const mounts = [];
+  if (codegen) {
+    // No system-installed generator, formatter or ambient utility search for
+    // this profile. The frozen shell script needs only these POSIX utilities.
+    for (const name of ['bash','sh','mkdir','mktemp','rm','basename','find','sed','prlimit']) {
+      const path = '/usr/bin/'+name;
+      mounts.push(...ro(await realpath(path),path));
+    }
+    if (dirname(executable) === '/usr/bin') mounts.push(...ro(executable,executable));
+    mounts.push('--symlink','/usr/bin','/bin');
+  }
   for (const path of systemPaths) {
+    if (codegen && (path === '/usr/bin' || path === '/bin')) continue;
     const target = await optional(realpath(path));
     if (!target) continue;
     if (path !== target && systemPaths.includes(target)) mounts.push('--symlink', target, path);
@@ -44,12 +57,22 @@ async function baseRuntime(executable) {
   return { executable: target, name, mounts };
 }
 
-export async function pythonRuntime(python, scratch) {
+async function checkCodegenVenv(pin,python,prefix,config) {
+  const cfg = join(prefix,'pyvenv.cfg');
+  if (pin.path !== python || prefix !== dirname(dirname(python)) || dirname(pin.real) === join(prefix,'bin') ||
+      await realpath(cfg) !== cfg || !/^include-system-site-packages\s*=\s*false\s*$/im.test(config ?? '') ||
+      /^include-system-site-packages\s*=\s*true\s*$/im.test(config))
+    throw new Error('Codegen needs the original pinned, isolated Python venv');
+  await checkExecutable(pin);
+}
+
+export async function pythonRuntime(python, scratch, codegenPython) {
   if (!isAbsolute(python)) throw new Error('Expected an absolute pinned Python executable');
   const prefix = await realpath(dirname(dirname(python)));
   const cfg = join(prefix, 'pyvenv.cfg');
   const config = await optional(readFile(cfg, 'utf8'));
-  const pinned = await realpath(python);
+  if (codegenPython) await checkCodegenVenv(codegenPython,python,prefix,config);
+  const pinned = codegenPython?.real ?? await realpath(python);
   let base = pinned;
   // A venv created with --copies contains a real binary; its stdlib still
   // belongs to the installation named in pyvenv.cfg, not the venv itself.
@@ -61,7 +84,7 @@ export async function pythonRuntime(python, scratch) {
     base = await realpath(join(home, 'python' + version));
   }
   const runtime = await baseRuntime(base);
-  const mounts = [...await systemMounts(), ...runtime.mounts];
+  const mounts = [...await systemMounts(codegenPython, runtime.executable), ...runtime.mounts];
   if (config === undefined) return { executable: runtime.executable, mounts };
   const stdlib = join(prefix, 'lib', runtime.name, 'site-packages');
   mounts.push(...await runtimeDirectory(stdlib, `/venv/lib/${runtime.name}/site-packages`));
@@ -72,5 +95,6 @@ export async function pythonRuntime(python, scratch) {
   if (pinned === base) mounts.push('--symlink', runtime.executable, '/venv/bin/python');
   else mounts.push(...ro(pinned, '/venv/bin/python'));
   for (const name of ['python3', runtime.name]) mounts.push('--symlink', 'python', '/venv/bin/' + name);
+  if (codegenPython) mounts.push(...await codegenMounts(python,stdlib,`/venv/lib/${runtime.name}/site-packages`,scratch));
   return { executable: '/venv/bin/python', mounts };
 }

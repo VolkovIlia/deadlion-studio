@@ -15,7 +15,7 @@ export function frozenTestGroup(current,row,tree) {
   if(row.indices.length!==2 || !contractsGate(revision.catalog[last]))return;
   const check=revision.catalog[first], argv=check.argv, scope=current.steps[row.child].scope;
   if(scope.length!==1 || !same(argv.slice(1,5),['-m','pytest','-n0','-q']))return;
-  const files=argv.slice(5), suite=revision.invariantSuites.find(s=>s.cwd==='.' && s.scopes[row.parent] &&
+  const files=argv.slice(5), suite=revision.invariantSuites.find(s=>s.cwd==='.' && s.scopes[row.root??row.parent] &&
     s.argvPrefix[0]===argv[0] && same(s.executable,revision.pins[first].executable));
   return suite && files.includes(scope[0]) && files.some(p=>p!==scope[0]) && files.every(p=>modulePath.test(p) &&
     (suite.files[p]?.[0]&0o170000)===0o100000 && same(tree.files[p]?.[1],suite.files[p]));

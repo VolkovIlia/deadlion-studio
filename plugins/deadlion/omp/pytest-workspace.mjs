@@ -34,7 +34,7 @@ async function inputs(frozen,{current,newTests,production},work,paths){
 
 // The ordinary candidate and all differential variants share the same offline,
 // hash-checked view; the latter alone need checkpoint bytes and substitutions.
-async function withWorkspace({task,current,python,options},paths,action){
+async function withWorkspace({task,current,python,options,codegenPython},paths,action){
   const cache=resolve(process.env.XDG_CACHE_HOME || join(homedir(),'.cache'),'deadlion','scratch'), rel=relative(task.root,cache);
   if(!rel.startsWith('..'+sep) && rel!=='..')throw new Error('Capsule scratch must be outside the working checkout');
   return withScratch(async scratch=>{
@@ -45,7 +45,7 @@ async function withWorkspace({task,current,python,options},paths,action){
     if(copied.code!==0)throw new Error('Cannot freeze regression workspace: '+copied.stderr.slice(-1000));
     const images=await testImages(work);
     const executePytest=args=>withTestServices(images,work,options,services=>
-      runPytestCapsule({root:work,python,args,options:{...options(),scratch},services}));
+      runPytestCapsule({root:work,python,args,options:{...options(),scratch},services,codegenPython}));
     return action(work,executePytest);
   },cache);
 }

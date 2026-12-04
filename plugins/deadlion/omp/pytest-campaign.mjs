@@ -62,7 +62,8 @@ async function regressionCheck(task,step,ctx,spec,python,options){
      !spec.newTests.every(p=>step.scope.includes(p) && (task.refactorFinal || task.refactor.step.scope.includes(p))) ||
      !spec.production.length || !spec.production.every(p=>trialProduction(step,task,p)))
     throw new Error('Differential proof needs an explicit pytest target and scoped frozen production inputs');
-  const result=await withPytestTrials({...spec,witnessTestPins:step.witnessTestPins,task,python,options}, inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
+  const result=await withPytestTrials({...spec,witnessTestPins:step.witnessTestPins,codegenPython:step.codegenPython,task,python,options},
+    inputs=>provePytestRevision({step,tests:spec.tests,...inputs}));
   const {status,data,reason,failureKind,phase,...trials}=result;
   const prior=ctx.final?.get(name);
   if(prior && status==='PASS'){
@@ -93,7 +94,7 @@ export async function campaignPytestCheck(task,step,current,ctx,options){
     checkWitnessPins(step,current,spec);
     if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
     const paths=Object.keys(current.files).filter(p=>!current.files[p][0] && step.scope.some(s=>contains(s,p)));
-    const result=await runCandidatePytest({task,current,python,options},paths,step.argv.slice(3));
+    const result=await runCandidatePytest({task,current,python,options,codegenPython:step.codegenPython},paths,step.argv.slice(3));
     return {name,executed:true,...candidateEvidence(result,step)};
   } catch(error){
     if(options().signal?.aborted)throw error;

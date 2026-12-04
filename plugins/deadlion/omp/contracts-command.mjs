@@ -6,7 +6,7 @@ import {withScratch} from './scratch.mjs';
 
 export const scriptFingerprint=identities=>digest(JSON.stringify(identities));
 
-async function checkExecutable(pin){
+export async function checkExecutable(pin){
   const s=await stat(pin.path,{bigint:true});
   if(!s.isFile() || await realpath(pin.path)!==pin.real ||
       JSON.stringify([s.dev,s.ino,s.size,s.ctimeNs].map(String))!==JSON.stringify(pin.identity))

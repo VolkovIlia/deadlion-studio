@@ -39,14 +39,20 @@ def python(tmp_path_factory, request):
         else:
             shutil.copytree(path.parent, site / name, ignore=shutil.ignore_patterns('__pycache__'))
     (prefix / 'private-sibling').write_text('not part of the runtime')
+    for name in ('ruff', 'datamodel-codegen', 'extra-cli'):
+        path = prefix / 'bin' / name
+        path.write_text('#!/bin/sh\nexit 1\n')
+        path.chmod(0o755)
     return prefix / 'bin/python'
 
 
-def invoke(root, python, timeout=10000, services=None):
+def invoke(root, python, timeout=10000, services=None, codegen=None):
     request = dict(root=str(root), python=str(python), args=['-q', 'test_trial.py'],
                    options={'timeout': timeout})
     if services is not None:
         request['services'] = services
+    if codegen is not None:
+        request['codegenPython'] = codegen
     result = subprocess.run(['node', '--input-type=module', '-e', DRIVER, json.dumps(request)],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
@@ -72,6 +78,8 @@ def test_trial():
     assert Path.cwd() == Path('/work')
     assert not Path({str(secret)!r}).exists()
     assert not Path({str(python.parents[1] / 'private-sibling')!r}).exists()
+    for tool in ('ruff', 'datamodel-codegen', 'extra-cli'):
+        assert not (Path('/venv/bin') / tool).exists()
     assert not Path('/etc/passwd').exists()
     assert os.readlink('/proc/self/ns/net') != {os.readlink('/proc/self/ns/net')!r}
     assert 'CAPSULE_PRIVATE_CANARY' not in os.environ
@@ -103,6 +111,18 @@ def test_real_failure_and_timeout(tmp_path, python):
 
 def test_unpinned_interpreter_is_not_run(tmp_path):
     assert 'absolute' in invoke(tmp_path, 'python3')['error']
+
+
+def test_codegen_refuses_missing_tools_and_interpreter_substitution(tmp_path):
+    prefix = tmp_path / 'venv'
+    venv.EnvBuilder(symlinks=True).create(prefix)
+    python = prefix / 'bin/python'
+    st = python.stat()
+    identity = [str(n) for n in (st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns)]
+    pin = {'path': str(python), 'real': str(python.resolve()), 'identity': identity}
+    assert 'RECORD' in invoke(tmp_path, python, codegen=pin)['error']
+    pin['identity'] = ['0'] * 4
+    assert 'Approved executable changed' in invoke(tmp_path, python, codegen=pin)['error']
 
 
 def test_copied_pin_and_project_names_do_not_replace_runner(tmp_path, python):

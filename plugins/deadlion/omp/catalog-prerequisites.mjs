@@ -36,7 +36,7 @@ function approvedRows(current) {
       throw new Error('Campaign prerequisite approval fingerprint changed');
     for(const row of record.rows) {
       if(rows.has(row.child))throw new Error('Duplicate campaign prerequisite approval: '+row.child);
-      rows.set(row.child,{row,inherited:c.kind==='inherited'});
+      rows.set(row.child,{row,inherited:c.kind==='inherited',node:c.origin?.node});
     }
     previous=record.challenge;
   }
@@ -110,6 +110,48 @@ function derive(step,revision,authority) {
   if(indices)return {child:step.id,parent:parent.id,declaration:hash(step),indices};
 }
 
+// One further split of an inherited test module, never a general delegation
+// chain. Reconstruct the exact fully-hashed parent by removing only this edge.
+function nestedRow(step,revision,authority,approved){
+  if(!step || Object.hasOwn(revision.declarations,step.id))return;
+  const parent=authority.parents.get(step.id), grant=approved.get(parent?.id);
+  if(!grant?.inherited || grant.row.root || parent.id===step.id || grant.row.parent===step.id)return;
+  const original={...parent,depends:parent.depends.filter(id=>id!==step.id)};
+  if(parent.depends.length!==original.depends.length+1 || !same(original.depends,step.depends) ||
+    !same(derive(original,revision,authority),grant.row))return;
+  if(parent.verify!==step.verify || !['scope','owners','required','checks','advisory','unsupported'].every(k=>same(parent[k],step[k])))return;
+  const {indices}=grant.row;
+  if(indices.length!==2 || !contractsGate(revision.catalog[indices[1]]) ||
+    indices.some((_,i)=>authority.names.has(name(step.id,i))))return;
+  return {child:step.id,parent:parent.id,root:grant.row.parent,declaration:hash(step),indices};
+}
+
+function nestedChildren(approved){
+  const children=new Map();
+  for(const grant of approved.values())if(grant.row.root){
+    if(!grant.inherited || !grant.node || children.has(grant.row.parent))throw new Error('Invalid nested prerequisite approval chain');
+    children.set(grant.row.parent,grant);
+  }
+  return children;
+}
+
+// Not a manual proposal. Only an authenticated technical refusal may issue it.
+export function nestedCandidates(current,revision,steps){
+  const approved=approvedRows(current), authority=authorities(current,revision);
+  const issued=nestedChildren(approved);
+  return steps.filter(s=>!approved.has(s.id) && !current.results[s.id] && !issued.has(authority.parents.get(s.id)?.id))
+    .map(s=>nestedRow(s,revision,authority,approved)).filter(Boolean);
+}
+
+function matchesRow(step,current,revision,authority,approved,children,{row,inherited}){
+  if(step!==current.steps[step.id] && !same(step,current.steps[step.id]))return false;
+  if(row.root)return inherited && same(row,nestedRow(step,revision,authority,approved));
+  const child=children.get(step.id)?.row;
+  if(!child)return same(row,derive(step,revision,authority));
+  return inherited && child.root===row.parent &&
+    same(child,nestedRow(current.steps[child.child],revision,authority,approved));
+}
+
 export function proposePrerequisites(current,revision) {
   if(!revision)return {rows:[],challenge:null};
   const approved=approvedRows(current), authority=authorities(current,revision), rows=[];
@@ -146,17 +188,24 @@ export function approvedPrerequisiteName(current,candidate) {
 function prerequisiteGroups(current,revision,steps,missing) {
   if(!current.checkCatalog.prerequisiteHash && !current.checkCatalog.prerequisites)return [];
   const approved=approvedRows(current), authority=authorities(current,revision), groups=[];
+  const children=nestedChildren(approved);
   for(const step of steps) {
     const approvedChild=approved.get(step.id);
-    if(!approvedChild)continue;
+    if(!approvedChild){
+      if(!Object.hasOwn(revision.declarations,step.id) &&
+         [...approved.values()].some(({row,inherited})=>inherited && current.steps[row.child]?.depends.includes(step.id)))
+        missing.push({entry:{scope:step.scope},step:step.id,reason:`${step.id}: nested split requires a unique parent's authenticated refusal and complete original test group on owner continuation`});
+      continue;
+    }
     const {row,inherited}=approvedChild;
-    if(!same(row,derive(current.steps[step.id],revision,authority)) || hash(step)!==row.declaration) {
+    if(!matchesRow(step,current,revision,authority,approved,children,approvedChild)) {
       missing.push({entry:{scope:step.scope},step:step.id,reason:step.id+': registered prerequisite approval no longer matches'});
       continue;
     }
     groups.push(row.indices.map((index,i)=>({expected:revision.pins[index],entry:{...revision.catalog[index],
       name:name(step.id,i),milestones:[step.id],scope:step.scope,...(inherited&&{inheritedPrerequisite:true}),
-      ...(revision.catalog[index].type==='artifact'&&{projectedScript:row.parent,contractPython:revision.pins[row.indices[0]].executable})}})));
+      ...(i===0 && children.has(step.id) && {requiredPytestNode:children.get(step.id).node}),
+      ...(revision.catalog[index].type==='artifact'&&{projectedScript:row.root??row.parent,contractPython:revision.pins[row.indices[0]].executable})}})));
   }
   return groups;
 }

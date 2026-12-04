@@ -116,3 +116,71 @@ test('final projection accepts only the proved parent generator bytes and still 
   await f.write('scripts/codegen.sh','echo 42\n');await f.write('scripts/gate-checks.sh','exit 0\n');
   assert.match((await final()).missing[0].reason,/verifier subtree/);
 });
+
+async function splitFixture(t){
+  const f=await fixture(t),root=await f.begin('T14'),classify=ctx=>classifyCampaign(ctx??f.ctx,f.ref);
+  await f.write('model.py','value = 6*7\n');await f.write(oracle,body.replace('== 42','== 6*7'));
+  await refused(root);await deferMilestone(root,oracle+': revision must only add new test definitions',f.ctx);
+  await technical(f,command);assert.equal((await classify()).milestone,'T118');
+  const parent=await f.begin('T118');await f.write(oracle,body.replace('== 42','== 43'));
+  await refused(parent);await f.write(oracle,body);
+  assert.ok(parent.last.failures.some(c=>c.failureKind==='TEST_ASSERTION'),JSON.stringify(parent.last.failures));
+  const revised=plan(true,command).replace(stage('T118',oracle,command),stage('T122',oracle,command)+stage('T118',oracle,command,'T122'));
+  await adoptTechnicalPlan(parent,revised,'Split the failing test cases before the remaining contract work',f.ctx);
+  return {f,parent,classify};
+}
+
+test('an authenticated test-only split inherits both original checks and unlocks only fresh parent work',async t=>{
+  const {f,parent,classify}=await splitFixture(t);
+  const path=state(f.directory),before=await read(path);
+  const preview=await automateCampaign(f.ctx,{});
+  assert.equal(preview.status,'NOT VERIFIED');assert.match(preview.missing.join(' '),/T122:.*owning run.*T118/);
+  assert.equal(preview.challenge,undefined);
+  assert.equal((await classify({...f.ctx,sessionManager:{getSessionId:()=>'other'}})).kind,'waiting');
+  const receipt=parent.last.receipt,bytes=await readFile(receipt);
+  await writeFile(receipt,'{}');const bad=await classify();
+  assert.notDeepEqual([bad.kind,bad.milestone],['ready','T122']);await writeFile(receipt,bytes);
+  assert.deepEqual((await read(path)).checkCatalog,before.checkCatalog);
+  const ready=await classify();assert.deepEqual([ready.kind,ready.milestone],['ready','T122'],JSON.stringify(ready));
+  const c=await read(path),tree=await snapshot(f.cwd);
+  assert.deepEqual(c.results,before.results);assert.equal(c.checkpoint,before.checkpoint);
+  const selection=await catalogForSteps(c,[c.steps.T122,c.steps.T118],tree,true);
+  assert.deepEqual(selection.missing,[]);
+  for(const id of ['T118','T122']){
+    const checks=selection.checks.filter(entry=>entry.milestones.includes(id));
+    assert.deepEqual(checks.map(check=>check.argv),parent.policy.checks.filter(check=>check.campaignCatalog).map(check=>check.argv));
+    assert.equal(checks[1].projectedScript,'T14');assert.equal(checks[1].requirement,'Contract T14');
+  }
+  for(const alter of [s=>s.T118.test+=' changed',s=>s.T118.depends=[],s=>s.T118.depends.push('T104'),s=>s.T122.depends.push('T118'),
+    s=>s.T122.verify+=' && bash extra.sh',s=>s.T122.scope=['model.py'],s=>s.T122.checks.push('other')]){
+    const changed=structuredClone(c);alter(changed.steps);changed.revision++;changed.planHash=digest(JSON.stringify(changed.steps));
+    const invalid=await catalogForSteps(changed,[changed.steps.T122,changed.steps.T118],tree);
+    assert.deepEqual(invalid.checks,[]);assert.equal(invalid.missing.length,2);
+  }
+  const partial=body.replace('test_value','test_partial_value');
+  await accept(f,'T122',oracle,partial);
+  const next=await classify();assert.deepEqual([next.kind,next.milestone],['ready','T118']);
+  const resumed=await f.begin('T118');assert.equal(resumed.refactor.step.test,parent.refactor.step.test);
+  assert.notEqual(resumed.id,parent.id);assert.equal((await read(path)).results.T118,undefined);
+  await f.write(oracle,partial.replace('== 42','== 6*7'));
+  const incomplete=await verify(resumed,undefined,Infinity);
+  assert.ok(incomplete.failures.some(c=>c.status==='NOT VERIFIED' && c.reason.includes(oracle+'::test_value')),JSON.stringify(incomplete));
+  await f.write(oracle,partial+'\n'+body);
+  const full=await verify(resumed,undefined,Infinity);
+  assert.equal(full.status,'PASS',JSON.stringify(full.failures));
+  resumed.last=full;resumed.receipts.push(full.receipt);await persist(resumed);await completeMilestone(resumed,full);
+  assert.equal((await classify()).milestone,'T14');
+  await accept(f,'T14','scripts/codegen.sh','echo 42\n');
+  await checkNestedFinal(f);
+});
+
+async function checkNestedFinal(f){
+  const current=await read(state(f.directory));
+  const select=async()=>catalogForSteps(current,[current.steps.T118,current.steps.T122],await snapshot(f.cwd),true);
+  const final=await select();assert.deepEqual(final.missing,[]);assert.equal(final.checks.length,4);
+  assert.deepEqual(final.checks.filter(c=>c.requiredPytestNode).map(c=>[c.name,c.requiredPytestNode]),
+    [['T118 Verify 1',oracle+'::test_value']]);
+  await f.write('scripts/gate-checks.sh','exit 0\n');
+  const stale=await select();assert.deepEqual(stale.checks,[]);
+  assert.equal(stale.missing.length,2);assert.ok(stale.missing.every(m=>m.reason.includes('scripts/ verifier subtree')));
+}

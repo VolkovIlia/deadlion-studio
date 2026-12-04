@@ -154,6 +154,11 @@ export function bindFunctionalEvidence(check, step, stats, task) {
     check.status = "NOT VERIFIED";
     check.reason = "No complete nonempty test run was observed";
   }
+  if (step.requiredPytestNode && check.status === "PASS" &&
+      (stats.source !== "pytest phase report" || !stats.passedNames?.includes(step.requiredPytestNode))) {
+    check.status = "NOT VERIFIED";
+    check.reason = "The resumed parent must freshly pass its original pytest node: " + step.requiredPytestNode;
+  }
 }
 
 function completeInterface(row, supporting) {

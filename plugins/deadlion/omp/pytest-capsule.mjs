@@ -1,5 +1,6 @@
 import { lstat, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execute } from './process.mjs';
@@ -87,13 +88,13 @@ async function readReport(handle) {
 
 // The caller owns materialization: root must contain only approved frozen files,
 // never a live checkout. The optional socket capability comes only from the controller.
-export async function runPytestCapsule({ root, python, args, options = {}, services }) {
+export async function runPytestCapsule({ root, python, args, options = {}, services, codegenPython }) {
   if (!isAbsolute(root)) throw new Error('Expected an absolute frozen root');
   const timeout = Math.min(options.timeout ?? MAX_MS, MAX_MS);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('analysis budget exhausted');
-  const scratch = await mkdtemp('/tmp/deadlion-pytest-');
+  const scratch = await mkdtemp(join(options.scratch?.directory ?? tmpdir(), 'deadlion-pytest-'));
   try {
-    const runtime = await pythonRuntime(python, scratch);
+    const runtime = await pythonRuntime(python, scratch, codegenPython);
     const report = join(scratch, 'report.json');
     const handle = await open(report, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
     try {
