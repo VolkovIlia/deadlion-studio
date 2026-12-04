@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.35] - 2026-12-04
+
+- Native OMP planning and approved-plan execution no longer start an unselected Deadlion campaign. An agent starting a managed campaign can register scoped offline tests, bind an existing component test and refresh a blocked preflight without asking the user to type commands. New host-side verifier permissions use a native OMP question.
+- An owning campaign can retry eligible deferred work without an operator command. Named pytest invariants run on the exact selected node without inheriting parallel workers; deliberately distributed suites still require structured worker results, not console output.
+
 ## [4.6.34] - 2026-12-04
 
 - Isolated pytest can run the real DTO generator and Ruff for a delegated contracts check without exposing the host environment. An owner can continue a nested test-only repair with the original pytest and contracts commands; the parent still needs fresh evidence.
@@ -335,7 +340,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.34...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.35...HEAD
+[4.6.35]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.35
 [4.6.34]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.34
 [4.6.33]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.33
 [4.6.32]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.32
