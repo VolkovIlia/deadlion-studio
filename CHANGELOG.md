@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.36] - 2026-12-04
+
+- A JSON-only module-boundary repair can inherit its parent’s pinned pytest suite and strict `boundaries` gate. The controller checks each module cap independently before accepting the change: lowering one cap cannot offset a rise in another. The parent still needs fresh verification.
+
 ## [4.6.35] - 2026-12-04
 
 - Native OMP planning and approved-plan execution no longer start an unselected Deadlion campaign. An agent starting a managed campaign can register scoped offline tests, bind an existing component test and refresh a blocked preflight without asking the user to type commands. New host-side verifier permissions use a native OMP question.
@@ -342,7 +346,8 @@ First public release. Earlier versions were developed privately.
 - `deadlion-triz` 4.0.0, an optional plugin with `triz-inventive-solver`.
 - `scripts/export-skills` to use the skills from Codex and GitHub Copilot.
 
-[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.35...HEAD
+[Unreleased]: https://github.com/VolkovIlia/deadlion-studio/compare/v4.6.36...HEAD
+[4.6.36]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.36
 [4.6.35]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.35
 [4.6.34]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.34
 [4.6.33]: https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.33
