@@ -10,7 +10,7 @@ import { acknowledgeCheckout, checkoutBytes, movedCheckout, observeVerifiedCommi
 import { bytes, campaign, connected, defer, historical, host, interruptedRestore, liveOwner, milestone, taskDirectories } from './campaign-replay-fixture.mjs';
 import { completeMilestone } from '../plugins/deadlion/omp/refactor.mjs';
 import { planSource } from '../plugins/deadlion/omp/refactor-plan.mjs';
-import { optional, reservation, state } from '../plugins/deadlion/omp/refactor-state.mjs';
+import { deferMilestone, optional, reservation, state } from '../plugins/deadlion/omp/refactor-state.mjs';
 
 test('released attempt replays as a waiting campaign, never a writable engineering task', async t => {
   const f = await campaign(t);
@@ -82,10 +82,24 @@ test('a released rev1 attempt advances a revised campaign to independent T3, nev
   assert.deepEqual(task.usage, f.attempt.usage);
   assert.equal(task.tokenLimit, 1000);
   const result = await verifyNote(client, 'T3');
+  // The accepted independent work is real progress: the unchanged-checkout
+  // refusal of T1 becomes a fresh attempt at the new checkpoint, never a human step.
+  const retry = host(f.cwd, f.branch);
+  assert.match(await retry.prompt(), /Milestone T1/i);
+  const reservationRow = await read(reservation(f.directory));
+  assert.equal(reservationRow.id, 'T1');
+  assert.notEqual(reservationRow.task, f.attempt.id);
+  const again = await retry.controller.taskFor(retry.ctx);
+  assert.equal(again.baselineHash, (await read(state(f.directory))).checkpoint);
+  const unchanged = again && await retry.controller.fullCheck(again, undefined, retry.ctx);
+  assert.equal(unchanged.receiptScope.kind, 'UNCHANGED_CHECKOUT');
+  await deferMilestone(again, unchanged.failures[0].reason, retry.ctx);
+  // One fresh attempt per checkpoint: the next refusal stays NOT VERIFIED.
   assert.match(await host(f.cwd, f.branch).prompt(), /WAITING\s*·\s*NOT VERIFIED/);
   const current = await read(state(f.directory));
   assert.equal(current.revision, 2);
   assert.equal(current.milestones.T1, 'DEFERRED');
+  assert.equal(current.retryHistory.T1.length, 1);
   assert.deepEqual(Object.keys(current.results), ['T3']);
   assert.equal(current.results.T3.receiptHash, result.receiptHash);
   assert.equal(current.baseline, f.current.baseline);
