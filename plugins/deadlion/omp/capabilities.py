@@ -12,8 +12,9 @@ NAMES = ("python3", "ruff", "ast-grep", "semgrep", "clangd", "clang-tidy", "infe
          "kotlin-language-server", "kotlin-lsp", "pylsp", "detekt", "eslint", "typescript-language-server", "pyright-langserver",
          "perf", "memray", "heaptrack", "scalene", "valgrind", "jfr", "bwrap")
 
+MAKEFILES = ("GNUmakefile", "makefile", "Makefile")  # GNU make search order
 MANIFESTS = {"Cargo.toml", "package.json", "go.mod", "pyproject.toml", "pom.xml",
-             "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "Makefile",
+             "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", *MAKEFILES,
              "requirements.txt", "pytest.ini", "setup.cfg", "gradlew"}
 LSP_CONFIG = {prefix + "lsp." + suffix for prefix in ("", ".") for suffix in ("json", "yml", "yaml")}
 CONFIG = MANIFESTS | LSP_CONFIG | {"Cargo.lock", "go.sum", "package-lock.json", "pnpm-lock.yaml", "uv.lock",
@@ -167,8 +168,15 @@ def project_files():
 
 
 def test_command(root, paths, manifests):
-    if "Makefile" in manifests and any(row.startswith("test:") for row in (root / "Makefile").read_text(errors="replace").splitlines()):
-        return ["make", "test"]
+    for name in MAKEFILES:
+        recipe = root / name
+        if not recipe.exists() and not recipe.is_symlink():
+            continue
+        if name not in manifests:
+            return None  # An ignored, symlinked or oversized recipe is not fingerprinted.
+        if any(row.startswith("test:") for row in recipe.read_text(errors="replace").splitlines()):
+            return ["make", "test"]
+        break
     if "Cargo.toml" in manifests:
         return ["cargo", "test", "--workspace", "--offline"]
     if "go.mod" in manifests:

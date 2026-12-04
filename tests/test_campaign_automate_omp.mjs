@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { planCheckProposal, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
+import { launchProposal } from '../plugins/deadlion/omp/campaign-bootstrap.mjs';
 
 const step = (id, verify, scope = ['src/lib.py']) => ({id, verify, scope, test:'Assert the public response.', checks:[]});
 const steps = (...rows) => Object.fromEntries(rows.map(row => [row.id,row]));
@@ -44,4 +45,47 @@ test('standing consent binds the external policy, exact checkout, plan and scrip
   assert.equal(standingPlanChecks(task,spec).unsupported.length,1);
   grant.scripts=[['python','scripts/check.py','enforce']];
   assert.deepEqual(standingPlanChecks(task,spec).unsupported,[]);
+});
+
+test('unattended selectors stay inside the frozen component and never delegate host recipes', () => {
+  const a='projects/reader', b='projects/writer', file=a+'/tests/test_rollover.py', other=b+'/tests/test_writer.py';
+  const files=Object.fromEntries([a+'/Makefile',b+'/Makefile',file,other].map(p=>[p,[['index'],[0o100644,'hash']]]));
+  const task={policy:{}}, proposal=(verify,scope=[a+'/reader.py'])=>
+    launchProposal(task,{path:'plan.md',steps:steps(step('T4',verify,scope))},{files});
+  const grant=proposal('pytest -q '+file+'::test_reconnect');
+  assert.deepEqual(grant.catalog[0].argv,['python3','-m','pytest','-q',file+'::test_reconnect']);
+  assert.equal(grant.unsupported.length,0);
+  for(const cmd of ['pytest '+other,'pytest '+a+'/tests/test_missing.py','make -C '+a+' test','npm test',
+    'node --test '+a+'/tests/test_prod.js','bash scripts/deploy.sh'])
+    assert.ok(proposal(cmd).unsupported.length,cmd);
+  assert.ok(proposal('pytest '+file,['.']).unsupported.length);
+  task.policy={setupApproval:'pinned',checks:[{name:'reader',type:'functional',scope:[a],cwd:a,argv:['make','test'],requireTestCount:true}]};
+  const approved=proposal('make -C '+a+' test');
+  assert.deepEqual(approved.catalog,[]); // Execute the pinned policy, not a second recipe from the plan.
+  assert.deepEqual(approved.suites[0].testFiles,[file]);
+  assert.ok(proposal('make -C '+b+' test').unsupported.length);
+  assert.ok(proposal('npm test').unsupported.length);
+  const rootTest='tests/test_cli.py';
+  files[rootTest]=[['index'],[0o100644,'root-test']];
+  const local=proposal('pytest '+rootTest,['cli.py']);
+  assert.deepEqual(local.catalog[0].scope,['cli.py']);
+  assert.deepEqual(local.suites[0].testFiles,[rootTest]);
+  assert.ok(proposal('pytest '+rootTest).unsupported.length);
+  assert.ok(proposal('pytest '+file,['cli.py']).unsupported.length);
+  assert.ok(proposal('pytest '+rootTest,['projects']).unsupported.length);
+  assert.ok(proposal('npm test',['cli.py']).unsupported.length);
+  task.policyFile='/operator/policy';
+  task.policy={checks:[{name:'w',type:'functional',scope:[b],argv:['make','test'],cwd:b}]};
+  assert.ok(proposal('pytest '+file).unsupported.length);
+});
+
+test('a refused whole pipeline cannot block an independent scoped bootstrap',()=>{
+  const file='tests/test_reader.py', baseline={files:{[file]:[['index'],[0o100644,'original']]}};
+  const stages=steps(step('T4','pytest '+file),step('T5','npm test'),step('T6','pytest '+file+' && sh scripts/deploy.sh'));
+  const p=launchProposal({policy:{}},{path:'plan.md',steps:stages},baseline);
+  assert.deepEqual(p.unsupported,[]);
+  assert.deepEqual(p.catalog.map(c=>c.milestones),[['T4']]);
+  assert.deepEqual(p.suites[0].milestones,['T4']);
+  assert.match(p.refusals.T5.join(' '),/npm test/);
+  assert.match(p.refusals.T6.join(' '),/deploy.sh/);
 });

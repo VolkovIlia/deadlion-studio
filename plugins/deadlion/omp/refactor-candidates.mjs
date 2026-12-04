@@ -126,7 +126,7 @@ async function resumeApplication({root,directory,current,id,path,manifest,blobs}
   const after = await replayMaterialization(root,before,target,entries,blobs,journal.token);
   Object.assign(journal,{source:digest(JSON.stringify(after)),status:"APPLIED"});
   await saveDurable(state(directory),current);
-  return `Candidate applied but not verified. Run /deadlion refactor retry ${id} then verify.`;
+  return `Candidate for ${id} applied but not verified. It requires a fresh milestone attempt and all original checks.`;
 }
 
 async function retryCandidate(ctx, value) {

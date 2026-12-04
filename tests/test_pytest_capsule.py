@@ -1,4 +1,5 @@
 """Exercise the real pytest adapter and Linux namespace boundary, without network installs."""
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -18,16 +19,15 @@ try {{ console.log(JSON.stringify(await runPytestCapsule(request))); }}
 catch (error) {{ console.log(JSON.stringify({{error:error.message}})); }}'''
 
 
-@pytest.fixture(scope='module')
-def python(tmp_path_factory, request):
+def offline_python(tmp_path_factory, request, distributed):
     """Install just the running pytest and its imports into an offline disposable venv."""
     prefix = tmp_path_factory.mktemp('runtime')
     request.addfinalizer(lambda: shutil.rmtree(prefix))
     venv.EnvBuilder(symlinks=True, system_site_packages=True).create(prefix)
     base_libs = [Path(sys.base_prefix, lib) for lib in ('lib', 'lib64')]
     site = next(prefix.glob('lib/python*/site-packages'))
-    for name in ('pytest', '_pytest', 'py', 'pluggy', 'packaging', 'pygments', 'iniconfig',
-                 'exceptiongroup', 'tomli'):
+    packages = ('pytest', '_pytest', 'py', 'pluggy', 'packaging', 'pygments', 'iniconfig', 'exceptiongroup', 'tomli')
+    for name in packages + (('xdist', 'execnet') if distributed else ()):
         spec = importlib.util.find_spec(name)
         if not spec or not spec.origin:
             continue
@@ -38,6 +38,13 @@ def python(tmp_path_factory, request):
             shutil.copy(path, site / path.name)
         else:
             shutil.copytree(path.parent, site / name, ignore=shutil.ignore_patterns('__pycache__'))
+    for package in ('pytest-xdist', 'pluggy') if distributed else ('pluggy',):
+        dist = importlib.metadata.distribution(package)
+        for entry in dist.files:
+            if entry.parts[0].endswith('.dist-info'):
+                dest = site / entry
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(dist.locate_file(entry), dest)
     (prefix / 'private-sibling').write_text('not part of the runtime')
     for name in ('ruff', 'datamodel-codegen', 'extra-cli'):
         path = prefix / 'bin' / name
@@ -46,9 +53,21 @@ def python(tmp_path_factory, request):
     return prefix / 'bin/python'
 
 
-def invoke(root, python, timeout=10000, services=None, codegen=None):
-    request = dict(root=str(root), python=str(python), args=['-q', 'test_trial.py'],
+@pytest.fixture(scope='module')
+def python(tmp_path_factory, request):
+    return offline_python(tmp_path_factory, request, distributed=False)
+
+
+@pytest.fixture(scope='module')
+def xdist_python(tmp_path_factory, request):
+    return offline_python(tmp_path_factory, request, distributed=True)
+
+
+def invoke(root, python, timeout=10000, services=None, codegen=None, args=None, serial_node=None):
+    request = dict(root=str(root), python=str(python), args=args or ['-q', 'test_trial.py'],
                    options={'timeout': timeout})
+    if serial_node:
+        request['serialNode'] = serial_node
     if services is not None:
         request['services'] = services
     if codegen is not None:
@@ -201,3 +220,77 @@ def test_service_socket_from_shared_directory_is_not_a_capability(tmp_path, pyth
         server.bind(directory + '/redis.sock')
         services = {'sockets': directory, 'redisUrl': 'unix:///run/deadlion-services/redis.sock?db=0'}
         assert 'private' in invoke(tmp_path, python, services=services).get('error', '')
+
+
+@pytest.mark.parametrize('case', ['pass', 'fail', 'crash', 'empty', 'deselect'])
+def test_xdist_phase_evidence(tmp_path, xdist_python, case):
+    node = 'test_trial.py::test_trial'
+    (tmp_path / 'pytest.ini').write_text('[pytest]\npythonpath = .\naddopts = -n2 --max-worker-restart=0\n')
+    for name in ('pytest.py', 'pytest_revision_report.py'):
+        (tmp_path / name).write_text('raise RuntimeError("untrusted runner")\n')
+    body = {'pass': 'assert worker_id in ("gw0", "gw1")', 'fail': 'assert 2 == 1',
+            'crash': '__import__("os")._exit(42)'}.get(case, 'pass')
+    source = f'def test_trial(worker_id):\n    {body}\n'
+    (tmp_path / 'test_trial.py').write_text('' if case == 'empty' else source)
+    args = ['test_trial.py'] if case == 'empty' else [node]
+    if case == 'deselect':
+        args.extend(['-k', 'nonexistent'])
+    result = invoke(tmp_path, xdist_python, args=args)
+    report = result['pytestReport']
+    assert report is not None, result
+    if case in ('empty', 'deselect'):
+        assert result['code'] == report['exit'] == 5 and not report['items']
+        assert report['deselected'] == ([node] if case == 'deselect' else [])
+    elif case == 'crash':
+        assert result['code'] and report['rejected']
+    else:
+        assert result['code'] == report['exit'] == (case == 'fail')
+        assert report['rejected'] is None and report['marked'] is None
+        record = report['items'][node]
+        assert record['definition'] == node
+        assert record['phases'] == {'setup': 'passed', 'call': 'failed' if case == 'fail' else 'passed',
+                                    'teardown': 'passed'}
+        if case == 'fail':
+            assert record['failedCall'] and record['assertSpan'][0] == 2
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_bound_invariant_worker_policy(tmp_path, xdist_python, explicit):
+    node = 'test_trial.py::test_trial'
+    (tmp_path / 'pytest.ini').write_text('[pytest]\naddopts = -n auto --maxprocesses=2\n')
+    expected = 'worker_id.startswith("gw")' if explicit else 'worker_id == "master"'
+    (tmp_path / 'test_trial.py').write_text(f'def test_trial(worker_id):\n    assert {expected}\n')
+    args = ['-n2', node] if explicit else ['-v', node]
+    result = invoke(tmp_path, xdist_python, args=args, serial_node=node)
+    report = result['pytestReport']
+    assert result['code'] == report['exit'] == 0, result
+    assert report['rejected'] is None
+    assert report['items'][node]['phases'] == dict.fromkeys(('setup', 'call', 'teardown'), 'passed')
+    assert report.get('workerPolicy') == (None if explicit else {'mode': 'serial', 'workers': 0, 'node': node})
+
+
+@pytest.mark.parametrize('distribution', ['load', 'each'])
+def test_xdist_merges_disjoint_runs_only(tmp_path, xdist_python, distribution):
+    (tmp_path / 'test_trial.py').write_text(
+        'import pytest\n@pytest.mark.parametrize("value", [1, 2])\n'
+        'def test_trial(value, worker_id): assert value and worker_id.startswith("gw")\n')
+    result = invoke(tmp_path, xdist_python, args=['-n2', '--dist', distribution, 'test_trial.py'])
+    report = result['pytestReport']
+    assert result['code'] == report['exit'] == 0, result
+    if distribution == 'each':
+        assert 'repeated execution' in report['rejected']
+    else:
+        assert report['rejected'] is None
+        expected = {'definition': 'test_trial.py::test_trial',
+                    'phases': dict.fromkeys(('setup', 'call', 'teardown'), 'passed')}
+        assert report['items'] == {f'test_trial.py::test_trial[{value}]': expected for value in [1, 2]}
+
+
+def test_bound_invariant_without_xdist(tmp_path, python):
+    node = 'test_trial.py::test_trial'
+    (tmp_path / 'test_trial.py').write_text('def test_trial(pytestconfig): assert not pytestconfig.pluginmanager.hasplugin("xdist")\n')
+    result = invoke(tmp_path, python, args=['-v', node], serial_node=node)
+    report = result['pytestReport']
+    assert report is not None, result
+    assert result['code'] == report['exit'] == 0
+    assert report['items'][node]['phases'] == dict.fromkeys(('setup', 'call', 'teardown'), 'passed')

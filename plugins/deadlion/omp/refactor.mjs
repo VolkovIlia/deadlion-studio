@@ -25,7 +25,7 @@ import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 import { scheduledChecks, validateCheckSchedule, eligibleScheduledNames } from "./check-schedule.mjs";
 import { campaignPreflight } from "./mission-preflight.mjs";
 import { installStandingGrant } from "./campaign-automation.mjs";
-import { standingPlanChecks } from "./plan-check-proposal.mjs";
+import { launchProposal } from "./campaign-bootstrap.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
 
 const maxPatchBytes = 32 * 1024 * 1024;
@@ -36,7 +36,9 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
   const spec = await planSource(root, plan);
   if (inspected && spec.text !== inspected.text) throw new Error("Plan changed during campaign preflight");
   validateCheckSchedule(task.policy, spec.steps);
-  const { baseline, source, checkout, checkpointHash } = await initialCheckpoint(task, root, spec.path, autonomous);
+  const frozen = await initialCheckpoint(task, root, spec.path, autonomous, signal);
+  if (!frozen) throw new Error("The checkout changed while capturing the global baseline");
+  const { baseline, source, checkout, checkpointHash } = frozen;
   const structure = await captureStructure(task, signal).catch(async error => { await persist(task); throw error; });
   const architecture = await discover(root);
   const patch = baseline.base && await execute(["git", "diff", "--no-ext-diff", "--binary", baseline.base, "--"],
@@ -63,7 +65,8 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
     const registered = { ...spec, id, goal: task.goal, status: "ACTIVE", revision: 1, root, execution: executionSnapshot(task),
       selection: { kind: autonomous ? "campaign" : "manual", session: ctx.sessionManager?.getSessionId() },
       baseline: source, checkpoint: checkpointHash, checkpointPath, results: {}, milestones: {} };
-    const proposal = autonomous && standingPlanChecks(task, spec);
+    if (autonomous) registered.bootstrapVersion = 1;
+    const proposal = autonomous && launchProposal(task, spec, baseline);
     if (proposal) {
       if (proposal.unsupported.length) throw new Error(proposal.unsupported.join("\n"));
       await installStandingGrant(task, registered, baseline, proposal, signal);
@@ -73,16 +76,16 @@ export async function startRefactor(ctx, plan, task, receipt, autonomous = false
   return `Campaign ${id} · snapshot ${baseline.base ?? "unborn Git worktree"} · verification ${baselineStatus}`;
 }
 
-async function initialCheckpoint(task, root, plan, autonomous) {
-  const baseline = await read(join(task.directory, "baseline.json"));
+export async function initialCheckpoint(task, root, plan, autonomous, signal, original) {
+  const baseline = original ?? await read(join(task.directory, "baseline.json"));
   const source = digest(JSON.stringify(baseline));
-  const checkout = await snapshot(root);
+  const checkout = await snapshot(root,{signal});
   const checkpointHash = digest(JSON.stringify(checkout));
   const protectedPaths = [...task.policy.protectedPaths ?? [], ...task.policy.verificationInputs ?? []];
   const planOnly = autonomous && documentation(plan) && baseline.base === checkout.base &&
     !protectedPaths.some(path => contains(path, plan)) && changes(baseline, checkout).every(path => path === plan);
   if (!baseline.git || !checkout.git || task.root !== root || source !== task.baselineHash || checkpointHash !== source && !planOnly)
-    throw new Error("The checkout changed while capturing the global baseline");
+    return;
   return { baseline, source, checkout, checkpointHash };
 }
 

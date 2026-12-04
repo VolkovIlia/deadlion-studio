@@ -3,7 +3,7 @@ import { commands } from "./commands.mjs";
 import { mkdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { approvalHash, contractChallenge, effectivePolicy, freezeInputs, incremental, openTask, persist, read,
-  resumeTask, save, scripts, stateHome } from "./evidence.mjs";
+  digest, restoreTask, resumeTask, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, requiredPythonProbe, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
@@ -37,6 +37,9 @@ function locateParent(ctx) {
   return matches.length === 1 ? matches[0].task : undefined;
 }
 const transitionEntry = "deadlion.engineering.transition";
+const engineeringControls = new Set(["deadlion.policy", "deadlion.preparing", "deadlion.unavailable",
+  "deadlion.waiting", "deadlion.campaign", "deadlion.operation", "deadlion.current-milestone"]);
+const controlMessage = m => m.role === "custom" && engineeringControls.has(m.customType);
 export class EngineeringSession {
   constructor(pi, startupSlice) { this.pi = pi; this.startup = new Startup(startupSlice); }
   tasks = new Map();
@@ -54,6 +57,46 @@ export class EngineeringSession {
   blockingContinuations = new Map();
   session(ctx) { return ctx.sessionManager?.getSessionId() ?? ctx.cwd; }
   preparing(ctx) { return this.startup.blocked(this.session(ctx),ctx); }
+  async nativePlan(ctx, parkPreflight = false) {
+    const key = this.session(ctx);
+    const current = this.tasks.get(key);
+    if (current && !current.preflightBlocker) return false;
+    if (this.campaigns.has(key) || this.selections.has(key) ||
+        this.nativeGoals.has(key) || this.preparing(ctx) || this.checkoutConflicts.has(key) ||
+        process.env.DL_ENGINEERING_POLICY || process.env.DL_PERF_CONTRACT ||
+        process.env.DL_OPERATION_COLLECTOR === "supervisor") return false;
+    const modes = ctx.sessionModes?.getState();
+    if (modes?.plan?.status !== "active" && (modes?.goal?.status === "active" ||
+        modes?.vibe?.status === "active" || modes?.loop?.status === "active")) return false;
+    const branch = ctx.sessionManager?.getBranch?.() ?? [];
+    const mode = branch.findLast(e => e.type === "mode_change");
+    if (modes?.plan?.status !== "active" && mode?.mode !== "plan" &&
+        !(mode?.mode === "none" && typeof mode.data?.approvedPlanFilePath === "string")) return false;
+    const transition = branch.findLast(e => e.type === "custom" && e.customType === transitionEntry);
+    if (transition?.data?.command) return false;
+    const reference = branch.findLast(e => e.type === "custom" && e.customType === entry);
+    if (reference?.data?.campaign) return false;
+    if (!reference) return !current;
+    const parked = branch.findLast(e => e.type === "custom" && e.customType === "deadlion.native-plan");
+    const epoch = branch.findLast(e => e.type === "mode_change" && e.mode === "plan")?.id;
+    if (!current && parked?.data?.reference && parked.data.reference === reference.id &&
+        parked.data.plan === epoch && parked.data.transition === transition?.id) return true;
+    if (!parkPreflight || !reference.id) return false;
+    // A failed initial capability probe is not an owned campaign. Park only
+    // an untouched baseline, retaining its task and all evidence for inspection.
+    try {
+      const task = current ?? await restoreTask(ctx, entry);
+      if (task?.state !== "WAITING" || !task.preflightBlocker || task.refactor || task.refactorFinal ||
+          task.campaign || task.baselineCapture || task.policyFile || task.contract || task.nativeGoal ||
+          task.receipts?.length || task.lastOperation || operatorWait(task)) return false;
+      if (digest(JSON.stringify(await snapshot(ctx.cwd))) !== task.baselineHash) return false;
+      this.pi.appendEntry("deadlion.native-plan", { reference: reference.id, plan: epoch, transition: transition?.id });
+      this.release(ctx, task);
+      this.tasks.delete(key);
+      showTaskStatus(ctx);
+      return true;
+    } catch { return false; } // Unreadable selection or checkout: retain enforcement.
+  }
   collectStartup(ctx,signal) {
     return this.startup.collect(this.session(ctx),ctx,signal);
   }
@@ -61,6 +104,7 @@ export class EngineeringSession {
   async taskFor(ctx, prompt = "", newRequest = false, existingOnly = false, verify = false) {
     const key = this.session(ctx);
     if (!ctx[preparationSignal] && this.preparing(ctx)) throw new Error(preparing);
+    if (await this.nativePlan(ctx)) return;
     if (!newRequest && !existingOnly && this.unavailable.has(key)) return;
     const prior = this.tasks.get(key);
     const recorded = newRequest && ctx.sessionManager?.getBranch().filter(e =>
@@ -343,7 +387,7 @@ export class EngineeringSession {
   }
 
   async before_agent_start(event, ctx) {
-    if (ctx.agent?.kind === "sub") return;
+    if (ctx.agent?.kind === "sub" || await this.nativePlan(ctx, true)) return;
     const key = this.session(ctx);
     const pending = this.startup.jobs.get(key);
     if (!pending && this.preparing(ctx)) {
@@ -411,6 +455,7 @@ export class EngineeringSession {
       `Use applicable ${skills} skills. Check algorithm, data structures, repeated work, allocations and invariants. ` +
       "Use the autonomous OMP workflow. Update technical plans yourself. Run deadlion_verify, resolve failures and deliver the verified result for review. " +
       `Effective policy: ${policy.source}, SHA256 ${policy.hash}; project policy ${policy.projectPolicy.status}. ` +
+      "Use native deadlion_verify actions to manage setup, campaign, new and retry yourself. Ask a genuine user decision through OMP, never by handing back a slash command. " +
       (policy.projectPolicy.status === "INACTIVE" ? "Do not execute the discovered project policy without operator approval. " : "") +
       (task.designIssue ?? "Supply executable evidence.") + " " + milestonePrompt(task.refactor?.step) } };
   }
@@ -450,6 +495,8 @@ export class EngineeringSession {
   }
 
   async tool_call(event, ctx) {
+    // Conversation grants no execution permission and creates no evidence.
+    if (ctx.agent?.kind !== "sub" && event.toolName === "ask") return;
     if (this.preparing(ctx)) {
       if (ctx.agent?.kind !== "sub" && event.toolName === "deadlion_verify" && event.input?.action === "prepare") return;
       return {block:true,reason:preparing};
@@ -474,7 +521,7 @@ export class EngineeringSession {
     const view = this.campaigns.get(this.session(ctx));
     if (view?.decision.kind === "waiting" && !task && ctx.agent?.kind !== "sub") {
       if (event.toolName === "todo") return; // Session notes, never campaign evidence.
-      if (event.toolName === "deadlion_verify" && ["plan_checks","bind_invariant"].includes(event.input?.action)) return;
+      if (event.toolName === "deadlion_verify" && ["plan_checks","approve_checks","bind_invariant","retry","setup"].includes(event.input?.action)) return;
     }
     if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName)) return {block: true, reason: view.text};
     if (!task) return;
@@ -652,6 +699,7 @@ export class EngineeringSession {
   }
 
   async session_stop(event, ctx) {
+    if (await this.nativePlan(ctx)) return;
     if (ctx.agent?.kind !== "sub" && this.preparing(ctx)) {
       if (!this.startup.jobs.has(this.session(ctx))) return;
       if (!event.signal?.aborted && !["error","aborted"].includes(event.last_assistant_message?.stopReason))
@@ -855,12 +903,17 @@ export class EngineeringSession {
     await persist(task);
   }
   async correction(task, event, ctx) { return correction(this, task, event, ctx); }
+  async context(event, ctx) {
+    if (event.messages?.some(controlMessage) && await this.nativePlan(ctx))
+      return {messages:event.messages.filter(m => !controlMessage(m))};
+    return recoveryContext(this, event, ctx);
+  }
 }
 
 export default function performance(pi) {
   const controller = new EngineeringSession(pi);
   registerVerifier(pi, controller);
-  pi.on("context", (event, ctx) => recoveryContext(controller, event, ctx));
+  pi.on("context", controller.context.bind(controller));
   pi.on("before_agent_start", controller.before_agent_start.bind(controller));
   pi.on("goal_updated", controller.goal_updated.bind(controller));
   pi.on("tool_call", controller.tool_call.bind(controller));

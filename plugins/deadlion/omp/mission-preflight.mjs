@@ -6,9 +6,10 @@ import { invariantRisk } from './gate.mjs';
 import { execute } from './process.mjs';
 import { unresolvedConstraints } from './refactor-constraints.mjs';
 import { baseCampaignPolicy, catalogApplies, catalogForSteps, delegatedInvariantStages } from './campaign-check-catalog.mjs';
+import {replaceableSuite,replacementRecords} from './catalog-replacements.mjs';
 
-const newStart = 'Review /deadlion setup, approve the missing checks or contract and explicitly use /deadlion new to start a new task. Setup cannot replace this task’s pinned policy.';
-const artifactAction = 'On a selected task, existing artifact paths may receive additive checks via /deadlion policy propose and operator approval. Otherwise: ' + newStart;
+const newStart = 'Inspect checks with deadlion_verify action=setup. If new host execution or scope is needed, use action=approve_setup for the native decision. After approved setup changes, use action=new then action=campaign with the plan. Never replace pinned policy or claim unknown root coverage.';
+const artifactAction = 'An exact executable artifact check needs approved scope and behavior, not a presence check. ' + newStart;
 export const bindingAdvice = 'Only if an independent delegated baseline pytest test demonstrates the obligation, call the native deadlion_verify action=bind_invariant with milestone, path, obligation, exact node and reason. Registration is not PASS; the named test must pass. If none does, leave the obligation NOT VERIFIED and report the missing behavior.';
 const planClaim = check => ({ ...check, paths: check.scope, exact: check.type === 'artifact',
   name:'plan: '+check.name, type:check.type === 'invariant' ? 'functional' : check.type });
@@ -154,9 +155,15 @@ function campaignAction(current,proof,candidates) {
   const eligible=new Set(proof.eligible.map(step=>step.id));
   const next=[eligible.size ? 'Eligible candidates: '+[...eligible].join(', ')+'.' : 'No candidate milestone is eligible for implementation.'];
   if (!current.checkCatalog) {
-    next.push('Review /deadlion refactor automate or delegate the registered plan checks once with /deadlion refactor run --plan-checks. Unsupported commands or missing contracts remain unverified.');
+    next.push('Inspect registered checks with deadlion_verify action=plan_checks. Use action=approve_checks for a genuine new execution or scope decision. Unsupported commands or missing contracts remain NOT VERIFIED.');
     return next.join(' ');
   }
+  const replacements=replacementRecords(current);
+  const refused=candidates.filter(step=>current.checkCatalog.revision.refusals?.[step.id] && !replacements.has(step.id));
+  if(refused.length)next.push('The registered Verify commands for '+refused.map(s=>s.id).join(', ')+
+    ' have no scoped execution authority. Leave those milestones NOT VERIFIED; continue independent eligible work. Neither a component result nor a successful command elsewhere establishes their coverage.');
+  if(refused.some(replaceableSuite))next.push('For a single concrete source file with an independent original test, preview action=plan_checks with milestone, path and the exact pytest node. If the authority is not externally pinned, action=approve_checks can request a native decision to replace that one suite. The original suite stays NOT RUN.');
+  if(refused.length===candidates.length)return next.join(' ');
   const declarations=current.checkCatalog.revision.declarations;
   const added=candidates.filter(step=>!eligible.has(step.id) && !Object.hasOwn(declarations,step.id)).map(step=>step.id);
   if (added.length) next.push(added.join(', ')+' not named in the original grant. On owner continuation at the clean checkpoint, a technical substep may inherit its failed parent’s exact pinned native checks inside a narrower scope. A same-module test split needs authenticated parent evidence and the entire original pytest and contracts group. Review unsupported selections with deadlion_verify action=plan_checks.');
@@ -168,8 +175,8 @@ function campaignAction(current,proof,candidates) {
   return next.join(' ');
 }
 
-export async function missionPreflight(task,steps,signal) {
-  const tree=await read(join(task.directory,'baseline.json'));
+export async function missionPreflight(task,steps,signal,baseline) {
+  const tree=baseline??await read(join(task.directory,'baseline.json'));
   if (digest(JSON.stringify(tree))!==task.baselineHash) throw new Error('Original preflight snapshot changed');
   return planPreflight(task,steps,Object.values(steps),{},tree,signal);
 }

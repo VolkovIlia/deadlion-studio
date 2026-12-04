@@ -28,7 +28,7 @@ test('pinned none refuses the campaign before baseline verification, including a
   const text=await run(task,()=>assert.fail('ran baseline with no approved checks'));
   assert.match(text,/WAITING · NOT VERIFIED/);
   assert.match(text,/T1.*src\.py.*functional/i);
-  assert.match(text,/new.*(start|task)/i);
+  assert.match(text,/action=setup.*action=new.*action=campaign/i);
   assert.equal((await read(join(task.directory,'task.json'))).preflightBlocker,text);
 });
 
@@ -59,7 +59,7 @@ test('policy schedule, exact artifacts and pinned oracle use distinct eligibilit
   await writeFile(join(task.root,'plan.md'),'Status: active\n'+stage('T1','.deadlion/policy.json'));
   task.policy={checks:[suite(['.']),suite(['.deadlion/policy.json'],{name:'presence',type:'artifact',
     argv:['test','-e','.deadlion/policy.json'],requirement:'Valid JSON schema'})]};
-  assert.match(await run(task,noBaseline),/exact executable artifact check[\s\S]*\/deadlion policy propose/);
+  assert.match(await run(task,noBaseline),/exact executable artifact check[\s\S]*not a presence check/);
   await writeFile(join(task.root,'plan.md'),'Status: active\n'+stage('T1','src.py'));
   task.policy={performancePaths:['src.py'],checks:[suite(['.'])]};
   assert.match(await run(task,noBaseline),/src\.py.*approved performance contract/);
@@ -73,7 +73,7 @@ test('a delayed check does not make an uncovered prerequisite actionable',async 
   assert.doesNotMatch(text,/complete eligible/i);
 });
 
-async function dag(t, initial = 42) {
+async function dag(t, initial = 42, lostUpdate = false) {
   const {execFileSync}=await import('node:child_process');
   const {mkdir}=await import('node:fs/promises');
   const {host}=await import('./campaign-replay-fixture.mjs');
@@ -85,8 +85,15 @@ async function dag(t, initial = 42) {
   t.after(async()=>{for(const [k,v] of Object.entries(previous)) if(v===undefined) delete process.env[k]; else process.env[k]=v;
     await rm(root,{recursive:true,force:true});});
   await mkdir(cwd);
-  await writeFile(join(cwd,'plan.md'),'Status: active\n'+stage('T1','client.js')+stage('T2','src.py','plan: suite'));
-  await writeFile(join(cwd,'src.py'),`answer = ${initial}\n`);
+  const first=stage('T1','client.js');
+  await writeFile(join(cwd,'plan.md'),'Status: active\n'+(lostUpdate?first.replace('Verify: suite','Verify: npm test'):first)+stage('T2','src.py','plan: suite'));
+  const recover='def recover_lost(): return "concurrent_modification", []\n';
+  await writeFile(join(cwd,'src.py'),`answer = ${initial}\n`+(lostUpdate?recover:''));
+  if(lostUpdate){
+    await mkdir(join(cwd,'tests'));
+    await writeFile(join(cwd,'tests/test_reconnect.py'),'from src import recover_lost\n'+
+      'def test_reconnect(): assert recover_lost() == ("concurrent_modification", [])\n');
+  }
   await writeFile(join(cwd,'client.js'),'let answer = 42;\n');
   await writeFile(env.DL_ENGINEERING_POLICY,JSON.stringify({checks:[suite(['src.py'],{argv:['python3','-I','-c',
     'from runpy import run_path; assert run_path("src.py")["answer"] == 42']})]}));
@@ -96,6 +103,13 @@ async function dag(t, initial = 42) {
   await client.prompt('Implement the plan.');
   return {client,cwd};
 }
+
+test('changed checkout cannot execute a host suite as the original campaign baseline',async t=>{
+  const {client,cwd}=await dag(t);
+  await writeFile(join(cwd,'src.py'),'answer = -1\n');
+  client.controller.fullCheck=()=>assert.fail('executed a host suite before the checkout was restored');
+  assert.match((await client.verify('campaign',{path:'plan.md'})).next,/WAITING · NOT VERIFIED[\s\S]*checkout changed/i);
+});
 
 test('a failing original functional baseline retains the real receipt without starting a campaign', async t=>{
   const {client,cwd}=await dag(t,41);
@@ -128,4 +142,29 @@ test('replay, status, explicit run and bind share the same preflight after the c
   await assert.rejects(authorizeCampaignRun(client.ctx),problem);
   await assert.rejects(selectManualMilestone(client.ctx,'T1'),problem);
   await assert.rejects(createBoundMilestone(client.ctx,'Implement T1','T1',false),problem);
+});
+
+test('only the owning clean autonomous handoff upgrades a pre-catalog campaign',async t=>{
+  const {activeRefactor}=await import('../plugins/deadlion/omp/refactor.mjs');
+  const {classifyCampaign}=await import('../plugins/deadlion/omp/campaign-replay.mjs');
+  const {state}=await import('../plugins/deadlion/omp/refactor-state.mjs');
+  const {client,cwd}=await dag(t,42,true);
+  assert.match((await client.verify('campaign',{path:'plan.md'})).next,/loss_resync/);
+  const {directory,current}=await activeRefactor(cwd), reference={directory,campaign:current.id};
+  delete current.bootstrapVersion;
+  delete current.checkCatalog; // Durable state of the older verifier at this same clean checkpoint.
+  await save(state(directory),current);
+  const {ctx}=client;
+  await classifyCampaign(ctx,reference,undefined,{reconsider:false});
+  await classifyCampaign({...ctx,sessionManager:{getSessionId:()=>'other'}},reference);
+  assert.equal((await read(state(directory))).checkCatalog,undefined);
+  const owned=await classifyCampaign(ctx,reference);
+  assert.ok(owned.reason.includes('npm test'));
+  const {catalogForSteps}=await import('../plugins/deadlion/omp/campaign-check-catalog.mjs');
+  const upgraded=await read(state(directory));
+  const root=await catalogForSteps(upgraded,[upgraded.steps.T1],{files:{}});
+  assert.deepEqual(root.checks,[]);
+  assert.ok(root.missing.some(row=>row.step==='T1' && row.reason.includes('npm test')));
+  assert.ok(owned.bindable.some(row=>row.milestone==='T2' && row.obligation==='loss_resync'));
+  assert.equal((await read(state(directory))).baseline,current.baseline);
 });

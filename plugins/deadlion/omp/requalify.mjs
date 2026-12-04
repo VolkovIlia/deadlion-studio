@@ -46,9 +46,9 @@ function reviseTools(task, observed, revision) {
   }
 }
 
-export async function requalify(controller, task, key, challenge) {
+export async function requalify(controller, task, key, challenge, confirmCurrent) {
   if (!task) throw new Error('No engineering task to requalify');
-  if (controller.active.has(key)) throw new Error('Stop the active turn before requalifying');
+  if (controller.active.has(key) && !confirmCurrent) throw new Error('Stop the active turn before requalifying');
   if (!challenge) throw new Error('Provide the requalification digest reported by the failed verification');
   const observed = await inventory(task.root, task.policy);
   const before = task.tools.inputs ?? {}, after = observed.inputs ?? {};
@@ -61,6 +61,7 @@ export async function requalify(controller, task, key, challenge) {
   const expected = requalificationDigest(task, observed, changedInputs);
   if (expected !== challenge) throw new Error('Requalification challenge is stale. Review current verifier inputs before using /deadlion requalify ' + expected);
   await checkRequalificationBaseline(task);
+  if (confirmCurrent) await confirmCurrent();
   reviseTools(task, observed, {changedInputs, cause:'operator requalification'});
   delete task.blocker;
   controller.verified.delete(task.id);

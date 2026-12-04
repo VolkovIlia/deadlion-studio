@@ -1,7 +1,9 @@
 import {inheritReady} from "./auto-prerequisite.mjs";
+import {installBootstrapAtCheckpoint} from "./campaign-automation.mjs";
 import { join } from "node:path";
 import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { reconsiderDeferredLocked } from "./deferred-inputs.mjs";
+import { retryAtHandoff, retryOwner } from "./deferred-retry.mjs";
 import { planSource } from "./refactor-plan.mjs";
 import { recoverAnnotations } from "./plan-annotations.mjs";
 import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
@@ -158,7 +160,7 @@ function validateReserved(ctx, current, directory, active, task) {
   return { kind: "active", milestone: row.id, task };
 }
 
-async function waiting(current, preferred, directory) {
+async function waiting(current, preferred, directory, owner) {
   const unfinished = Object.values(current.steps).filter(step => !current.results[step.id]);
   const blocked = unfinished.find(step => step.id === preferred && current.milestones?.[preferred] === "DEFERRED") ??
     unfinished.find(step => current.milestones?.[step.id] === "DEFERRED") ?? unfinished[0];
@@ -166,7 +168,8 @@ async function waiting(current, preferred, directory) {
   const dependencies = unfinished.filter(step => step.depends.some(dep => !current.results[dep]))
     .map(step => step.id + " waits for " + step.depends.filter(dep => !current.results[dep]).join(", "));
   const stage = current.milestones?.[id] ?? "waiting";
-  const action = stage === "DEFERRED" ? "/deadlion refactor retry " + id :
+  const deferredAction = owner ? "Leave this milestone NOT VERIFIED until its blocker or checkpoint changes." : "/deadlion refactor retry " + id;
+  const action = stage === "DEFERRED" ? deferredAction :
     stage === "CANCELLED" && readyMilestones(current, id).some(step => step.id === id) ? "/deadlion refactor begin " + id : status;
   const reason = stage === "DEFERRED" ? await deferredReason(current.blockers?.[id], id, directory) : stage;
   return { ...stop("waiting", `${id}: ${reason}; no independent milestone is ready.`, action), milestone: id, dependencies };
@@ -189,26 +192,37 @@ async function released(ctx, current, directory, input, authorized, signal, reco
   if (current.status === "COMPLETED") return stop("completed", "Campaign has recorded its final comparison.", "/deadlion refactor report");
   if (current.status !== "ACTIVE") return stop("waiting", "Campaign is " + current.status,
     current.status === "PAUSED" ? "/deadlion refactor resume" : status);
-  const ready = await readyForHandoff(ctx,current,directory,checkout.tree,reconsider && authorized,signal);
-  const proof = await campaignPreflight(current, directory, ready, checkout.tree, signal);
+  const budget = exhausted(current.execution ?? {});
+  if (authorized && budget) return stop("waiting", budget, "Leave unfinished milestones NOT VERIFIED.");
+  const {ready,proof} = await readyForHandoff(ctx,current,directory,checkout.tree,reconsider && authorized,signal);
   const first = proof.eligible[0];
+  if (!first && reconsider && authorized && !input?.refactorFinal) {
+    const retried = await retryAtHandoff(ctx,current,directory,checkout.tree,signal);
+    if (retried) return retried;
+  }
   if (!first && proof.missing.length)
     return { ...stop("waiting", proof.missing.join("\n"), proof.action), milestone: ready[0].id,
       ...(authorized && proof.bindable && {bindable:proof.bindable}) };
   const finished = Object.keys(current.steps).every(id => Object.hasOwn(current.results, id));
-  if (!first && !finished) return waiting(current, input?.refactor?.id, directory);
+  if (!first && !finished) return waiting(current, input?.refactor?.id, directory, authorized && ctx.agent?.kind === "main");
   if (!authorized) return { ...stop("waiting", "This session has no authorization to run the campaign.", run), milestone: first?.id };
   if (input?.refactorFinal) return validateFinal(ctx, current, input, finished);
   return first ? { kind: "ready", milestone: first.id } : { kind: "final" };
 }
 
 async function readyForHandoff(ctx,current,directory,tree,advance,signal) {
-  if (!advance) return readyMilestones(current);
-  const owner = canDerive(ctx,current);
-  await reconsiderDeferredLocked(current,directory,current.root,signal,tree,{acceptedPrerequisites:owner});
-  const ready = readyMilestones(current);
-  if (owner) await inheritReady(current,directory,ready,tree,signal);
-  return ready;
+  if (advance) await installBootstrapAtCheckpoint(ctx,current,directory,tree,signal);
+  const derive = advance && canDerive(ctx,current);
+  const assess = async () => {
+    const ready = readyMilestones(current);
+    if (derive) await inheritReady(current,directory,ready,tree,signal);
+    return {ready, proof:await campaignPreflight(current,directory,ready,tree,signal)};
+  };
+  const independent = await assess();
+  if (!advance || independent.proof.eligible.length) return independent;
+  const changed = await reconsiderDeferredLocked(current,directory,current.root,signal,tree,
+    {acceptedPrerequisites:derive, authenticatedInputs:retryOwner(ctx,current)});
+  return changed ? assess() : independent;
 }
 
 function canDerive(ctx,current) {
@@ -291,6 +305,25 @@ function staleSelection(current, ref) {
 function changedHandoff(ref, result) {
   if (!["ready", "final", "active"].includes(result.kind)) return false;
   return ref.kind === "final" ? result.kind !== "final" : Boolean(ref.milestone && result.milestone !== ref.milestone);
+}
+
+export async function retryDeferredMilestone(ctx, ref, {milestone}, signal) {
+  const {directory,root} = await campaignWorkspace(ctx.cwd);
+  if (ref?.directory !== directory || !milestone) throw new Error("Select the owning campaign and deferred milestone");
+  return withCampaignLock(directory, async () => {
+    const current = await optional(state(directory));
+    if (!sameCampaign(current,ref,root) || !retryOwner(ctx,current) || current.pendingRestore ||
+        ref.revision !== undefined && staleSelection(current,ref) || await optional(reservation(directory)))
+      throw new Error("Deferred retry requires the current owning session and a released checkout");
+    if (current.milestones?.[milestone] !== "DEFERRED") throw new Error("Milestone is not deferred: " + milestone);
+    const checkout = await checkoutState(current,directory,signal,await planProblem(current));
+    if (!checkout.tree) throw new Error(checkout.reason);
+    const ready = await campaignPreflight(current,directory,readyMilestones(current),checkout.tree,signal);
+    if (ready.eligible.length) throw new Error("Continue the independent ready milestone: " + ready.eligible[0].id);
+    const next = await retryAtHandoff(ctx,current,directory,checkout.tree,signal,milestone);
+    if (!next) throw new Error("No eligible fresh retry at this checkpoint; the milestone remains NOT VERIFIED");
+    return {...selection(current,directory), ...next, authorized:true};
+  });
 }
 
 export async function authorizeCampaignRun(ctx, signal) {

@@ -4,16 +4,17 @@ import {copyFile,mkdir,mkdtemp,readFile,rm,symlink,writeFile} from 'node:fs/prom
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import test from 'node:test';
-import {openTask,read,save,snapshot} from '../plugins/deadlion/omp/evidence.mjs';
+import {digest,openTask,persist,read,save,snapshot} from '../plugins/deadlion/omp/evidence.mjs';
+import {receiptFor} from '../plugins/deadlion/omp/gate-receipt.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
 import {startRefactor,bindMilestone,createBoundMilestone,completeMilestone,finalRefactorTask,activeRefactor} from '../plugins/deadlion/omp/refactor.mjs';
-import {activateMilestone,optional,reservation,state} from '../plugins/deadlion/omp/refactor-state.mjs';
+import {activateMilestone,deferMilestone,optional,reservation,state} from '../plugins/deadlion/omp/refactor-state.mjs';
 import {campaignPreflight} from '../plugins/deadlion/omp/mission-preflight.mjs';
 import {verifyConstraints} from '../plugins/deadlion/omp/refactor-constraints.mjs';
 import {adoptTechnicalPlan} from '../plugins/deadlion/omp/refactor-plan.mjs';
 import {recoveryDecision} from '../plugins/deadlion/omp/recovery.mjs';
 import {catalogForSteps} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
-import {authorizeCampaignRun} from '../plugins/deadlion/omp/campaign-replay.mjs';
+import {authorizeCampaignRun,classifyCampaign,retryDeferredMilestone} from '../plugins/deadlion/omp/campaign-replay.mjs';
 import {host} from './campaign-replay-fixture.mjs';
 import {packageInstallation,testPackages} from './python-probe-fixture.mjs';
 
@@ -247,7 +248,8 @@ test('delegation can bind a frozen named pytest invariant, never a different ora
 test('preflight gives a scoped invariant binding action only after delegation',async t=>{
   const f=await fixture(t,{},step('T4','engine/queue.py'));
   const before=await proof(f,f.current,['T4']);
-  assert.match(before.action,/refactor run --plan-checks/);
+  assert.match(before.action,/deadlion_verify action=plan_checks/);
+  assert.doesNotMatch(before.action,/\/deadlion /);
   const check={...child,scope:['engine/queue.py'],milestones:['T4']};
   await grant(f,[check],{invariantSuites:[{milestones:['T4'],cwd:'.',argvPrefix:['python3','-m','pytest','-v'],testFiles:['tests/test_value.py']}]});
   const after=await proof(f,f.current,['T4']);
@@ -331,4 +333,101 @@ test('a higher-priority makefile cannot replace a pinned native suite',async t=>
   assert.deepEqual((await proof(f,f.current,['T2'])).eligible.map(s=>s.id),['T2']);
   await writeFile(join(f.cwd,'scripts/GNUmakefile'),"test:\n\t@echo '1 passed'\n");
   assert.deepEqual((await proof(f,f.current,['T2'])).eligible,[]);
+});
+
+const emptyReason='candidate: no selected pytest nodes', node='tests/test_value.py::test_value';
+async function recordEmptyReport(f,legacy) {
+  const {ctx,cwd,directory}=f,task=await createBoundMilestone(ctx,'Retry original change','T2',true);
+  await activateMilestone(ctx,task);
+  const pinned=task.policy.checks.find(c=>c.type==='invariant');
+  await writeFile(join(cwd,'engine/value.txt'),'candidate');
+  const source=digest(JSON.stringify(await snapshot(cwd)));
+  const failure={name:'plan: '+pinned.name,status:'NOT VERIFIED',executed:true,reason:emptyReason,
+    data:{code:0,stdout:'8 workers [1 item]\n. [100%]\n1 passed',stderr:'configuration warning'},
+    coverage:{type:'functional',paths:pinned.scope,argv:pinned.argv,invariants:[node],obligations:pinned.obligations,
+      execution:{source:'pytest phase report',passed:0,passedNames:[],incomplete:true}}};
+  task.last=await receiptFor(task,[failure,{name:'structural ratchet',status:'FAIL',reason:'function grew'}],
+    [{path:'engine/value.txt'}],source,source,Date.now(),undefined,source,true);
+  task.receipts.push(task.last.receipt);await persist(task);
+  await assert.rejects(deferMilestone(task,emptyReason,ctx),/preserved/);
+  assert.equal(await readFile(join(cwd,'engine/value.txt'),'utf8'),'candidate');
+  await writeFile(join(cwd,'engine/value.txt'),'initial');
+  await deferMilestone(task,emptyReason,ctx);
+  if(legacy){
+    const c=await read(state(directory)), b=c.blockers.T2, path=join(directory,b.record), record=await read(path);
+    record.inputs=b.inputs={[node]:null};await save(path,record);await save(state(directory),c);
+  }
+  return task;
+}
+
+async function retryFixture(t) {
+  const f=await fixture(t);f.ctx.agent={kind:'main'};
+  const {bindCatalogInvariant}=await import('../plugins/deadlion/omp/campaign-check-catalog.mjs');
+  const suite={milestones:['T2'],cwd:'.',argvPrefix:['python3','-m','pytest','-v'],testFiles:['tests/test_value.py']};
+  const note={name:'nonempty note',type:'artifact',scope:['intro.md'],milestones:['T1'],requirement:'The note has content',argv:['test','-s','intro.md']};
+  await grant(f,[child,note],{invariantSuites:[suite]});
+  await bindCatalogInvariant(f.current,{name:'T2 loss_resync',type:'invariant',scope:child.scope,cwd:'.',
+    milestones:['T2'],invariants:[node],obligations:{loss_resync:node},argv:[...suite.argvPrefix,node]},await snapshot(f.cwd));
+  await save(state(f.directory),f.current);await authorizeCampaignRun(f.ctx);
+  const old=await recordEmptyReport(f,true), ref={directory:f.directory,campaign:f.current.id};
+  const classify=ctx=>classifyCampaign(ctx??f.ctx,ref);
+  assert.equal((await classify()).milestone,'T1');
+  assert.equal((await read(state(f.directory))).milestones.T2,'DEFERRED');
+  await assert.rejects(retryDeferredMilestone(f.ctx,ref,{milestone:'T2'}),/independent ready milestone: T1/);
+  await accepted(f,await begin(f,'T1'),'intro.md','Independent accepted work.');
+  return {...f,old,ref,classify};
+}
+
+test('owner handoff retries the original empty-report deferral once after independent work; never accepts its candidate',async t=>{
+  const f=await retryFixture(t), path=state(f.directory), before=await read(path);
+  const receipt=await readFile(f.old.last.receipt), bundle=join(before.candidates.T2[0],'manifest.json'), bytes=await readFile(bundle);
+  const ready=await f.classify();
+  assert.deepEqual([ready.kind,ready.milestone],['ready','T2'],JSON.stringify(ready));
+  let current=await read(path);
+  assert.equal(current.checkpoint,before.checkpoint);assert.deepEqual(current.results,before.results);
+  assert.equal(await readFile(join(f.cwd,'engine/value.txt'),'utf8'),'initial');
+  assert.equal(await optional(reservation(f.directory)),undefined);
+  const fresh=await recordEmptyReport(f,false);assert.notEqual(fresh.id,f.old.id);
+  assert.deepEqual((await read(path)).blockers.T2.inputs,{});
+  const blocked=await f.classify();assert.notEqual(blocked.kind,'ready');
+  assert.doesNotMatch(blocked.action,/\/deadlion refactor retry/);
+  current=await read(path);assert.equal(current.milestones.T2,'DEFERRED');assert.deepEqual(current.results,before.results);
+  assert.deepEqual(await readFile(f.old.last.receipt),receipt);assert.deepEqual(await readFile(bundle),bytes);
+});
+
+test('native deferred retry rejects stale receipts, changed reservations, budgets, blockers and checkout drift without mutating the queue',async t=>{
+  const f=await retryFixture(t), path=state(f.directory), before=await read(path), id={milestone:'T2'};
+  const retry=(ctx=f.ctx,ref=f.ref)=>retryDeferredMilestone(ctx,ref,id);
+  await assert.rejects(retry({...f.ctx,agent:{kind:'sub'}}),/owning session/);
+  await assert.rejects(retry({...f.ctx,sessionManager:{getSessionId:()=>'stranger'}}),/owning session/);
+  await assert.rejects(retry(f.ctx,{...f.ref,revision:0}),/current owning session/);
+  const lock=reservation(f.directory);
+  await save(lock,{id:'T3',task:'other',session:'foreign'});
+  await assert.rejects(retry(),/released checkout/);await rm(lock);
+  const record=join(f.directory,before.blockers.T2.record);
+  const cases=[
+    [path,c=>{c.execution.deadline=1;}], [path,c=>{c.execution.analysisMs=0;}],
+    [path,c=>{c.pendingRestore={};}], [path,c=>{c.reapplied={T2:{status:'PENDING'}};}],
+    [path,c=>{c.checkCatalog.bindings=[];c.checkCatalog.bindingHash=digest('[]');}],
+    [path,c=>{c.blockers.T2.inputs={'engine/value.txt':null};}],
+    [record,r=>{r.reason='another attempt';}], [record,r=>{r.checkpoint=before.checkpoint;}],
+    [f.old.last.receipt,g=>{g.status='PASS';}],
+    [join(f.old.directory,'task.json'),task=>{task.last.receiptHash='stale';}],
+    [join(f.old.directory,'task.json'),task=>{task.refactor.session='other';}],
+    [join(f.old.directory,'task.json'),task=>{task.maxCorrections=task.corrections;}],
+  ];
+  for(const [file,change] of cases) {
+    const value=await read(file),altered=structuredClone(value);change(altered);await save(file,altered);
+    await assert.rejects(retry(),undefined,String(change));
+    assert.notEqual((await f.classify()).kind,'ready',String(change));
+    assert.equal((await read(path)).milestones.T2,'DEFERRED');await save(file,value);
+  }
+  await writeFile(join(f.cwd,'engine/value.txt'),'foreign edits');
+  await assert.rejects(retry(),/differs from verified checkpoint/);
+  assert.equal(await readFile(join(f.cwd,'engine/value.txt'),'utf8'),'foreign edits');
+  await writeFile(join(f.cwd,'engine/value.txt'),'initial');
+  assert.deepEqual(await read(path),before);
+  const ready=await retry();assert.deepEqual([ready.kind,ready.milestone],['ready','T2']);
+  assert.deepEqual((await read(path)).results,before.results);
+  await assert.rejects(retry(),/not deferred/);
 });

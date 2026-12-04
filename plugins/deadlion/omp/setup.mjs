@@ -88,10 +88,21 @@ export async function setup(cwd, home, approve, save) {
     const uncovered = components.filter(component => !Object.values(scopes).flat().some(path => contains(path, component)));
     lines.push("Project-native tools approved. Uncovered components · " + (uncovered.join(", ") || "none declared"));
     if (!Object.keys(scopes).length) lines.push("No functional checks approved.");
+    lines.push("For an unstarted preflight the agent can continue with deadlion_verify action=campaign; no manual task switch is needed.");
     lines.push("New tasks may use this setup; an existing task retains its pinned inputs.");
   } else {
     if (approve) lines.push("Fingerprint mismatch. Nothing written. Review the current proposal.");
     lines.push(...proposal(project));
   }
   return lines.join("\n");
+}
+
+// Native workflow callers need a structured result, not a scraped slash-command message.
+export async function authorizeSetup(ctx,expected,scopes,signal,save,home){
+  const project=await discover(ctx.cwd,{signal});
+  if(process.env.DL_ENGINEERING_POLICY || project.fingerprint!==expected)
+    throw new Error("Discovery or engineering policy changed during review; setup was not approved");
+  const checked=parseScopes(project,JSON.stringify(scopes));
+  signal?.throwIfAborted();
+  await save(store(home,project.root),{root:project.root,fingerprint:expected,scopes:checked});
 }

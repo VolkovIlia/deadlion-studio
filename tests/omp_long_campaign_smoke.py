@@ -273,7 +273,7 @@ def tool_blocker(root, server):
 
     verdict, failure = run(steps)
     assert verdict["state"] == "WAITING" and verdict["status"] == "NOT VERIFIED", (verdict, failure)
-    assert verdict["mission"] == original["id"] and verdict["next"] == "/deadlion refactor retry T1", verdict
+    assert verdict["mission"] == original["id"] and "/deadlion refactor retry" not in verdict["next"], verdict
     current = json.loads((directory / "plan-state.json").read_bytes())
     assert current["milestones"]["T1"] == "DEFERRED" and set(current["results"]) == {"T2"}, current
     assert current["blockers"]["T1"]["tools"]["detekt"]["status"] == "unavailable", current["blockers"]

@@ -82,6 +82,12 @@ function checkWitnessPins(step,current,spec){
   }
 }
 
+function boundInvariantNode(step,args){
+  if(step.type!=='invariant' || step.invariants?.length!==1)return;
+  const [node]=step.invariants;
+  if(Object.values(step.obligations??{}).includes(node) && args.includes(node))return node;
+}
+
 export async function campaignPytestCheck(task,step,current,ctx,options){
   if(!task.catalogRevision || !step.campaignCatalog || !['functional','invariant'].includes(step.type) ||
       (step.cwd??'.')!=='.' || !/^python(?:3(?:\.\d+)?)?$/.test(basename(step.argv[0])) ||
@@ -94,7 +100,8 @@ export async function campaignPytestCheck(task,step,current,ctx,options){
     checkWitnessPins(step,current,spec);
     if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
     const paths=Object.keys(current.files).filter(p=>!current.files[p][0] && step.scope.some(s=>contains(s,p)));
-    const result=await runCandidatePytest({task,current,python,options,codegenPython:step.codegenPython},paths,step.argv.slice(3));
+    const args=step.argv.slice(3), serialNode=boundInvariantNode(step,args);
+    const result=await runCandidatePytest({task,current,python,options,codegenPython:step.codegenPython,serialNode},paths,args);
     return {name,executed:true,...candidateEvidence(result,step)};
   } catch(error){
     if(options().signal?.aborted)throw error;

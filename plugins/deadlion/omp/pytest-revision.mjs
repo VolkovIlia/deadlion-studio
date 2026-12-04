@@ -157,6 +157,7 @@ function addedCases(original,revised,added) {
 export function candidateEvidence(result,step){
   const {code,stdout,stderr}=result;
   const data={code,stdout,stderr};
+  if(result.pytestReport?.workerPolicy)data.workerPolicy=result.pytestReport.workerPolicy;
   let items;
   try {
     items=reportItems(result,'candidate');

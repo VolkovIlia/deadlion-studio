@@ -12,6 +12,7 @@ import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
 import {projectedScriptInputs} from './prerequisite-contracts.mjs';
 import {qualifyCodegenGroups} from './pytest-codegen-group.mjs';
+import {replacementRecords,reviewReplacement} from './catalog-replacements.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -103,7 +104,13 @@ async function pin(check,root,tree,cache){
 const binding=current=>({campaign:current.id,root:current.root,baseline:current.baseline,checkpoint:current.checkpoint,
   planHash:current.planHash,revision:current.revision,history:hash(current.artifactPolicy??null)});
 
-export async function prepareCatalogGrant(task,current,catalog,{signal,invariantSuites=[]}={}){
+function verifyRunners(policy){
+  const names=new Set([policy.tests,...(policy.checks??[]).map(c=>c.argv)]
+    .filter(argv=>argv?.[1]==='-m' && argv[2]==='pytest').map(argv=>argv[0]));
+  return [...names].map(name=>[name,'-m','pytest']);
+}
+
+export async function prepareCatalogGrant(task,current,catalog,{signal,invariantSuites=[],refusals}={}){
   if(current.checkCatalog)throw new Error('Campaign already has a check catalog grant');
   if(!Array.isArray(catalog))throw new Error('Campaign catalog must be an array');
   if(task.root!==current.root || (task.refactor ? task.refactor.campaign!==current.id || task.baselineHash!==current.checkpoint :
@@ -133,11 +140,10 @@ export async function prepareCatalogGrant(task,current,catalog,{signal,invariant
     }
   });
   const declarations=Object.fromEntries(Object.values(current.steps).map(step=>[step.id,declaration(step)]));
-  const runners=new Set([policy.tests,...(policy.checks??[]).map(c=>c.argv)]
-    .filter(argv=>argv?.[1]==='-m' && argv[2]==='pytest').map(argv=>argv[0]));
   const revision={...binding(current),source:hash(tree),policyHash:hash(policy),verifier:hash(observed),
     reservedNames:(policy.checks??[]).map(c=>c.name),declarations,catalog,pins,invariantSuites:suites,unavailable,
-    verifyRunners:[...runners].map(runner=>[runner,'-m','pytest'])};
+    ...(refusals && {refusals}),
+    verifyRunners:verifyRunners(policy)};
   return {revision,challenge:hash(revision)};
 }
 
@@ -250,6 +256,31 @@ async function selectWitnesses(current,steps,tree,checks,missing,select) {
   }
 }
 
+export async function previewScopedReplacement(current,task,request,tree){
+  catalogRevision(current);
+  return reviewReplacement(current,task,request,tree,entry=>{
+    validateEntry(entry,current);
+    validatePolicy({checks:[entry]},modes,tree.files);
+    return pin(entry,current.root,tree,new Map());
+  });
+}
+
+async function refusedChecks(current,steps,{checks,missing},select){
+  const refusals=current.checkCatalog.revision.refusals;
+  if(!refusals)return;
+  const reviewed=replacementRecords(current);
+  for(const step of steps){
+    if(!refusals[step.id])continue;
+    const replacement=reviewed.get(step.id);
+    if(replacement && replacement.context.declaration===declaration(step) && same(step.scope,replacement.entry.scope) &&
+      step.verify===replacement.context.originalVerify){
+      try {checks.push(await select(replacement.entry,replacement.pin));continue;}
+      catch(error){missing.push({entry:replacement.entry,step:step.id,reason:error.message});}
+    }
+    for(const reason of refusals[step.id])missing.push({entry:{scope:step.scope},step:step.id,reason});
+  }
+}
+
 export async function catalogForSteps(current,steps,tree,requireArtifacts=false){
   const revision=catalogRevision(current);
   const checks=[],missing=[],cache=new Map();
@@ -269,6 +300,7 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
   }
   if(revision){
     const select=(entry,pin)=>selectedCheck(current,entry,pin,tree,cache,requireArtifacts);
+    await refusedChecks(current,steps,{checks,missing},select);
     await selectPrerequisites(current,revision,steps,{checks,missing},select);
     await selectWitnesses(current,steps,tree,checks,missing,select);
     missing.push(...await qualifyCodegenGroups(checks,revision));

@@ -1,5 +1,6 @@
-import { persist } from "./evidence.mjs";
-import { activeRefactor, saveCampaignFinal, startRefactor } from "./refactor.mjs";
+import { join } from "node:path";
+import { persist, read } from "./evidence.mjs";
+import { activeRefactor, initialCheckpoint, saveCampaignFinal, startRefactor } from "./refactor.mjs";
 import { activateMilestone, deferMilestone, reservation, withCampaignLock, optional } from "./refactor-state.mjs";
 import { selectCampaign, showCampaign } from "./campaign-context.mjs";
 import { approvalMessage, operatorWait } from "./approval-wait.mjs";
@@ -7,7 +8,7 @@ import { planSource } from "./refactor-plan.mjs";
 import { baselineProblem, missionPreflight, preflightText } from "./mission-preflight.mjs";
 import { recordVerdict } from "./task-input.mjs";
 
-import { standingPlanChecks } from "./plan-check-proposal.mjs";
+import { launchProposal } from "./campaign-bootstrap.mjs";
 
 async function preflightWait(task, missing, action) {
   task.state = "WAITING";
@@ -28,6 +29,22 @@ export async function advanceMission(controller, task, ctx, reason, signal) {
   return `${reason}. Same mission ${child.refactor?.campaign ?? child.missionId}. ${next}`;
 }
 
+async function hostBaselineChanged(task,spec,baseline,signal) {
+  if (!task.policyFile && !task.policy.setupApproval) return false;
+  return !await initialCheckpoint(task,task.root,spec.path,true,signal,baseline);
+}
+
+async function originalGate(controller, task, ctx, signal) {
+  delete task.preflightBlocker;
+  delete task.blocker;
+  task.baselineCapture = true;
+  const report = await controller.fullCheck(task, signal, ctx);
+  // A workload measurement is not a campaign gate.
+  if (report.purpose && task.baselineReceipt && !operatorWait(task))
+    return controller.fullCheck(task, signal, ctx);
+  return report;
+}
+
 export async function startMission(controller, task, ctx, plan, signal) {
   if (!plan || task.refactor || task.refactorFinal)
     throw new Error("Provide a project-relative Markdown plan path with path (or plan) before implementation.");
@@ -37,18 +54,16 @@ export async function startMission(controller, task, ctx, plan, signal) {
     return preflightWait(task, [`Plan → ${plan} → ${error.message}`],
       "Supply a valid project-relative milestone plan and retry the campaign before editing implementation files.");
   }
-  const proposal = standingPlanChecks(task,spec);
+  const baseline = await read(join(task.directory,"baseline.json"));
+  const proposal = launchProposal(task,spec,baseline);
   if (proposal?.unsupported.length) return preflightWait(task,proposal.unsupported,
-    "Use a supported native test selector within the pinned campaign grant; do not execute arbitrary plan text.");
+    "Use an original component-scoped pytest selector for offline verification. For a discovered host suite, inspect action=setup and use action=approve_setup only if new authority is needed. Do not run arbitrary plan text.");
   const projected = proposal ? {...task,policy:{...task.policy,checks:[...task.policy.checks ?? [],...proposal.catalog]}} : task;
-  const {eligible, missing, action} = await missionPreflight(projected, spec.steps, signal);
+  const {eligible, missing, action} = await missionPreflight(projected, spec.steps, signal, baseline);
   if (!proposal && !eligible.some(step => !step.depends.length)) return preflightWait(task, missing, action);
-  delete task.preflightBlocker;
-  delete task.blocker;
-  task.baselineCapture = true;
-  let report = await controller.fullCheck(task, signal, ctx);
-  if (report.purpose && task.baselineReceipt && !operatorWait(task))
-    report = await controller.fullCheck(task, signal, ctx); // A workload measurement is not a campaign gate.
+  if (await hostBaselineChanged(task,spec,baseline,signal)) return preflightWait(task,["Original checkout changed before host verification."],
+    "Restore the original baseline inputs; the campaign did not execute host checks or accept implementation changes.");
+  const report = await originalGate(controller, task, ctx, signal);
   if (operatorWait(task)) return approvalMessage(operatorWait(task));
   const problem = baselineProblem(report, task.policy, spec.steps);
   if (problem) return preflightWait(task, [problem, ...missing],

@@ -1,0 +1,129 @@
+import {basename,join} from 'node:path';
+import {emptyPytestReport} from './blocker-inputs.mjs';
+import {saveDurable} from './candidate-bundle.mjs';
+import {catalogRevision} from './campaign-check-catalog.mjs';
+import {declaration} from './catalog-prerequisites.mjs';
+import {pytestNodeFile} from './catalog-invariants.mjs';
+import {contains} from './coverage.mjs';
+import {accepted,recordedRefusal,frozenPlan} from './deferred-prerequisite.mjs';
+import {digest,snapshot} from './evidence.mjs';
+import {exhausted,limit} from './execution.mjs';
+import {campaignPreflight} from './mission-preflight.mjs';
+import {activeOperation} from './operations.mjs';
+import {optional,state} from './refactor-state.mjs';
+
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const hash=value=>digest(JSON.stringify(value));
+
+export function retryOwner(ctx,current) {
+  const session=ctx.sessionManager?.getSessionId();
+  return !!session && ctx.agent?.kind==='main' && session===current.selection?.session &&
+    ['campaign','run'].includes(current.selection.kind);
+}
+
+async function refusal(current,directory,id) {
+  const blocker=current.blockers?.[id];
+  if(!blocker || Object.keys(blocker.tools??{}).length || blocker.commands?.length)return;
+  const previous=await recordedRefusal(current,directory,id,blocker);
+  if(!previous)return;
+  const {task,gate,ref,record}=previous;
+  if(!finishedOwnerAttempt(task,current.selection.session) || !retainsAuthority(current,task,gate))return;
+  if(!scopedFailure(gate,ref.step) || !same(current.steps[id],ref.step) || !await frozenPlan(directory,ref))return;
+  const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && c.reason===record.reason);
+  if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status && f.reason===record.reason))return;
+  if(!retryableFailure(failure,record,task))return;
+  return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,deferred:blocker.record};
+}
+
+function finishedOwnerAttempt(task,session) {
+  const op=task.lastOperation;
+  if(activeOperation(task) || !op?.collected && ['COMPLETE','PENDING'].includes(op?.status))return false;
+  return task.autonomous && task.refactor.session===session && !exhausted(task) && task.corrections<limit(task.maxCorrections);
+}
+
+function scopedFailure(gate,step) {
+  return gate.receiptScope.kind==='CHANGED_SCOPE' && gate.paths.length &&
+    gate.paths.every(path=>step.scope.some(scope=>contains(scope,path))) &&
+    !gate.checks.some(check=>check.restartRequired || check.requalification);
+}
+
+function retainsAuthority(current,task,gate) {
+  const grant=current.checkCatalog;
+  if(!same(task.policy,gate.policy))return false;
+  if(task.catalogRevision!==grant?.challenge || gate.policy.campaignGrant!==task.catalogRevision)return false;
+  if(!grant)return true;
+  const checks=task.policy.checks?.filter(c=>c.campaignCatalog)??[];
+  if(hash(checks)!==task.catalogSelection)return false;
+  const entries=[...grant.revision.catalog,...grant.bindings??[]];
+  return checks.filter(c=>c.type==='invariant').every(check=>entries.some(entry=>
+    entry.name===check.name && Object.keys(entry).every(key=>same(entry[key],check[key]))));
+}
+
+function retryableFailure(failure,record,task) {
+  const inputs=Object.entries(record.inputs??{});
+  if(failure.reusedEvidence)return false;
+  if(!emptyPytestReport(failure))return !inputs.length && !/no selected pytest nodes/.test(record.reason) &&
+    (failure.executed===true || failure.name==='structural ratchet');
+  const check=failedPytestCheck(failure,task.policy);
+  if(!check)return false;
+  // Older controllers mistook pytest selectors (and sometimes the -m module) for
+  // absent files by matching unrelated config/version warnings in pytest stderr.
+  const module=check.argv[1]==='-m' && check.argv[2]==='pytest';
+  if(basename(check.argv[0])!=='pytest' && !module)return false;
+  const pseudo=new Set(check.argv.filter(pytestNodeFile).map(arg=>join(check.cwd??'.',arg)));
+  if(module)pseudo.add(join(check.cwd??'.','pytest'));
+  return inputs.every(([path,value])=>value===null && pseudo.has(path));
+}
+
+function failedPytestCheck(failure,policy) {
+  const check=failure.name==='functional tests' ? {argv:policy.tests,scope:policy.testsScope} :
+    policy.checks?.find(c=>'plan: '+c.name===failure.name);
+  const observed=failure.coverage;
+  if(check?.argv && same(check.argv,observed.argv) && same(check.scope,observed.paths) &&
+      same(check.obligations,observed.obligations) && same(check.invariants,observed.invariants))return check;
+}
+
+async function admitted(current,directory,step,grant) {
+  const proof=await refusal(current,directory,step.id);
+  if(!proof)return;
+  const old=await optional(join(directory,'plans','1.json'));
+  if(!old?.steps || hash(old.steps)!==old.planHash || !old.steps[step.id] ||
+      declaration(step)!==declaration(old.steps[step.id]))return;
+  if(grant && (grant.revision===1 && old.planHash!==grant.planHash || grant.declarations[step.id]!==declaration(step)))return;
+  for(const dep of step.depends)if(!await accepted(current,directory,dep))return;
+  return proof;
+}
+
+function openCheckpoint(ctx,current,tree) {
+  return retryOwner(ctx,current) && current.status==='ACTIVE' && !current.pendingRestore && !Object.keys(current.reapplied??{}).length &&
+    !exhausted(current.execution??{}) && current.planningStop?.checkpoint!==current.checkpoint && hash(tree)===current.checkpoint;
+}
+
+function retryDue(current,{id,depends}) {
+  return current.milestones?.[id]==='DEFERRED' && !current.results[id] && depends.every(dep=>current.results[dep]) &&
+    !current.retryHistory?.[id]?.some(row=>row.checkpoint===current.checkpoint);
+}
+
+// Called under the campaign lock, after ordinary ready work was preflighted and
+// no reservation exists. Never applies the old candidate or credits its checks.
+export async function retryAtHandoff(ctx,current,directory,tree,signal,wanted) {
+  if(!openCheckpoint(ctx,current,tree))return;
+  const grant=catalogRevision(current);
+  for(const step of Object.values(current.steps)) {
+    const id=step.id;
+    if(wanted && id!==wanted || !retryDue(current,step))continue;
+    signal?.throwIfAborted();
+    const proof=await admitted(current,directory,step,grant);
+    if(!proof)continue;
+    const preflight=await campaignPreflight(current,directory,[step],tree,signal);
+    if(!preflight.eligible.length)continue;
+    if(hash(await snapshot(current.root,{signal}))!==current.checkpoint || exhausted(current.execution??{}))
+      throw new Error('Checkout or budget changed before deferred milestone retry');
+    signal?.throwIfAborted();
+    const history=current.retryHistory??={};
+    (history[id]??=[]).push({...proof,checkpoint:current.checkpoint});
+    current.milestones[id]='READY';
+    await saveDurable(state(directory),current);
+    return {kind:'ready',milestone:id};
+  }
+}

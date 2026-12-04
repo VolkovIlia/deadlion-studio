@@ -38,6 +38,7 @@ class Reporter:
         self.rejected = None
         self.marked = None
         self.unselected = {}
+        self.collection = None
 
     def pytest_collectreport(self, report):
         if not report.passed:
@@ -77,11 +78,83 @@ class Reporter:
                 record['failedCall'] = True
             record['assertSpan'] = assert_span(item, call)
 
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node):
+        # Before xdist restores project imports, pin the same runner and
+        # reporter the controller loaded. Neither may resolve to /work.
+        packages = str(Path(pytest.__file__).resolve().parent.parent)
+        verifier = str(Path(__file__).resolve().parent)
+        node.gateway.remote_exec(
+            f'import sys\nsys.path[:0] = [{verifier!r}, {packages!r}]\n'
+            'import pytest, pytest_revision_report\n'
+        ).waitclose()
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node, error):
+        data = getattr(node, 'workeroutput', {}).get('deadlion_report')
+        if error or not data:
+            self.rejected = 'pytest worker crashed or returned no structured report'
+            return
+        self.rejected = self.rejected or data['rejected']
+        self.marked = self.marked or data['marked']
+        items = data['items']
+        if data['exit'] not in (0, 1, 5) or data['exit'] == 5 and items:
+            self.rejected = f"unexpected pytest worker exit: {data['exit']}"
+        if data['exit'] == 1 and not any('failed' in row['phases'].values() for row in items.values()):
+            self.rejected = 'pytest worker failed outside reported test phases'
+        definitions = {key: record['definition'] for key, record in items.items()}
+        collection = (definitions, data['deselected'])
+        if self.collection is None:
+            self.collection = collection
+            self.items = items
+            return
+        if self.collection != collection:
+            self.rejected = 'pytest workers collected different nodes'
+            return
+        for key, record in items.items():
+            if not record['phases']:
+                continue
+            if self.items[key]['phases']:
+                self.rejected = f'repeated execution across pytest workers: {key}'
+            self.items[key] = record
+
     def pytest_sessionfinish(self, session, exitstatus):
         data = {'version': 1, 'exit': int(exitstatus), 'rejected': self.rejected, 'marked': self.marked,
                 'items': self.items, 'deselected': sorted(set(self.unselected.values()))}
+        if getattr(session.config, '_deadlion_serial_node', None):
+            data['workerPolicy'] = {'mode': 'serial', 'workers': 0, 'node': session.config._deadlion_serial_node}
+            if self.collection is not None or list(self.items) != [session.config._deadlion_serial_node]:
+                data['rejected'] = 'bound serial invariant did not execute its exact node'
+        if hasattr(session.config, 'workeroutput'):
+            session.config.workeroutput['deadlion_report'] = data
+            return
+        if self.collection is not None:
+            data['deselected'] = self.collection[1]
         self.path.write_text(json.dumps(data, separators=(',', ':')), encoding='utf-8')
 
 
 def pytest_configure(config):
     config.pluginmanager.register(Reporter(Path(os.environ['DL_PYTEST_REVISION_REPORT'])))
+
+
+def pytest_load_initial_conftests(early_config, parser):
+    node = os.environ.get('DL_PYTEST_SERIAL_NODE')
+    if not node or not early_config.pluginmanager.hasplugin('xdist'):
+        return
+    # Parse the grant, not the merged pytest.ini/environment arguments. Let
+    # pytest recognize compact flags, response files and plugin option values.
+    grant = parser.parse_known_args(early_config.invocation_params.args)
+    if (grant.numprocesses is None and grant.dist == 'no' and not grant.distload
+            and not grant.tx and not grant.px and grant.maxprocesses is None
+            and not any(value.startswith('addopts=') for value in grant.override_ini or ())):
+        early_config._deadlion_bound_node = node
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_cmdline_main(config):
+    # xdist resolves auto and starts gateways after this hook's wrapper enters.
+    node = getattr(config, '_deadlion_bound_node', None)
+    if node and config.args == [node] and not hasattr(config, 'workerinput'):
+        config.option.numprocesses = 0
+        config._deadlion_serial_node = node
+    yield

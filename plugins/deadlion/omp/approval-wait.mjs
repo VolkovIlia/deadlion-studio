@@ -21,13 +21,14 @@ export function operatorWait(task) {
   if (task?.state !== 'AWAITING_APPROVAL' && !(task?.state === 'AWAITING_RESTART' && restartHere.has(task))) return;
   const failure = operatorFailure(task.last);
   if (!failure) return;
-  const next = failure.restartRequired ? 'Restart OMP and reopen this same session.' : '/deadlion requalify ' + failure.requalification;
+  const next = failure.restartRequired ? 'Restart OMP and reopen this same session.' :
+    'Use deadlion_verify action=requalify for a native review. Manual alternative: /deadlion requalify '+failure.requalification;
   return { state: task.state, status: 'NOT VERIFIED', receipt: task.last.receipt, next,
     ...(failure.restartRequired ? {restartRequired:true} : {requalification:failure.requalification}) };
 }
 
 export function approvalMessage(wait) {
-  return `${wait.state} · ${wait.status}. Operator action: ${wait.next}`;
+  return `${wait.state} · ${wait.status}. ${wait.next}`;
 }
 
 export function waitReason(task) {

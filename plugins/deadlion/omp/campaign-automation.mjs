@@ -12,25 +12,40 @@ import { invariantRisk } from './gate.mjs';
 import { exhausted } from './execution.mjs';
 import {reviewDelegation} from './campaign-review.mjs';
 
-// Only immutable original test modules can be independently nominated for
-// an invariant. Group by runner instead of copying the file list per stage.
-function invariantSuites(current, policy, baseline) {
-  const testFiles = Object.keys(baseline.files).filter(p => /^tests\/(?:[\w.-]+\/)*test_[\w.-]+\.py$/.test(p) &&
-    (baseline.files[p]?.[1]?.[0] & 0o170000) === 0o100000);
-  const stages = Object.values(current.steps).filter(s => /^(?:python3? -m )?pytest\s/.test(s.verify));
-  if (!stages.length || !testFiles.length) return [];
-  const runners = [...new Set([policy.tests, ...(policy.checks ?? []).map(c => c.argv)].filter(argv =>
-    argv?.[1] === '-m' && argv[2] === 'pytest').map(argv => argv[0]))];
-  if (runners.length > 1) return [];
-  return [{milestones:stages.map(s => s.id), cwd:'.', argvPrefix:[runners[0] ?? 'python3','-m','pytest','-v'], testFiles}];
-}
+import { invariantSuites, launchProposal } from './campaign-bootstrap.mjs';
 // Called under the lock before the new campaign is made visible. The
 // global baseline is already saved, but no milestone has been reserved.
 export async function installStandingGrant(task, current, baseline, proposal, signal) {
   const grant = await prepareCatalogGrant(task,current,proposal.catalog,
-    {signal,invariantSuites:invariantSuites(current,task.policy,baseline)});
+    {signal,refusals:proposal.refusals,invariantSuites:proposal.suites??invariantSuites(current,task.policy,baseline)});
   if (grant.revision.source !== current.checkpoint) throw new Error('Checkout changed while binding the campaign grant');
   attachCatalogGrant(current,grant);
+}
+
+function migrationOwner(ctx,current){
+  const session=ctx.sessionManager?.getSessionId();
+  return session && ctx.agent?.kind==='main' && current.selection?.kind==='campaign' &&
+    current.selection.session===session && !exhausted(current.execution??{}) && current.planningStop?.checkpoint!==current.checkpoint;
+}
+
+function originalPlan(current,original){
+  return original.reason==='Initial technical plan' && original.path===current.path && original.text===current.text &&
+    digest(JSON.stringify(original.steps))===current.planHash && digest(JSON.stringify(current.steps))===current.planHash;
+}
+
+// Called by the locked owner handoff only, never by status or manual selection.
+export async function installBootstrapAtCheckpoint(ctx,current,directory,tree,signal){
+  if(current.checkCatalog || current.bootstrapVersion || current.revision!==1 || current.artifactPolicy ||
+    !migrationOwner(ctx,current) || !readyMilestones(current).length || digest(JSON.stringify(tree))!==current.checkpoint)return;
+  const task=await grantTask(ctx,current,directory);
+  if(activeOperation(task) || task.lastOperation && !task.lastOperation.collected)return;
+  const original=await read(join(directory,'plans','1.json'));
+  if(!originalPlan(current,original))return;
+  const {baseline}=await read(join(directory,'global.json'));
+  const proposal=launchProposal(task,original,baseline);
+  if(!proposal || proposal.unsupported.length)return;
+  await installStandingGrant(task,current,baseline,proposal,signal);
+  await saveDurable(state(directory),current);
 }
 
 
@@ -94,7 +109,7 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     const grant = await prepareCatalogGrant(task, current, catalog, {signal, invariantSuites:suites});
     if (!approval && !delegate) return {campaign:current.id, revision:current.revision, status:'PROPOSAL', checks:catalog,
       unavailable:grant.revision.unavailable,
-      invariantSuites:suites.map(({testFiles,...s}) => ({...s,baselineTests:testFiles.length,root:'tests/'})),
+      invariantSuites:suites.map(({testFiles,...s}) => ({...s,baselineTests:testFiles.length})),
       next:'/deadlion refactor automate '+grant.challenge};
     if (!delegate && approval !== grant.challenge) throw new Error('Stale campaign delegation; no changes written. Review /deadlion refactor automate');
     attachCatalogGrant(current, grant);
@@ -130,7 +145,7 @@ export async function bindInvariant(ctx, reference, args, signal) {
         !scopeList([args.path]) || !step.scope.some(scope => contains(scope,args.path)) || !OBLIGATIONS.includes(args.obligation))
       throw new Error('Select a required obligation on an unfinished eligible milestone path');
     const file = pytestNodeFile(args.node);
-    if (!args.reason?.trim() || args.reason.length > 1000 || !file?.startsWith('tests/'))
+    if (!args.reason?.trim() || args.reason.length > 1000 || !file)
       throw new Error('Supply an exact pytest test node and the behavior it establishes');
     const tree = await snapshot(root,{signal});
     const suite = catalogRevision(current)?.invariantSuites?.find(s => Object.hasOwn(s.scopes,id) && Object.hasOwn(s.files,file));

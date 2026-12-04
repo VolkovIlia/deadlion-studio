@@ -236,6 +236,9 @@ jobs:
           fi
           if [ "$SCENARIO" = marketplace_upgrade_smoke ]; then
             python tests/omp_startup_smoke.py
+            if [ "${{ matrix.extended }}" = true ] && [ "${{ matrix.version }}" != 19.4.0 ]; then
+              python tests/omp_native_plan_smoke.py
+            fi
           fi
           if [ "$SCENARIO" = autoresearch_smoke ]; then run_test --contracts; fi
 

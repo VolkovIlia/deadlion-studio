@@ -69,11 +69,11 @@ function pythonCommand(policy) {
   return runners.size === 1 ? [...runners][0] : undefined;
 }
 
-function alreadyCovered(check, policy, step) {
+function alreadyCovered(check, policy, step, needsCount=true) {
   const existing = [...policy.checks ?? []];
   if (policy.tests) existing.push({type:'functional',argv:policy.tests,scope:policy.testsScope});
   return existing.some(c => c.type === check.type && (!c.eligibleFrom || c.eligibleFrom === step.id) &&
-    (c.type === 'artifact' ? c.requirement === check.requirement : c.requireTestCount || basename(c.argv[0]) === 'pytest' ||
+    (c.type === 'artifact' ? c.requirement === check.requirement : !needsCount || c.requireTestCount || basename(c.argv[0]) === 'pytest' ||
       c.argv[1] === '-m' && c.argv[2] === 'pytest') &&
     (c.cwd ?? '.') === '.' && JSON.stringify(c.argv) === JSON.stringify(check.argv) &&
     check.scope.every(p => c.scope?.some(s => check.type === 'artifact' ? s === p : contains(s,p))));
@@ -99,15 +99,20 @@ export function planCheckProposal(steps, policy) {
   return {catalog, unsupported};
 }
 
-// Only the original, hashed operator file can opt a named checkout/plan into
-// unattended startup. Project discovery and text written by the agent cannot.
+export const offlinePytest = argv => /^python(?:3(?:\.\d+)?)?$/.test(basename(argv[0])) &&
+  argv[1] === '-m' && argv[2] === 'pytest';
+
+// External standing consent is checkout/plan specific. Pytest goes through
+// the offline capsule; new host commands require their exact argv in the grant.
 export function standingPlanChecks(task, spec) {
   const grant = task.policy.autonomousPlanChecks;
   if (!task.policyFile || !task.policyHash || !grant || grant.root !== task.root || grant.plan !== spec.path) return;
   const proposal = planCheckProposal(spec.steps, task.policy);
   for (const entry of proposal.catalog) {
-    if (entry.type === 'artifact' && !(grant.scripts ?? []).some(argv => JSON.stringify(argv) === JSON.stringify(entry.argv)))
-      proposal.unsupported.push(`${entry.name}: standalone script is outside the pinned executable grant`);
+    if (entry.argv[0] === 'pytest') entry.argv = [pythonCommand(task.policy) ?? 'python3','-m','pytest',...entry.argv.slice(1)];
+    if (!offlinePytest(entry.argv) && !alreadyCovered(entry,task.policy,spec.steps[entry.milestones[0]],false) &&
+        !(grant.scripts ?? []).some(argv => JSON.stringify(argv) === JSON.stringify(entry.argv)))
+      proposal.unsupported.push(`${entry.name}: host command is outside the pinned executable grant`);
   }
   return proposal;
 }

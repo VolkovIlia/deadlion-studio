@@ -10,7 +10,9 @@ import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
 import { adoptTechnicalPlan } from "./refactor-plan.mjs";
 import { advanceMission, continueAfterFailure, startMission } from "./mission.mjs";
-import { automateCampaign, bindInvariant } from "./campaign-automation.mjs";
+import { bindInvariant } from "./campaign-automation.mjs";
+import {retryDeferredMilestone} from "./campaign-replay.mjs";
+import {setupAction,reviewChecks,reviewTools,refreshPreflight} from "./agent-workflow.mjs";
 import { completeMilestone } from "./refactor.mjs";
 import { implementationInstruction, recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
@@ -199,8 +201,8 @@ export function registerVerifier(pi, controller) {
   pi.registerTool({
     name: "deadlion_verify", label: "Deadlion verification",
     loadMode: "essential", // Waiting campaigns allow the native tool, not a shell/eval wrapper.
-    description: "Verify the current bytes. campaign starts a scoped DAG from a plan; replan adds prerequisites; defer selects independent work. plan_checks previews the registered plan commands without authorizing them. In a delegated campaign bind_invariant attaches an existing named pytest node using milestone, path, obligation, node and reason, then resumes eligible work. import_receipt attaches independently verified evidence; characterize_imports groups import checks; operation starts, polls, collects or cancels a long verifier job.",
-    parameters: pi.zod.object({ action: pi.zod.enum(["prepare", "verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation"]).optional(),
+    description: "Verify the current bytes. campaign registers a scoped plan in the owning session; bind_invariant attaches its exact baseline pytest node. retry requests a bounded fresh attempt on a deferred milestone. setup inspects suites; new adopts an already approved setup before implementation. approve_setup and approve_checks open a native OMP question only for additional host permissions. Never ask the user to type management commands. replan, defer, operation, import_receipt and characterize_imports retain their existing evidence requirements.",
+    parameters: pi.zod.object({ action: pi.zod.enum(["prepare","setup","approve_setup","new","approve_checks","requalify","retry","verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation"]).optional(),
       op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       milestone: pi.zod.string().optional(), obligation: pi.zod.string().optional(), node: pi.zod.string().optional(),
@@ -211,23 +213,27 @@ export function registerVerifier(pi, controller) {
       if (args?.action === "prepare")
         return result({status:"NOT VERIFIED",next:await controller.collectStartup(ctx,signal)});
       if (controller.preparing?.(ctx)) throw new Error("Collect the owning request preparation before verification");
-      if (args?.action === "plan_checks") {
-        const request = args.components === undefined ? undefined :
-          {milestone:args.milestone,path:args.path,components:JSON.parse(args.components)};
-        return result(await automateCampaign(ctx, {request}, signal));
-      }
+      if (["setup","approve_setup"].includes(args?.action)) return result(await setupAction(ctx,args,signal));
+      if (["approve_checks","plan_checks"].includes(args?.action)) return result(await reviewedChecks(controller,ctx,args,signal));
       const verify = !signal?.aborted && (!args?.action || ["verify", "import_receipt"].includes(args.action) ||
         args.action === "operation" && args.op === "start");
-      const task = await controller.taskFor(ctx, "", false, false, verify);
-      if (args?.action === "bind_invariant") {
-        const view = controller.campaigns.get(controller.session(ctx));
-        if (activeOperation(task) || operatorWait(task) || task && running.has(task) || view && view.decision.kind !== "waiting")
-          throw new Error("Cannot change an invariant binding while verification or checkout recovery is pending");
-        const bound = await bindInvariant(ctx, task?.refactor ?? view?.reference, args, signal);
-        const next = bound.active ? "Run deadlion_verify on the same milestone." :
-          await advanceMission(controller, bound, ctx, "Bound named invariant "+bound.check, signal);
-        return result({status:"NOT VERIFIED", binding:"REGISTERED", ...bound, next});
+      let task = await controller.taskFor(ctx, "", false, false, verify);
+      if(args?.action==="requalify"){
+        if(!task || running.has(task))return result({status:"NOT VERIFIED",reason:"No idle task for verifier review"});
+        running.add(task);
+        try {return result(await reviewTools(controller,ctx,task,signal));}
+        finally {running.delete(task);}
       }
+      if (task?.preflightBlocker && ["new","campaign","bind_invariant"].includes(args?.action) && !running.has(task)) {
+        const old=task;running.add(old);
+        try {task=await refreshPreflight(controller,ctx,old,args.action==="campaign" ? campaignPlanPath(args) : args.plan,signal);}
+        finally {running.delete(old);}
+      }
+      if(args?.action==="new")return result({status:"NOT VERIFIED",task:task?.id,
+        next:task?.preflightBlocker || (task?.refactor || task?.refactorFinal || controller.campaigns.has(controller.session(ctx)) ?
+          "Continue the owning campaign. A new request cannot discard its evidence." : "Continue with action=campaign and the project-relative plan.")});
+      if(args?.action==="retry")return result(await retryStage(controller,ctx,task,args,signal));
+      if(args?.action==="bind_invariant")return result(await bindTestNode(controller,ctx,task,args,signal,running));
       if (!task) {
         const view = controller.campaigns?.get(controller.session(ctx));
         if (view) return result({state:"WAITING",status:"NOT VERIFIED",mission:view.decision.campaign,reason:view.text,next:view.decision.action});
@@ -247,6 +253,44 @@ export function registerVerifier(pi, controller) {
     },
   });
 }
+
+async function reviewedChecks(controller,ctx,args,signal){
+  const review=await reviewChecks(ctx,args,signal);
+  if(review.status==="DELEGATED")review.next=await advanceMission(controller,
+    {campaign:review.campaign,directory:review.directory},ctx,"Delegated scoped verification",signal);
+  return review;
+}
+
+async function retryStage(controller,ctx,task,args,signal){
+  const ref=task?.refactor??controller.campaigns.get(controller.session(ctx))?.reference;
+  const queued=await retryDeferredMilestone(ctx,ref,args,signal);
+  return {status:"NOT VERIFIED",next:await advanceMission(controller,queued,ctx,"Queued fresh attempt "+queued.milestone,signal)};
+}
+
+async function bindTestNode(controller,ctx,task,args,signal,running){
+  const key=controller.session(ctx);
+  let view=controller.campaigns.get(key);
+  if(!task?.refactor && !view && task && args.plan && !operatorWait(task) && !busyTask(task,running)){
+    running.add(task);
+    let next;
+    try {next=await startMission(controller,task,ctx,args.plan,controller.signal(ctx,signal));}
+    finally { running.delete(task); }
+    view=controller.campaigns.get(key);
+    if(!view?.reference){
+      task=await controller.taskFor(ctx,"",false,true);
+      if(task?.refactor?.id!==args.milestone)return {status:"NOT VERIFIED",next};
+    }
+  }
+  if(!task?.refactor && !view?.reference)return {status:"NOT VERIFIED",next:"Start the local plan with action=campaign, or supply plan with bind_invariant in this session."};
+  if(busyTask(task,running) || operatorWait(task) || view && view.decision.kind!=="waiting")
+    throw new Error("Cannot change an invariant binding while verification or checkout recovery is pending");
+  const bound=await bindInvariant(ctx,task?.refactor??view.reference,args,signal);
+  const next=bound.active ? "Run deadlion_verify on the same milestone." :
+    await advanceMission(controller,bound,ctx,"Bound named invariant "+bound.check,signal);
+  return {status:"NOT VERIFIED",binding:"REGISTERED",...bound,next};
+}
+
+const busyTask=(task,running)=>activeOperation(task) || task?.lastOperation && !task.lastOperation.collected || task && running.has(task);
 
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
@@ -371,7 +415,7 @@ export async function collectVerificationOperation(controller, task, id, signal,
 }
 
 export function campaignPlanPath(args) {
-  return args.path ?? args.plan;
+  return args.path || args.plan;
 }
 
 async function replan(controller, task, ctx, args, signal) {

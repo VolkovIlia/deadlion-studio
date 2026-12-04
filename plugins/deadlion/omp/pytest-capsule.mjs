@@ -23,8 +23,8 @@ const offline = {
 const bootstrap = `import sys, pytest
 sys.path.insert(0, '/verifier')
 import pytest_revision_report
-sys.path.insert(0, '/work')
-sys.exit(pytest.main(sys.argv[1:], plugins=[pytest_revision_report]))`;
+sys.path.insert(1, '/work')
+sys.exit(pytest.main(['-p', 'pytest_revision_report', *sys.argv[1:]]))`;
 
 async function privateDirectory(path) {
   const st = await lstat(path);
@@ -66,8 +66,9 @@ async function serviceMount(services) {
   return mounts;
 }
 
-function command(root, runtime, args, report, timeout, sockets) {
+function command(root, runtime, args, report, timeout, sockets, serialNode) {
   const environment = Object.entries(offline).flatMap(([k, v]) => ['--setenv', k, v]);
+  if (serialNode) environment.push('--setenv', 'DL_PYTEST_SERIAL_NODE', serialNode);
   return ['/usr/bin/bwrap', '--unshare-all', '--unshare-user', '--disable-userns',
     '--die-with-parent', '--new-session', '--cap-drop', 'ALL', '--clearenv', ...environment, ...sockets,
     ...runtime.mounts, '--proc', '/proc', '--dev', '/dev', '--size', '16777216', '--tmpfs', '/dev/shm',
@@ -88,7 +89,7 @@ async function readReport(handle) {
 
 // The caller owns materialization: root must contain only approved frozen files,
 // never a live checkout. The optional socket capability comes only from the controller.
-export async function runPytestCapsule({ root, python, args, options = {}, services, codegenPython }) {
+export async function runPytestCapsule({ root, python, args, options = {}, services, codegenPython, serialNode }) {
   if (!isAbsolute(root)) throw new Error('Expected an absolute frozen root');
   const timeout = Math.min(options.timeout ?? MAX_MS, MAX_MS);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('analysis budget exhausted');
@@ -98,7 +99,7 @@ export async function runPytestCapsule({ root, python, args, options = {}, servi
     const report = join(scratch, 'report.json');
     const handle = await open(report, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
     try {
-      const argv = command(root, runtime, args, report, timeout, await serviceMount(services));
+      const argv = command(root, runtime, args, report, timeout, await serviceMount(services), serialNode);
       const result = await execute(argv, { cwd: '/', env: {}, signal: options.signal, timeout });
       return { ...result, pytestReport: await readReport(handle) };
     } finally { await handle.close(); }

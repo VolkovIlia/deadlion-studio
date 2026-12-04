@@ -23,6 +23,14 @@ export function executablePath(command, cwd) {
   }
 }
 
+export function emptyPytestReport(check) {
+  const stats = check?.coverage?.execution;
+  return check?.executed === true && check.status === "NOT VERIFIED" && check.data?.code === 0 &&
+    /^(candidate|original-tests): no selected pytest nodes$/.test(check.reason) &&
+    stats?.source === "pytest phase report" && stats.incomplete === true && stats.passed === 0 &&
+    Array.isArray(stats.passedNames) && !stats.passedNames.length;
+}
+
 export function blockerInputs(task, tree, receipt, inventory = {}) {
   const checks = new Map((task.policy.checks ?? []).map(check => ["plan: " + check.name, check]));
   if (task.policy.tests) checks.set("functional tests", { argv: task.policy.tests });
@@ -30,6 +38,7 @@ export function blockerInputs(task, tree, receipt, inventory = {}) {
   const tools = {}, commands = [];
   for (const failure of task.last?.failures ?? []) {
     const observed = receipt?.checks?.find(check => check.name === failure.name);
+    if (emptyPytestReport(observed)) continue;
     const reason = [failure.reason, observed?.reason, observed?.data?.stderr].filter(Boolean).join("\n");
     const check = checks.get(failure.name);
     if (!check || !scopeList([check.cwd ?? "."])) continue;

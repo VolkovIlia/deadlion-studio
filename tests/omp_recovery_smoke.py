@@ -96,7 +96,7 @@ def assert_waiting(verdict, directory, current):
     assert verdict["state"] == "WAITING" and verdict["status"] == "NOT VERIFIED", verdict
     assert verdict["scope"] == "campaign" and verdict["mission"] == current["id"], verdict
     assert "T1: DEFERRED" in verdict["reason"] and "T3 waits for T1" in verdict["reason"], verdict
-    assert verdict["next"] == "/deadlion refactor retry T1" and not (directory / "active.json").exists()
+    assert "/deadlion refactor retry" not in verdict["next"] and not (directory / "active.json").exists()
     blocker = current["blockers"]["T1"]
     attempt = json.loads((directory / blocker["record"]).read_bytes())
     failed = json.loads(Path(attempt["receipt"]).read_bytes())

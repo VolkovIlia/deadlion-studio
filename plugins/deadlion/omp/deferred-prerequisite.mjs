@@ -37,7 +37,17 @@ async function attempt(current, directory, milestone, id, receipt) {
   if (boundGate(gate,task,current.id)) return {task, ref, gate};
 }
 
-async function frozenPlan(directory, ref) {
+export async function recordedRefusal(current,directory,id,blocker) {
+  if(!blocker || current.retired?.[blocker.task]!==id || !recordName.test(blocker.record))return;
+  const record=await optional(join(directory,blocker.record));
+  if(record?.milestone!==id || record.task!==blocker.task || !record.reason ||
+      !['inputs','tools','commands'].every(key=>same(record[key],blocker[key])))return;
+  const proof=await attempt(current,directory,id,blocker.task,record.receipt);
+  if(proof && ['FAIL','NOT VERIFIED','INCONCLUSIVE'].includes(proof.gate.status) &&
+      record.checkpoint===proof.task.baselineHash && proof.task.receipts?.at(-1)===record.receipt)return {...proof,record};
+}
+
+export async function frozenPlan(directory, ref) {
   const plan = await optional(join(directory,"plans",ref.revision + ".json"));
   if (plan?.steps && hash(plan.steps) === ref.planHash && plan.planHash === ref.planHash &&
       same(plan.steps[ref.id], ref.step)) return plan.steps;
@@ -48,7 +58,7 @@ async function pinnedTree(path, identity, root) {
   if (tree?.root === root && tree.files && hash(tree) === identity) return tree;
 }
 
-async function accepted(current, directory, dep) {
+export async function accepted(current, directory, dep) {
   const result = current.results[dep];
   const proof = await attempt(current,directory,dep,result.task,result.receipt);
   if (proof?.gate.status === "PASS" && proof.task.last.receiptHash === result.receiptHash &&

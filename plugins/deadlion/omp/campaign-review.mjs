@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {digest,inventory,read,snapshot} from './evidence.mjs';
-import {attachPrerequisiteApproval,catalogForSteps,prerequisiteProposal} from './campaign-check-catalog.mjs';
+import {attachPrerequisiteApproval,catalogForSteps,prerequisiteProposal,previewScopedReplacement} from './campaign-check-catalog.mjs';
 import {attachInterfaceApproval,interfaceProposal} from './interface-witness.mjs';
 import {planSource} from './refactor-plan.mjs';
 import {saveDurable} from './candidate-bundle.mjs';
@@ -72,6 +72,7 @@ async function savedRequest(pending,approval){
 
 async function inspect(current,dir,task,prerequisites,{approval,request},signal){
   const tree=await checkedTree(current,dir,task,signal);
+  if(request?.node)return previewScopedReplacement(current,task,request,tree);
   if(request || prerequisites.rows.length)return review(current,tree,prerequisites,request);
   if(approval)throw new Error('Campaign check review is stale');
   return existingDelegation(current,dir,tree,signal);
@@ -100,13 +101,14 @@ export async function reviewDelegation(current,dir,task,{approval,request},signa
   if(!approval){
     await saveDurable(pending,{challenge:proposed.challenge,request});
     return {status:'PROPOSAL',campaign:current.id,revision:current.revision,checkpoint:current.checkpoint,
-      prerequisites:proposed.rows.map(({child,parent})=>({child,parent})),interface:request,checks:proposed.checks,
-      witnesses:proposed.witness?.revision.members,
+      prerequisites:proposed.rows.map(({child,parent})=>({child,parent})),checks:proposed.checks,
+      ...(proposed.replacement ? {replacement:proposed.replacement} : {interface:request,witnesses:proposed.witness?.revision.members}),
       challenge:proposed.challenge,next:'/deadlion refactor automate '+proposed.challenge};
   }
   if(proposed.challenge!==approval || hash(await snapshot(current.root,{signal}))!==current.checkpoint)
     throw new Error('Stale campaign check review; no changes written');
   signal?.throwIfAborted();
   await saveDurable(state(dir),proposed.next);
-  return {campaign:current.id,directory:dir,revision:current.revision,status:'DELEGATED',next:'Continue. Fresh verification is required.'};
+  return {campaign:current.id,directory:dir,revision:current.revision,status:'DELEGATED',
+    ...(proposed.replacement && {replacement:proposed.replacement}),next:'Continue. Fresh verification is required.'};
 }

@@ -29,14 +29,14 @@ Commits happen only on user request via `/deadlion:commit`.
 
 ## Autonomous OMP workflow
 
-1. Inspect `/deadlion status` in the original checkout and OMP session. Resume the **campaign**, not the last task in chat history.
-2. Preflight the plan against the pinned checks. `/deadlion setup` proposes argv, working directories and scopes; discovery does not approve execution. Report missing checks before editing.
+1. Leave an unselected native OMP `/plan` workflow to the host. In a managed workflow, resume the owning session and campaign, not a task ID from chat.
+2. Use the native `deadlion_verify` tool for administration. `action=setup` discovers suites; it does not attest that a root suite covers every component. Prefer a bounded original test in the offline capsule. Use `approve_setup` only for genuinely new host permissions; it presents the commands and scopes through OMP.
 3. Start `deadlion_verify` with `action=campaign` and the project-relative plan path. Keep the original baseline. Use `Status: active` for technical artifacts you have checked; revise them without waiting for document-by-document approval.
-4. Work only on the ready milestone selected by the controller. Run `deadlion_verify`; use its campaign ID, reason, receipt scope and next action. Repair a failed application check, wait for the operator or continue an independent node **as instructed by that result**.
+4. Work on the controller's selected milestone. Repair a failing check, bind the exact missing test or continue independent work. When no eligible work remains, the owner can queue a qualified deferred step automatically or via `action=retry` and `milestone`. Do not ask the user to type a retry command. Requeue is not acceptance.
 5. A pending operation belongs to the controller. Leave the checkout unchanged while it collects. Reopen the same session after a verifier upgrade. For a delegated campaign the controller can requalify its own system Python, including a previously paused milestone, after measuring its structural analyzer and checking that the test interpreter and all other pins are unchanged. Continue the same reservation and obtain a fresh gate; other requalification challenges still need operator review.
 6. Deliver milestone receipts and the final receipt for the current bytes. An unchanged checkout, baseline capture or checked plan box is not evidence of implementation. State external acceptance separately.
 
-**Delegated plan checks.** On an existing campaign, plain `refactor run` schedules checks already granted. The owner can instead use `/deadlion refactor run --plan-checks` once: it delegates supported commands from the registered `Verify:` fields and narrowly scoped named pytest checks. `/deadlion refactor automate` previews the proposal without executing it. Keep the same session, campaign and baseline; do not request `/new` or ask the operator to enter each test command.
+**Delegated plan checks.** Start with `action=campaign`. `action=new` can refresh an unstarted preflight after setup changes without discarding a working candidate or resetting a budget. For an existing campaign use `plan_checks` to inspect a proposed change; `approve_checks` presents any additional grant through the host. Do not substitute an agent-supplied “yes” for a native approval or treat verification scope as permission to deploy.
 
 Continue the delegated campaign when a technical replan adds a prerequisite. At the clean checkpoint the owning controller can schedule the ready substep with its unique failed parent’s complete native test command group: identical `Verify`, unchanged pins, narrower file scope, and a recorded replan and refusal. No operator digest, new command, or transferred PASS is involved. A deferred milestone can return to READY once a newly accepted prerequisite changes its recorded blocker input. A retry always needs a fresh gate.
 
@@ -50,7 +50,7 @@ When preflight names a missing invariant, inspect the relevant behavior and an e
 
 In a waiting campaign the main agent may update its native todo list to record a blocker. A todo is not a milestone result. If no baseline test exercises a required behavior, record that gap rather than binding an unrelated test.
 
-A quiet pytest run is verified from native test phases, not terminal dots. Do not ask the operator to set `PYTEST_ADDOPTS` or retry an old milestone. On a failed test call, repair the implementation in the current reservation and rerun the unchanged check. Passing tests on unchanged bytes are not an implemented milestone.
+A quiet or distributed pytest run is verified from actual test phases, not terminal dots. A bound single node can run serially in the capsule even when pytest.ini defaults to automatic workers. An xdist shutdown error, a missing report, a local `-n0` run or a preserved candidate is not a passing receipt. Retry unchanged selectors in the controller without asking the user to edit pytest.ini or set `PYTEST_ADDOPTS`.
 
 If native Pyright alone reports missing imports on a delegated pytest path, request `deadlion_verify` before changing dependencies or rolling back. When the runner and server are uniquely pinned, the gate verifies the same document with the test interpreter and records both observations. A failing type check is not a passing pytest result, and a passing pytest result cannot clear a type error.
 

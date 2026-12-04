@@ -26,8 +26,8 @@ test('released attempt replays as a waiting campaign, never a writable engineeri
     assert.ok(response.includes(f.current.id));
     assert.ok(response.includes(failure.failures[0].reason));
     assert.match(response, /\bT2\b[^\n]*\bT1\b/);
-    assert.match(response, /\/deadlion refactor retry T1/);
-    assert.equal(response.match(/\/deadlion\b/g)?.length, 1, 'give one next operator action');
+    assert.doesNotMatch(response, /\/deadlion refactor retry/);
+    assert.match(response, /NOT VERIFIED until its blocker or checkpoint changes/);
     assert.doesNotMatch(response, /ENOENT|Continue authorized work using native OMP tools/);
     assert.equal(await controller.tool_call({ toolName: 'read', input: { path: 'T1.md' } }, ctx), undefined);
     const todo = {toolName:'todo', input:{op:'done',task:'Report the blocked milestone'}};
@@ -256,7 +256,7 @@ test('registered defer changes the selection before any further prompt, stop, or
   const deferred = await client.verify('defer');
   assert.match(deferred.next, /WAITING\s*·\s*NOT VERIFIED/);
   assert.ok(deferred.next.includes(f.current.id));
-  assert.match(deferred.next, /\/deadlion refactor retry T1/);
+  assert.doesNotMatch(deferred.next, /\/deadlion refactor retry/);
   assert.equal(await optional(reservation(f.directory)), undefined);
   const evidence = await historical(f);
   const dirs = await taskDirectories();
@@ -269,7 +269,7 @@ test('registered defer changes the selection before any further prompt, stop, or
     const status = await attached.command('status');
     assert.match(status, /WAITING\s*·\s*NOT VERIFIED/);
     assert.ok(status.includes(f.current.id));
-    assert.match(status, /\/deadlion refactor retry T1/);
+    assert.doesNotMatch(status, /\/deadlion refactor retry/);
     assert.equal((await attached.call('tool_call', { toolName: 'write', input: { path: 'T1.md' } }))?.block, true);
     assert.match(await attached.command('refactor recover'), /no.*reservation/i);
     await attached.command('stop');
