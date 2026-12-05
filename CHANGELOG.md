@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.37] - 2026-12-05
+
+- A milestone the controller once refused as unchanged resumes on its own after any later accepted work: the fresh attempt starts from the verified checkpoint, the old receipt is never credited, and the same checkpoint is retried at most once. A replanned technical substep qualifies through its approved grant declaration instead of a missing line in plan revision 1.
+- A preserved candidate is re-applied only when its manifest names the refused attempt and the current checkpoint; the resumed journal skips rows it already restored, and an ignored or private file that the snapshot cannot see blocks the replay before it replaces unverified bytes.
+- An explicit pytest file already frozen by an accepted prerequisite is accepted as a trial and final input instead of a missing module, so a new regression can be qualified without editing the original oracle.
+- Milestone handoff after a recovered candidate tells the agent to verify the reapplied bytes rather than to treat them as a verdict.
+
 ## [4.6.36] - 2026-12-04
 
 - A JSON-only module-boundary repair can inherit its parent’s pinned pytest suite and strict `boundaries` gate. The controller checks each module cap independently before accepting the change: lowering one cap cannot offset a rise in another. The parent still needs fresh verification.
