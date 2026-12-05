@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateTechnicalRevision } from '../plugins/deadlion/omp/refactor-plan.mjs';
 import { declaredProtectedInputs } from '../plugins/deadlion/omp/gate.mjs';
+import { declaredInputs, projectPath } from '../plugins/deadlion/omp/input-diff.mjs';
 import { protectedInputPaths } from '../plugins/deadlion/omp/deferred-retry.mjs';
 
 const header = 'Status: active\n\n';
@@ -58,11 +59,17 @@ test('retirement refuses an accepted milestone, a missing replacement and an unm
 });
 
 test('a milestone may change only the oracle bytes its own scope declares', () => {
-  const task = { refactor: { step: { scope: ['src/a.py', 'tests/test_a.py'] } } };
+  const task = { root: '/repo', refactor: { step: { scope: ['src/a.py', 'tests/test_a.py'] } } };
+  // The verifier pins absolute paths while the plan scope is project-relative.
+  assert.deepEqual(declaredProtectedInputs(task, ['/repo/tests/test_a.py']), ['/repo/tests/test_a.py']);
   assert.deepEqual(declaredProtectedInputs(task, ['tests/test_a.py']), ['tests/test_a.py']);
-  assert.equal(declaredProtectedInputs(task, ['tests/test_b.py']), undefined);
-  assert.equal(declaredProtectedInputs(task, ['tests/test_a.py', 'tests/test_b.py']), undefined);
+  assert.equal(declaredProtectedInputs(task, ['/repo/tests/test_b.py']), undefined);
+  assert.equal(declaredProtectedInputs(task, ['/repo/tests/test_a.py', '/repo/tests/test_b.py']), undefined);
+  assert.equal(declaredProtectedInputs(task, ['/elsewhere/tests/test_a.py']), undefined);
   assert.equal(declaredProtectedInputs({}, ['tests/test_a.py']), undefined);
+  assert.equal(projectPath('/repo', '/repo/tests/test_a.py'), 'tests/test_a.py');
+  assert.equal(projectPath('/repo', '../escape.py'), undefined);
+  assert.deepEqual(declaredInputs(['tests/test_a.py'], '/repo', ['/repo/tests/test_a.py']), ['/repo/tests/test_a.py']);
   const reason = 'Protected verification input changed: /root/tests/test_a.py, /root/tests/test_b.py. ' +
     'Oracle and approved-input changes invalidate the evidence; requalification is blocked.';
   assert.deepEqual(protectedInputPaths(reason, '/root'), ['tests/test_a.py', 'tests/test_b.py']);

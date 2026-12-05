@@ -1,3 +1,23 @@
+import { isAbsolute, relative, sep } from 'node:path';
+import { contains } from './coverage.mjs';
+
+// Absolute verifier inputs and project-relative plan scopes describe the same
+// bytes. Normalize to the project path before comparing them.
+export function projectPath(root, path) {
+  if (typeof path !== "string" || !path) return;
+  const rel = isAbsolute(path) ? relative(root, path) : path;
+  if (!rel || rel === "." || rel.startsWith("..") || isAbsolute(rel)) return;
+  return rel.split(sep).join("/");
+}
+
+export function declaredInputs(scope = [], root, paths = []) {
+  if (!paths?.length) return;
+  const normalized = paths.map(path => projectPath(root, path));
+  if (normalized.some(path => !path)) return;
+  if (!normalized.every(path => scope.some(entry => contains(entry, path)))) return;
+  return paths;
+}
+
 function changedKeys(before = {}, after = {}) {
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
     .filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]));

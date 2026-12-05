@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.42] - 2026-12-05
+
+- Protected and catalog input pins are compared by project-relative path, so a milestone whose `Files:` scope declares the oracle it edits is recognized instead of refused with "approved input changed" or "Protected verification input changed". Absolute verifier pins, relative plan scopes and paths outside the checkout are all normalized; anything undeclared stays strict.
+
 ## [4.6.41] - 2026-12-05
 
 - `deadlion_verify action=replan` works while the campaign waits without a milestone: the agent edits the registered plan and the native action validates the revision, including `Retires:`.

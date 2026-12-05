@@ -6,6 +6,7 @@ import {digest,read,snapshot,validatePolicy} from './evidence.mjs';
 import {freezeSuites,invariantFile,invariantPin} from './catalog-invariants.mjs';
 import {validateArtifactTargets} from './catalog-artifacts.mjs';
 import {approvedPrerequisiteName,boundaryParents,declaration,proposePrerequisites,recordPrerequisites,selectPrerequisites} from './catalog-prerequisites.mjs';
+import {declaredInputs} from './input-diff.mjs';
 import {npmFiles,witnessProjections} from './interface-witness.mjs';
 import {verifyToolInputs} from './gate.mjs';
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
@@ -211,7 +212,17 @@ export async function bindCatalogInvariant(current,entry,tree){
 
 async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts) {
   await validateArtifactTargets(entry,current,tree,requireArtifacts);
-  if(!same(await pin(entry,current.root,tree,cache),expected))throw new Error('approved input changed');
+  const observed=await pin(entry,current.root,tree,cache);
+  if(!same(observed,expected)) {
+    // A milestone that declares the oracle bytes in its own Files: scope may
+    // move them; the check still executes the candidate bytes with fresh
+    // evidence. Any other pinned change keeps the grant strict.
+    const changed=Object.keys({...expected.files,...observed.files})
+      .filter(path=>!same(expected.files?.[path],observed.files?.[path]));
+    const scope=(entry.milestones??[]).flatMap(id=>current.steps[id]?.scope??[]);
+    if(!same(expected.executable,observed.executable) || !declaredInputs(scope,current.root,changed))
+      throw new Error('approved input changed');
+  }
   if(entry.inheritedPrerequisite && entry.argv[0]==='npm'){
     const base=join(entry.cwd??'.',entry.argv[1]==='--prefix'?entry.argv[2]:'.');
     const targets=await npmFiles(entry,expected,tree,base);

@@ -18,7 +18,7 @@ import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
-import { inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
+import { declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
@@ -771,9 +771,7 @@ export function commandEvidence(name, result, json) {
 // The milestone may own the oracle bytes it declares. Anything else that moves
 // stays a protected-input refusal.
 export function declaredProtectedInputs(task, protectedInputs) {
-  const scope = task.refactor?.step?.scope ?? [];
-  const inside = protectedInputs.filter(path => scope.some(entry => contains(entry, path)));
-  return protectedInputs.length && inside.length === protectedInputs.length ? inside : undefined;
+  return declaredInputs(task.refactor?.step?.scope ?? [], task.root, protectedInputs);
 }
 
 export async function verifyToolInputs(task, options) {
