@@ -238,7 +238,7 @@ export function registerVerifier(pi, controller) {
       if(args?.action==="bind_invariant")return result(await bindTestNode(controller,ctx,task,args,signal,running));
       // Plan and checkout recovery never needs a bound task: a waiting campaign
       // must reach the native action instead of the status banner.
-      if (["replan","reconcile"].includes(args?.action))
+      if (!task && ["replan","reconcile"].includes(args?.action))
         return runVerifier(controller, null, ctx, args, signal, controller.signal(ctx));
       if (!task) {
         const view = controller.campaigns?.get(controller.session(ctx));

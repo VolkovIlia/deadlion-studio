@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.47] - 2026-12-05
+
+- The waiting-campaign route for `replan` and `reconcile` applies only when no task is bound. A reserved milestone keeps its technical-revision path, where the revised plan text is validated against the live attempt instead of being read back from the registered file.
+
 ## [4.6.46] - 2026-12-05
 
 - A waiting campaign reaches `replan` and `reconcile` instead of the status banner: both native actions now run before the missing-task check, so a campaign whose state pointer is stale can be recovered from the owning session.
