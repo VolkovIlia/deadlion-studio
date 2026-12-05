@@ -116,7 +116,7 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
       invariantSuites:suites.map(({testFiles,...s}) => ({...s,baselineTests:testFiles.length})),
       next:'/deadlion refactor automate '+grant.challenge};
     if (!rebase && !delegate && approval !== grant.challenge) throw new Error('Stale campaign delegation; no changes written. Review /deadlion refactor automate');
-    attachCatalogGrant(current, grant);
+    attachCatalogGrant(current, grant, {lineage: rebase});
     if (rebase) {
       const bindings = current.grantRebase.bindings ?? [];
       if (bindings.length) {

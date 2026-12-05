@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.51] - 2026-12-06
+
+- A newly installed analyzer that was pinned as unavailable is recorded as an input revision instead of blocking verification. Every tool present at baseline must still be byte-identical; a removed or changed analyzer still requires requalification.
+- Interface approvals issued under the grant that a policy-preserving rebase replaced stay valid through `grantLineage` (and the recorded `grantRebaseResolved.previous`). A new delegation of different commands or scope clears the lineage.
+
 ## [4.6.50] - 2026-12-06
 
 - A rebuilt grant reattaches every named-invariant binding whose milestone declaration did not move, with a recomputed binding hash. A revision can no longer silently drop registered invariant evidence.

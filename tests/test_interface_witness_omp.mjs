@@ -133,3 +133,16 @@ test('witness for an existing public artifact does not silently cover its disapp
   const f=await fixture(t);await approve(f);await rm(join(f.root,artifact));
   await assert.rejects(select(f,await snapshot(f.root)),/artifact/i);
 });
+
+test('an approval survives a policy-preserving grant rebase through the lineage',async t=>{
+  const f=await fixture(t),p=await approve(f);
+  const old=f.current.checkCatalog.challenge;
+  const rebuilt=structuredClone(f.current.checkCatalog.revision);rebuilt.unavailable=['rebuilt from the same policy'];
+  f.current.checkCatalog={revision:rebuilt,challenge:hash(rebuilt)};
+  f.current.grantLineage=[old];
+  assert.equal((await select(f,f.tree,['T4','T19'])).length,2);
+  f.current.grantLineage=[];
+  await assert.rejects(select(f,f.tree,['T4','T19']));
+  f.current.grantRebaseResolved={previous:old,challenge:hash(rebuilt)};
+  assert.equal((await select(f,f.tree,['T4','T19'])).length,2);
+});

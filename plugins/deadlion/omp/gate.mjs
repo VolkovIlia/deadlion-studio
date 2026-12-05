@@ -798,8 +798,18 @@ export async function verifyToolInputs(task, options) {
       return tools;
     }
     const configs = new Set([...(task.tools.configs ?? []), ...(tools.configs ?? [])]);
-    const benign = changedInputs.every(path => configs.has(path)) &&
-      JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);
+    // A tool that was absent and is now installed adds capability; it cannot
+    // change bytes a pinned oracle already covered. Every tool present before
+    // must still be byte-identical.
+    const beforeTools = pinnedInputs(task.tools).tools ?? {};
+    const afterTools = pinnedInputs(tools).tools ?? {};
+    const appeared = Object.keys(afterTools).filter(name =>
+      (!beforeTools[name] || beforeTools[name].status === "unavailable") && afterTools[name]?.status !== "unavailable");
+    const stable = [...new Set([...Object.keys(beforeTools), ...Object.keys(afterTools)])]
+      .filter(name => !appeared.includes(name));
+    const sameTools = stable.every(name => Object.hasOwn(beforeTools, name) && Object.hasOwn(afterTools, name) &&
+      JSON.stringify(beforeTools[name]) === JSON.stringify(afterTools[name]));
+    const benign = changedInputs.every(path => configs.has(path)) && sameTools;
     if (tools.core !== task.tools.core || !benign) {
       if (task.state !== "AWAITING_APPROVAL" && task.state !== "AWAITING_RESTART" &&
           await adoptCampaignPython(task, tools, options)) return tools;
@@ -814,7 +824,8 @@ export async function verifyToolInputs(task, options) {
       after: tools,
       differences,
       changedInputs,
-      cause: "verifier toolchain or LSP configuration repair",
+      cause: appeared.length ? "newly available analyzer: " + appeared.join(", ") :
+        "verifier toolchain or LSP configuration repair",
       baselineHash: task.baselineHash,
     }];
     task.tools = { ...tools, integration: task.tools.integration };

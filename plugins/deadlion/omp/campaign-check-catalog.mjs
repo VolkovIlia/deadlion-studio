@@ -164,10 +164,13 @@ async function originalAuthority(task,current,policy,observed){
   return {baseline,verified:await checkpoint(directory,current)};
 }
 
-export function attachCatalogGrant(current,grant){
+export function attachCatalogGrant(current,grant,{lineage=false}={}){
   if(current.checkCatalog || grant.challenge!==hash(grant.revision) ||
     Object.entries(binding(current)).some(([k,v])=>grant.revision[k]!==v))throw new Error('Stale campaign catalog grant');
   current.checkCatalog=grant;
+  // A policy-preserving rebase inherits its history; a new delegation is a new
+  // authority and cannot validate approvals issued under the old one.
+  if(!lineage) delete current.grantLineage;
 }
 
 // A plan revision may re-declare an unverified milestone. The old grant then
@@ -192,6 +195,7 @@ export function retireStaleGrant(current){
   const bindings=(stale.bindings??[]).filter(binding=>(binding.milestones??[]).every(id=>
     !current.results?.[id] && stale.revision.declarations?.[id]===declaration(current.steps[id])));
   current.grantRebase={previous:stale.challenge,revision:current.revision,bindings};
+  current.grantLineage=[...new Set([...(current.grantLineage??[]),stale.challenge])].slice(-32);
   delete current.checkCatalog;
   return true;
 }

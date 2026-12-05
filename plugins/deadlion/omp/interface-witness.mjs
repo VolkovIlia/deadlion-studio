@@ -47,11 +47,15 @@ function reserveNames(names,members){
 
 function records(current){
   const rows=current.interfaceApprovals??[], seen=new Set(), names=new Set();
+  // Approvals name the grant they were reviewed under. A policy-preserving
+  // rebase keeps that grant in the lineage, so earlier approvals stay valid.
+  const grants=new Set([current.checkCatalog?.challenge,...(current.grantLineage??[]),
+    current.grantRebaseResolved?.previous].filter(Boolean));
   let previous=null;
   for(const {revision:r,challenge} of rows){
     const key=JSON.stringify([r.milestone,r.path]);
     if(seen.has(key) || challenge!==hash(r) || r.history!==previous || r.campaign!==current.id || r.root!==current.root ||
-        r.baseline!==current.baseline || r.grant!==current.checkCatalog?.challenge || r.revision>current.revision ||
+        r.baseline!==current.baseline || !grants.has(r.grant) || r.revision>current.revision ||
         r.revision===current.revision && r.planHash!==current.planHash)refuse('approval history or fingerprint changed');
     reserveNames(names,r.members);
     seen.add(key);previous=challenge;

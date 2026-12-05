@@ -78,6 +78,20 @@ test("an OMP upgrade neither requalifies a task nor rewrites its baseline", asyn
   assert.deepEqual(await read(join(task.directory, "baseline.json")), baseline);
 });
 
+test("a newly installed analyzer adds capability without requalification", async t => {
+  const ctx = await structuralFixture(t);
+  const task = await openTask(ctx, "Refactor module.");
+  await verifyToolInputs(task, {});
+  const name = Object.keys(task.tools.tools ?? {}).find(tool => tool !== "omp" && task.tools.tools[tool].status !== "unavailable");
+  assert.ok(name, "the fixture exposes an installed analyzer");
+  task.tools = { ...task.tools, tools: { ...task.tools.tools, [name]: { status: "unavailable", path: null } } };
+  const baseline = task.baselineHash;
+  await verifyToolInputs(task, {});
+  assert.equal(task.inputRevisions.at(-1).cause, "newly available analyzer: " + name);
+  assert.notEqual(task.tools.tools[name].status, "unavailable");
+  assert.equal(task.baselineHash, baseline);
+});
+
 test("a verifier core change still requires operator requalification", async t => {
   const ctx = await structuralFixture(t);
   const task = await openTask(ctx, "Refactor module.");
