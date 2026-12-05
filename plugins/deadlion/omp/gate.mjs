@@ -768,6 +768,14 @@ export function commandEvidence(name, result, json) {
 }
 
 
+// The milestone may own the oracle bytes it declares. Anything else that moves
+// stays a protected-input refusal.
+export function declaredProtectedInputs(task, protectedInputs) {
+  const scope = task.refactor?.step?.scope ?? [];
+  const inside = protectedInputs.filter(path => scope.some(entry => contains(entry, path)));
+  return protectedInputs.length && inside.length === protectedInputs.length ? inside : undefined;
+}
+
 export async function verifyToolInputs(task, options) {
   const tools = await observeInputs(task, options);
   if (JSON.stringify(pinnedInputs(task.tools)) !== JSON.stringify(pinnedInputs(tools))) {
@@ -779,9 +787,18 @@ export async function verifyToolInputs(task, options) {
     // Protection is pinned with the task: a newly available tool was never part of
     // the approved evidence, while a changed oracle was.
     const protectedInputs = protectedInputChanges(task.tools, tools, changedInputs);
-    if (protectedInputs.length)
+    const declared = declaredProtectedInputs(task, protectedInputs);
+    if (protectedInputs.length && !declared)
       throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
         ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
+    if (declared) {
+      // The milestone explicitly owns these bytes. Record the revision and let
+      // the frozen regression proof judge the candidate test against the pinned
+      // production bytes; no other protected input may move.
+      task.inputRevisions = [...task.inputRevisions ?? [], {
+        before: task.tools, after: tools, differences, declared }];
+      return tools;
+    }
     const configs = new Set([...(task.tools.configs ?? []), ...(tools.configs ?? [])]);
     const benign = changedInputs.every(path => configs.has(path)) &&
       JSON.stringify(pinnedInputs(task.tools).tools) === JSON.stringify(pinnedInputs(tools).tools);

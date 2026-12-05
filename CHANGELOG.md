@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.40] - 2026-12-05
+
+- A milestone may change the oracle bytes its own `Files:` scope declares: the input pin records the revision and the frozen regression proof judges the candidate test against the pinned production bytes. Any other protected input still refuses.
+- An input-pause receipt (`UNAVAILABLE` with the protected-input reason) now authenticates its own attempt, so the campaign can retry it instead of leaving it unreachable forever.
+- A pytest run that exits before a phase report with "no selected pytest nodes" is retried when every recorded input is an explicit target of the executed selector, including full node identities; the fresh gate re-runs the same command and never transfers the old result.
+
 ## [4.6.39] - 2026-12-05
 
 - A refusal caused by changed runtime verification inputs now admits a fresh attempt, which surfaces the native requalification question instead of leaving the campaign in a silent WAITING with no action.

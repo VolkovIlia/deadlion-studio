@@ -1,9 +1,8 @@
-import {basename,join} from 'node:path';
+import {basename,join,relative} from 'node:path';
 import {emptyPytestReport} from './blocker-inputs.mjs';
 import {readBundle,saveDurable} from './candidate-bundle.mjs';
 import {catalogRevision} from './campaign-check-catalog.mjs';
 import {approvedDeclaration,declaration} from './catalog-prerequisites.mjs';
-import {pytestNodeFile} from './catalog-invariants.mjs';
 import {contains} from './coverage.mjs';
 import {accepted,recordedRefusal,frozenPlan} from './deferred-prerequisite.mjs';
 import {digest,snapshot} from './evidence.mjs';
@@ -29,13 +28,14 @@ async function refusal(current,directory,id) {
   const {task,gate,ref,record}=previous;
   if(!finishedOwnerAttempt(task,current.selection.session) || !retainsAuthority(current,task,gate))return;
   const requalified = requalifiable(gate,ref.step,record);
-  if(!scopedFailure(gate,ref.step) && !unchangedCheckout(gate) && !requalified ||
+  const declaredInput = inScopeInputChange(current,gate,ref.step);
+  if(!scopedFailure(gate,ref.step) && !unchangedCheckout(gate) && !requalified && !declaredInput ||
       !same(current.steps[id],ref.step) || !await frozenPlan(directory,ref))return;
   const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && c.reason===record.reason);
   if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status && f.reason===record.reason))return;
-  if(!retryableFailure(current,failure,record,task))return;
+  if(!retryableFailure(current,failure,record,task) && !declaredInput)return;
   return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,ref:task.refactor,deferred:blocker.record,
-    ...(requalified ? {requalification:failure.requalification} : {})};
+    ...(requalified ? {requalification:failure.requalification} : {}), ...(declaredInput ?? {})};
 }
 
 function finishedOwnerAttempt(task,session) {
@@ -48,6 +48,21 @@ function scopedFailure(gate,step) {
   return gate.receiptScope.kind==='CHANGED_SCOPE' && gate.paths.length &&
     gate.paths.every(path=>step.scope.some(scope=>contains(scope,path))) &&
     !gate.checks.some(check=>check.restartRequired || check.requalification);
+}
+
+// A milestone may declare the oracle it owns. The refusal then names exactly
+// the bytes it is allowed to change, and the fresh attempt must prove them.
+export function protectedInputPaths(reason, root) {
+  return [...String(reason ?? "").matchAll(/(?:changed: |, )(\/[^\s,]+)/g)]
+    .map(match => relative(root, match[1].replace(/[.,;:]+$/, "")));
+}
+
+function inScopeInputChange(current,gate,step) {
+  const check = gate.checks?.find(entry => /Protected verification input changed:/.test(entry.reason ?? ''));
+  if (!check) return;
+  const paths = protectedInputPaths(check.reason, current.root);
+  if (!paths.length || !paths.every(path => step.scope.some(scope => contains(scope, path)))) return;
+  return {inScopeInput:paths};
 }
 
 // A changed verifier input can never be requalified by the old receipt; the
@@ -86,17 +101,43 @@ function retryableFailure(current,failure,record,task) {
       record.checkpoint!==current.checkpoint;
   // A fresh attempt never carries the old PASS: a selector that still selects
   // nothing fails again through its own gate, and the retry history bounds it.
-  if(!emptyPytestReport(failure))return !inputs.length &&
-    (failure.executed===true || failure.name==='structural ratchet');
+  if(!emptyPytestReport(failure)) {
+    if(!inputs.length)return failure.executed===true || failure.name==='structural ratchet';
+    // pytest exited before producing a phase report, but the recorded inputs are
+    // the explicit targets of the executed selector: re-run the same command.
+    if(failure.data?.code!==4 || !/no selected pytest nodes/.test(record.reason??''))return false;
+    const selector=pytestTargets(failure.coverage?.argv);
+    if(!selector)return false;
+    return inputs.every(([path])=>selector.has(path));
+  }
   const check=failedPytestCheck(failure,task.policy);
-  if(!check)return false;
-  // Older controllers mistook pytest selectors (and sometimes the -m module) for
-  // absent files by matching unrelated config/version warnings in pytest stderr.
-  const module=check.argv[1]==='-m' && check.argv[2]==='pytest';
-  if(basename(check.argv[0])!=='pytest' && !module)return false;
-  const pseudo=new Set(check.argv.filter(pytestNodeFile).map(arg=>join(check.cwd??'.',arg)));
-  if(module)pseudo.add(join(check.cwd??'.','pytest'));
-  return inputs.every(([path,value])=>value===null && pseudo.has(path));
+  if(!check||basename(check.argv[0])!=='pytest'&&!isPytestModule(check.argv))return false;
+  // An empty selection with the approved explicit targets is a capsule outcome,
+  // not a missing file: the fresh gate re-runs the same selector and either
+  // selects the accepted test or fails again on its own evidence.
+  const selector=pytestTargets(check.argv);
+  return !!selector && inputs.every(([path])=>selector.has(path));
+}
+
+function isPytestModule(argv) {
+  return argv[1]==='-m' && argv[2]==='pytest';
+}
+
+// Every file-like pytest target of the executed argv, plus the -m module.
+// Unknown runner flags must not hide a target the controller actually pinned.
+function pytestTargets(argv) {
+  const at=(argv??[]).indexOf('pytest');
+  if(at<0)return;
+  const selector=new Set();
+  for(const token of argv.slice(at+1)) {
+    if(typeof token!=='string'||token.startsWith('-'))continue;
+    const file=token.split('::',1)[0];
+    if(!file.endsWith('.py')&&!file.includes('/'))continue;
+    selector.add(file);
+    selector.add(token);
+  }
+  if(argv[at-1]==='-m')selector.add('pytest');
+  return selector.size?selector:undefined;
 }
 
 function failedPytestCheck(failure,policy) {

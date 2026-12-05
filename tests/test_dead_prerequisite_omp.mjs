@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateTechnicalRevision } from '../plugins/deadlion/omp/refactor-plan.mjs';
+import { declaredProtectedInputs } from '../plugins/deadlion/omp/gate.mjs';
+import { protectedInputPaths } from '../plugins/deadlion/omp/deferred-retry.mjs';
 
 const header = 'Status: active\n\n';
 
@@ -53,4 +55,16 @@ test('retirement refuses an accepted milestone, a missing replacement and an unm
     text: header, steps: { T1: step('T1', 'src/a.txt', []), T2: step('T2', 'tests/test_old.py', ['T1']),
       T3: step('T3', 'src/b.txt', ['T2']) },
   }), /Provide new, independently verifiable prerequisite work/);
+});
+
+test('a milestone may change only the oracle bytes its own scope declares', () => {
+  const task = { refactor: { step: { scope: ['src/a.py', 'tests/test_a.py'] } } };
+  assert.deepEqual(declaredProtectedInputs(task, ['tests/test_a.py']), ['tests/test_a.py']);
+  assert.equal(declaredProtectedInputs(task, ['tests/test_b.py']), undefined);
+  assert.equal(declaredProtectedInputs(task, ['tests/test_a.py', 'tests/test_b.py']), undefined);
+  assert.equal(declaredProtectedInputs({}, ['tests/test_a.py']), undefined);
+  const reason = 'Protected verification input changed: /root/tests/test_a.py, /root/tests/test_b.py. ' +
+    'Oracle and approved-input changes invalidate the evidence; requalification is blocked.';
+  assert.deepEqual(protectedInputPaths(reason, '/root'), ['tests/test_a.py', 'tests/test_b.py']);
+  assert.deepEqual(protectedInputPaths('Verification inputs changed (x).', '/root'), []);
 });

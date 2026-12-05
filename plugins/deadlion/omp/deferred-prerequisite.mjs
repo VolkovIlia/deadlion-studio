@@ -18,7 +18,12 @@ function belongsToCampaign(ref, current, directory, milestone) {
 
 function boundGate(gate, task, campaign) {
   const scope = gate?.receiptScope;
-  return scope?.mission === campaign && scope.task === task.id && gate.task === task.id && gate.stableInputs === true &&
+  // An input pause reports stableInputs=false by definition; it is still this
+  // attempt's own refusal and can only authorize a fresh attempt later.
+  const paused = scope?.kind === "UNAVAILABLE" && gate?.stableInputs === false &&
+    gate.checks?.some(check => /Protected verification input changed:/.test(check.reason ?? ""));
+  return scope?.mission === campaign && scope.task === task.id && gate.task === task.id &&
+    (gate.stableInputs === true || paused) &&
     scope.baselineHash === task.baselineHash && gate.baselineHash === task.baselineHash &&
     Array.isArray(gate.paths) && same(scope.changedPaths,gate.paths) && gate.status === task.last.status &&
     gate.source === task.last.source && hash(gate) === task.last.receiptHash;
