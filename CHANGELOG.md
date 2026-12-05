@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.49] - 2026-12-06
+
+- A plan revision retires a check grant whose declarations no longer describe an unverified milestone. The retired grant is rebuilt from the same pinned policy and the revision checkpoint, then attached automatically because the revision itself was owner-approved; accepted receipts and bindings are untouched.
+- `plan_checks` and `approve_checks` heal a stale grant left by an earlier revision instead of returning `ALREADY DELEGATED` or the declaration mismatch forever. A `depends`-only revision keeps the grant.
+
 ## [4.6.48] - 2026-12-05
 
 - A waiting campaign reaches `replan` and `reconcile` instead of the status banner, while a reserved milestone keeps its technical-revision path.

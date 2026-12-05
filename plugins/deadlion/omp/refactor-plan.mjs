@@ -7,6 +7,7 @@ import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs
 import { checkpoint, matchesReservation, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { executionSnapshot } from "./execution.mjs";
 import { validateCheckSchedule } from "./check-schedule.mjs";
+import { retireStaleGrant } from "./campaign-check-catalog.mjs";
 
 const maxRevisionGrowth = 64_000; // UTF-16 code units beyond the registered plan per amendment.
 const entries = value => value.split(",").map(s => s.trim().replace(/^\x60|\x60$/g, "")).filter(s => s && s !== "—");
@@ -129,6 +130,7 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     // A revised declaration invalidates the old refusal: the milestone starts a
     // fresh attempt under the new step instead of waiting on a stale decision.
     const requeued = requeueRevised(next, current, spec, live?.id);
+    retireStaleGrant(next);
     await save(state(directory), next);
     if (live) await unlink(reservation(directory));
     return "Approved plan revision " + revision +
@@ -162,6 +164,7 @@ async function adoptLatestRevision(directory, current) {
         planHash: snapshot.planHash, revision, checkpointPath, checkpoint: digest(JSON.stringify(tree)),
         finalPlanHash: undefined };
       requeueRevised(next, current, snapshot);
+      retireStaleGrant(next);
       await save(state(directory), next);
       return next;
     }
@@ -312,10 +315,12 @@ async function writeTechnicalPlan(task, current, proposed, before, prior, detail
     await save(join(directory, checkpointPath), tree);
     const milestones = { ...current.milestones, [detail.id]: "REPLANNING",
       ...Object.fromEntries((detail.retired ?? []).map(id => [id, "RETIRED"])) };
-    await save(state(directory), { ...current, ...proposed, milestones, revision, checkpointPath, finalPlanHash: undefined,
+    const next = { ...current, ...proposed, milestones, revision, checkpointPath, finalPlanHash: undefined,
       retired: { ...current.retired, [task.id]: detail.id },
       revisionCauses: [...current.revisionCauses ?? [], detail.cause], execution: executionSnapshot(task),
-      checkpoint: digest(JSON.stringify(tree)) });
+      checkpoint: digest(JSON.stringify(tree)) };
+    retireStaleGrant(next);
+    await save(state(directory), next);
     committed = true;
     await unlink(reservation(directory));
   } catch (error) {

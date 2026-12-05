@@ -23,7 +23,7 @@ const child={name:'engine behavior',type:'functional',cwd:'engine',scope:['engin
 const script={name:'metadata',type:'artifact',scope:['acceptance.json'],milestones:['T3'],
   argv:['python3','scripts/proof.py'],requirement:'Record contains the verified payload'};
 function step(id,path){return `### ${id}: Improve ${path}\nFiles: ${path}\nChange: Improve value\nTest: Must be accepted\nVerify: echo untrusted\nDepends: —\n\n`;}
-async function fixture(t,policy={},extra='') {
+async function fixture(t,policy={},extra='',plan) {
   const home=await mkdtemp(join(tmpdir(),'catalog-')),cwd=join(home,'repo');
   const env={XDG_STATE_HOME:join(home,'state'),DL_ENGINEERING_POLICY:join(home,'policy.json')};
   const previous=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
@@ -37,7 +37,7 @@ async function fixture(t,policy={},extra='') {
   await writeFile(join(cwd,'.gitignore'),'__pycache__/\n.pytest_cache/\n');
   await writeFile(join(cwd,'tests/test_value.py'),"from pathlib import Path\n\ndef test_value():\n    assert (Path(__file__).parents[1] / 'engine/value.txt').read_text() == 'correct'\n\ndef test_other():\n    assert 1 == 2\n");
   if(extra)await writeFile(join(cwd,'engine/queue.py'),'queue.enqueue(item)\noccupancy = 1\n');
-  await writeFile(join(cwd,'plan.md'),'Status: active\n\n'+step('T1','intro.md')+step('T2','engine/value.txt')+step('T3','acceptance.json')+extra);
+  await writeFile(join(cwd,'plan.md'),plan ?? 'Status: active\n\n'+step('T1','intro.md')+step('T2','engine/value.txt')+step('T3','acceptance.json')+extra);
   const git=(...args)=>execFileSync('git',['-C',cwd,'-c','user.name=Fixture','-c','user.email=f@x',...args]);
   git('init','-q');git('add','.');git('commit','-qm','original');
   const ctx={cwd,sessionManager:{getSessionId:()=>'catalog-session'}};
@@ -430,4 +430,30 @@ test('native deferred retry rejects stale receipts, changed reservations, budget
   const ready=await retry();assert.deepEqual([ready.kind,ready.milestone],['ready','T2']);
   assert.deepEqual((await read(path)).results,before.results);
   await assert.rejects(retry(),/not deferred/);
+});
+
+test('a revised declaration retires its stale grant and the pinned policy rebuilds it without a proposal',async t=>{
+  const verify='python3 -m pytest tests/test_value.py::test_value';
+  const planned=('Status: active\n\n'+step('T1','intro.md')+step('T2','engine/value.txt')+
+    step('T3','acceptance.json')+step('T4','engine/queue.py')).replaceAll('Verify: echo untrusted','Verify: '+verify);
+  const f=await fixture(t,{},step('T4','engine/queue.py'),planned);
+  const check={...child,scope:['engine/queue.py'],milestones:['T4']};
+  const grantBefore=await grant(f,[check]);
+  const revised=planned.replace(/### T4:[\s\S]*?Verify: [^\n]*/,m=>m.replace(/Verify: [^\n]*/,
+    'Verify: python3 -m pytest tests/test_value.py::test_other'));
+  await writeFile(join(f.cwd,'plan.md'),revised);
+  const {planSource,revisePlan}=await import('../plugins/deadlion/omp/refactor-plan.mjs');
+  const {automateCampaign}=await import('../plugins/deadlion/omp/campaign-automation.mjs');
+  const {declaration}=await import('../plugins/deadlion/omp/catalog-prerequisites.mjs');
+  await revisePlan(f,(await planSource(f.cwd,'plan.md')).planHash+' correct the T4 verification node');
+  const retired=await read(state(f.directory));
+  assert.equal(retired.checkCatalog,undefined);
+  assert.equal(retired.grantRebase.previous,grantBefore.challenge);
+  const rebuilt=await automateCampaign(f.ctx,{});
+  assert.equal(rebuilt.status,'DELEGATED',JSON.stringify(rebuilt));
+  const restored=await read(state(f.directory));
+  assert.equal(restored.grantRebase,undefined);
+  assert.equal(restored.grantRebaseResolved.previous,grantBefore.challenge);
+  assert.equal(restored.checkCatalog.revision.declarations.T4,declaration(restored.steps.T4));
+  assert.equal(restored.checkCatalog.revision.revision,restored.revision);
 });

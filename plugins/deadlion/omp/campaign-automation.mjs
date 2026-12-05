@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path';
 import { digest, read, snapshot, stateHome } from './evidence.mjs';
 import { activeOperation } from './operations.mjs';
-import { attachCatalogGrant, bindCatalogInvariant, catalogRevision, prepareCatalogGrant } from './campaign-check-catalog.mjs';
+import { attachCatalogGrant, bindCatalogInvariant, catalogRevision, prepareCatalogGrant, retireStaleGrant } from './campaign-check-catalog.mjs';
 import { pytestNodeFile } from './catalog-invariants.mjs';
 import { saveDurable } from './candidate-bundle.mjs';
 import { planCheckProposal } from './plan-check-proposal.mjs';
@@ -84,6 +84,10 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     const task = await grantTask(ctx, current, directory, active);
     if (activeOperation(task) || ['COMPLETE','PENDING'].includes(task.lastOperation?.status) && !task.lastOperation.collected)
       throw new Error('Collect the verification operation before delegating checks');
+    // A ready milestone whose declaration moved past the grant cannot be
+    // selected by it. Retire the stale revision so the pinned policy rebuilds.
+    if (!active) retireStaleGrant(current);
+    const rebase = Boolean(current.grantRebase);
     if (current.checkCatalog) {
       if (delegate && current.revision===current.checkCatalog.revision.revision)
         return {campaign:current.id,revision:current.revision,status:'ALREADY DELEGATED',
@@ -107,12 +111,16 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     if (digest(JSON.stringify(global.baseline)) !== current.baseline) throw new Error('Original baseline changed');
     const suites = invariantSuites(current, policy, global.baseline);
     const grant = await prepareCatalogGrant(task, current, catalog, {signal, invariantSuites:suites});
-    if (!approval && !delegate) return {campaign:current.id, revision:current.revision, status:'PROPOSAL', checks:catalog,
+    if (!rebase && !approval && !delegate) return {campaign:current.id, revision:current.revision, status:'PROPOSAL', checks:catalog,
       unavailable:grant.revision.unavailable,
       invariantSuites:suites.map(({testFiles,...s}) => ({...s,baselineTests:testFiles.length})),
       next:'/deadlion refactor automate '+grant.challenge};
-    if (!delegate && approval !== grant.challenge) throw new Error('Stale campaign delegation; no changes written. Review /deadlion refactor automate');
+    if (!rebase && !delegate && approval !== grant.challenge) throw new Error('Stale campaign delegation; no changes written. Review /deadlion refactor automate');
     attachCatalogGrant(current, grant);
+    if (rebase) {
+      current.grantRebaseResolved = { previous: current.grantRebase.previous, challenge: grant.challenge, revision: current.revision };
+      delete current.grantRebase;
+    }
     current.selection = {kind:'run', session:ctx.sessionManager.getSessionId()};
     await saveDurable(state(directory), current);
     return {campaign:current.id, directory, revision:current.revision, status:'DELEGATED', unavailable:grant.revision.unavailable, next:'Continue.'};

@@ -170,6 +170,28 @@ export function attachCatalogGrant(current,grant){
   current.checkCatalog=grant;
 }
 
+// A plan revision may re-declare an unverified milestone. The old grant then
+// describes a step that no longer exists and can never select that milestone.
+// Retiring it lets the same approved policy rebuild a grant from the revised
+// plan; accepted milestones keep their receipts.
+export function staleGrant(current){
+  const grant=current.checkCatalog, revision=grant?.revision;
+  if(!revision)return;
+  for(const entry of [...revision.catalog??[],...grant.bindings??[]])
+    for(const id of entry.milestones??[]){
+      if(!Object.hasOwn(current.steps??{},id) || current.results?.[id])continue;
+      if(revision.declarations?.[id]!==declaration(current.steps[id]))return grant;
+    }
+}
+
+export function retireStaleGrant(current){
+  const stale=staleGrant(current);
+  if(!stale)return false;
+  current.grantRebase={previous:stale.challenge,revision:current.revision};
+  delete current.checkCatalog;
+  return true;
+}
+
 export function catalogRevision(current){
   const grant=current.checkCatalog;
   if(!grant)return;
