@@ -433,7 +433,7 @@ async function manageCampaign(ctx, operation, value, select, signal) {
   if (!current) throw new Error("Start or select a refactoring campaign first");
   if (operation === "recover" || operation === "cancel" && value !== "campaign")
     return recoverReservation(workspace, operation, ctx, select);
-  if (operation === "revise") return revisePlan(workspace, value);
+  if (operation === "revise") return revisePlan(workspace, value, ctx);
   const transition = await withCampaignLock(directory, async () => {
     const latest = await read(state(directory));
     const active = await optional(reservation(directory));

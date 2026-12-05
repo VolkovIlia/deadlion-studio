@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.43] - 2026-12-05
+
+- A plan revision is allowed while a milestone is reserved: the owning session releases its own live attempt, the milestone returns to READY, and the next handoff binds the corrected step. The retired attempt keeps its evidence and can never verify into the new revision. A foreign session is refused.
+
 ## [4.6.42] - 2026-12-05
 
 - Protected and catalog input pins are compared by project-relative path, so a milestone whose `Files:` scope declares the oracle it edits is recognized instead of refused with "approved input changed" or "Protected verification input changed". Absolute verifier pins, relative plan scopes and paths outside the checkout are all normalized; anything undeclared stays strict.

@@ -9,7 +9,7 @@ import { digest, read, save, snapshot } from '../plugins/deadlion/omp/evidence.m
 import { acknowledgeCheckout, checkoutBytes, movedCheckout, observeVerifiedCommit, resolveTaskInput } from '../plugins/deadlion/omp/task-input.mjs';
 import { bytes, campaign, connected, defer, historical, host, interruptedRestore, liveOwner, milestone, taskDirectories } from './campaign-replay-fixture.mjs';
 import { completeMilestone } from '../plugins/deadlion/omp/refactor.mjs';
-import { planSource } from '../plugins/deadlion/omp/refactor-plan.mjs';
+import { planSource, revisePlan } from '../plugins/deadlion/omp/refactor-plan.mjs';
 import { deferMilestone, optional, reservation, state } from '../plugins/deadlion/omp/refactor-state.mjs';
 
 test('released attempt replays as a waiting campaign, never a writable engineering task', async t => {
@@ -504,4 +504,29 @@ test("explicit checkout review is durable and does not approve later movement",a
   assert.ok((await movedCheckout(restored)).external.length);
   git("checkout","-qb","other-branch",reviewed.revision);
   assert.ok((await movedCheckout(restored)).external.length);
+});
+
+test('the owning session may revise a plan under its own live attempt and requeue that milestone', async t => {
+  const f = await campaign(t);
+  const active = await read(reservation(f.directory));
+  assert.equal(active.id, 'T1');
+  const revised = f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note');
+  await writeFile(join(f.cwd, 'plan.md'), revised);
+  const spec = await planSource(f.cwd, 'plan.md');
+  const workspace = { directory: f.directory, root: f.cwd };
+  const stranger = { ...f.ctx, sessionManager: { ...f.ctx.sessionManager, getSessionId: () => 'foreign-session' } };
+  await assert.rejects(revisePlan(workspace, `${spec.planHash} fix T1`, stranger), /owning OMP session/);
+  assert.equal((await read(reservation(f.directory))).id, 'T1');
+  const note = await revisePlan(workspace, `${spec.planHash} fix T1`, f.ctx);
+  assert.match(note, /released the live attempt and requeued T1/);
+  assert.equal(await optional(reservation(f.directory)), undefined);
+  const current = await read(state(f.directory));
+  assert.equal(current.revision, 2);
+  assert.equal(current.milestones.T1, 'READY');
+  assert.equal(current.retired[f.attempt.id], 'T1');
+  assert.equal(current.steps.T1.verify, 'Read the approved note');
+  assert.match(await f.prompt('Continue the corrected plan.'), /Milestone T1/);
+  const fresh = await f.controller.taskFor(f.ctx);
+  assert.notEqual(fresh.id, f.attempt.id);
+  assert.equal(fresh.refactor.step.verify, 'Read the approved note');
 });

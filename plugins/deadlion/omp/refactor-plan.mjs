@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contains, scopeList } from "./coverage.mjs";
-import { changes, digest, read, save, snapshot } from "./evidence.mjs";
+import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { checkpoint, matchesReservation, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { executionSnapshot } from "./execution.mjs";
 import { validateCheckSchedule } from "./check-schedule.mjs";
@@ -87,12 +87,17 @@ export async function planSource(root, path) {
   return { path: name, steps, text, planHash: digest(JSON.stringify(steps)) };
 }
 
-export async function revisePlan({ directory, root }, value) {
+export async function revisePlan(workspace, value, ctx = workspace.ctx) {
+  const { directory, root } = workspace;
   const [token, ...reason] = value.trim().split(/\s+/);
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory));
-    if (!["ACTIVE", "PAUSED", "WAITING"].includes(current.status) || await optional(reservation(directory)))
+    if (!["ACTIVE", "PAUSED", "WAITING"].includes(current.status))
       throw new Error("Resolve the milestone reservation before revising the campaign");
+    // A revision may replace the live attempt it interrupts: the owning session
+    // releases that attempt and the milestone returns to the ready set.
+    const active = await optional(reservation(directory));
+    const live = active ? await liveAttempt(current, active, ctx) : undefined;
     const spec = await planSource(root, current.path);
     if (!token) return "Candidate plan " + spec.planHash + " · use revise <hash> <reason> to approve.";
     if (token !== spec.planHash || !reason.length) throw new Error("Use the current plan hash and a reason");
@@ -112,10 +117,30 @@ export async function revisePlan({ directory, root }, value) {
     await save(join(directory, "plans", revision + ".json"), { ...spec, reason: reason.join(" "), parent: current.planHash });
     const checkpointPath = "checkpoint-plan-" + revision + ".json";
     await save(join(directory, checkpointPath), tree);
-    await save(state(directory), { ...current, ...spec, revision, checkpointPath,
-      checkpoint: digest(JSON.stringify(tree)), finalPlanHash: undefined });
-    return "Approved plan revision " + revision;
+    const next = { ...current, ...spec, revision, checkpointPath,
+      checkpoint: digest(JSON.stringify(tree)), finalPlanHash: undefined };
+    if (live) {
+      next.milestones = { ...current.milestones, [live.id]: "READY" };
+      next.retired = { ...current.retired, [live.task]: live.id };
+      if (next.blockers) { next.blockers = { ...current.blockers }; delete next.blockers[live.id]; }
+    }
+    await save(state(directory), next);
+    if (live) await unlink(reservation(directory));
+    return "Approved plan revision " + revision + (live ? `; released the live attempt and requeued ${live.id}.` : "");
   });
+}
+
+// Only the session that owns the reservation may revise it away, and only when
+// the attempt still matches the campaign's current milestone.
+async function liveAttempt(current, active, ctx) {
+  const session = ctx?.sessionManager?.getSessionId?.();
+  if (!session || active.session !== session)
+    throw new Error("The owning OMP session must revise its own live attempt");
+  const task = await read(join(stateHome(), active.task, "task.json"));
+  if (task?.refactor?.campaign !== current.id || task?.refactor?.id !== active.id ||
+      task.root !== current.root || task.baselineHash !== active.checkpoint)
+    throw new Error("The live attempt no longer matches the campaign revision");
+  return { id: active.id, task: active.task };
 }
 
 
