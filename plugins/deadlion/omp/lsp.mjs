@@ -2,6 +2,8 @@
 // comparisons, determine whether a semantic operation can be certified.
 import { lspObservation } from "./diagnostics.mjs";
 import { relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
 import { nativeRustDiagnostics } from "./rust-diagnostics.mjs";
 import { nativePyrightLaunch } from "./pyright-launch.mjs";
 
@@ -19,11 +21,24 @@ export function mergeDiagnostic(previous, report) {
   return { ...report, required, requiredServers: prior };
 }
 
-export async function observedDiagnostic(task, event, pending, snapshot) {
+// Diagnostics describe file bytes, not incidental tree state. The file identity
+// is cheap enough to bind at call and result time even on a slow host, while the
+// tree hash remains the strong binding when the full snapshot fits its budget.
+export async function fileIdentity(root, file) {
+  const full = resolve(root, file);
+  const info = await lstat(full).catch(() => undefined);
+  if (!info?.isFile()) return undefined;
+  return [info.mode & 0o7777, createHash("sha256").update(await readFile(full)).digest("hex")];
+}
+
+export async function observedDiagnostic(task, event, pending, snapshot, identity) {
   const report = lspObservation(event, task.tools?.omp);
   if (!report) return;
-  const source = pending?.task === task.id && pending.file === report.file && pending.source;
-  return { ...report, sourceHash: source && source === await snapshot() ? source : undefined };
+  const owned = pending?.task === task.id && pending.file === report.file;
+  const source = owned && pending.source;
+  const fileHash = owned && pending.fileHash && await identity(report.file);
+  return { ...report, sourceHash: source && source === await snapshot() ? source : undefined,
+    fileHash: fileHash && JSON.stringify(fileHash) === JSON.stringify(pending.fileHash) ? fileHash : undefined };
 }
 
 export function saveDiagnostic(task, cwd, report) {

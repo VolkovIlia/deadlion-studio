@@ -6,7 +6,7 @@ import { approvalHash, contractChallenge, effectivePolicy, freezeInputs, increme
   digest, restoreTask, resumeTask, save, scripts, snapshot, stateHome } from "./evidence.mjs";
 import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
-import { diagnosticRequest, diagnostics, requiredPythonProbe, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
+import { diagnosticRequest, diagnostics, fileIdentity, requiredPythonProbe, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
 import { design, permitsDesignTool } from "./design.mjs";
 import { semgrepResult } from "./semgrep.mjs";
 import { verify, verifyToolInputs } from "./gate.mjs";
@@ -544,7 +544,9 @@ export class EngineeringSession {
       this.pendingLsp.set(event.toolCallId, { task: task.id, source: await hashTree(task) });
     if (ctx.agent?.kind !== "sub" && diagnosticRequest(event)) {
       const source = await this.diagnosticSnapshot(task, ctx);
-      if (source) this.pendingLsp.set(event.toolCallId, { task: task.id, source, file: event.input.file });
+      const fileHash = await fileIdentity(task.root, event.input.file).catch(() => undefined);
+      if (source || fileHash)
+        this.pendingLsp.set(event.toolCallId, { task: task.id, source, file: event.input.file, fileHash });
     }
   }
 
@@ -889,7 +891,8 @@ export class EngineeringSession {
         await persist(task);
       }
     }
-    const report = await observedDiagnostic(task, event, pending, () => this.diagnosticSnapshot(task, ctx));
+    const report = await observedDiagnostic(task, event, pending,
+      () => this.diagnosticSnapshot(task, ctx), file => fileIdentity(task.root, file));
     if (report) await this.recordDiagnostic(task, ctx, report);
   }
 

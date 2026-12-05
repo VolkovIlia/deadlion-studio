@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 - A preserved candidate is re-applied only when its manifest names the refused attempt and the current checkpoint; the resumed journal skips rows it already restored, and an ignored or private file that the snapshot cannot see blocks the replay before it replaces unverified bytes.
 - An explicit pytest file already frozen by an accepted prerequisite is accepted as a trial and final input instead of a missing module, so a new regression can be qualified without editing the original oracle.
 - Milestone handoff after a recovered candidate tells the agent to verify the reapplied bytes rather than to treat them as a verdict.
+- Diagnostics evidence binds to the inspected file's bytes, so a cold language server's previous answer cannot block verification; the agent re-runs diagnostics as instructed and the live recovery scenario follows that loop.
 
 ## [4.6.36] - 2026-12-04
 

@@ -53,7 +53,10 @@ async function checkSemantics(task, files, source, checks, options, probe, curre
     if (applicable && (required || active) && (item?.sourceHash !== source || item.status === "FAIL" ||
         p.endsWith(".rs") && !boundRustReport(item,task.cwd,file,task.tools?.omp)))
       item = await probeSemantic(task, { file, p, item, source, probe, onFailure:report=>{freshImportReport=report;}, ...options() });
-    if (item?.sourceHash === source) {
+    const bytes = current.files[p]?.[1];
+    const bound = item?.sourceHash === source ||
+      item?.fileHash && JSON.stringify(item.fileHash) === JSON.stringify(bytes);
+    if (bound) {
       const check = {name:"lsp "+p,...item,status:semanticStatus(item,required),coverage:{type:"semantic",paths:[p]}};
       checks.push(check);
       if (task.catalogRevision && file.endsWith(".py") && item === freshImportReport) python.push({file,check});

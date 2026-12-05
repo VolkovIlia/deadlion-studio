@@ -33,16 +33,24 @@ def lsp_recovery(root, server, edit_after_diagnostics=False):
     policy.write_text(json.dumps({"checks": [checks_for(file, 1)]}))
     env["DL_ENGINEERING_POLICY"] = str(policy)
     inspect = ("lsp", {"action": "diagnostics", "file": file})
+    # A cold server may still answer with the previous bytes. The controller
+    # refuses that evidence; a real agent re-runs diagnostics and verifies again.
     steps = {0: write(file, 'value: int = "wrong"\n'), 1: inspect,
-             4: write(file, "value: int = 2\n"), 5: inspect, 6: ("deadlion_verify", {})}
+             4: write(file, "value: int = 2\n"), 5: inspect, 6: ("deadlion_verify", {}),
+             7: inspect, 8: ("deadlion_verify", {}), 9: inspect, 10: ("deadlion_verify", {})}
     if edit_after_diagnostics:
-        steps[7] = ("bash", {"command": 'printf \'value: int = "wrong again"\\n\' > module.py'})
+        steps[9] = ("bash", {"command": 'printf \'value: int = "wrong again"\\n\' > module.py'})
     expected = "INCOMPLETE" if edit_after_diagnostics else "VERIFIED"
     report = trial(source, env, server, steps, expected, None)
     assert "reportAssignmentType" in server.context[2], server.context[2][-2500:]
     assert "DECOMPOSE" in server.context[4], server.context[4][-2500:]
-    tool = next(msg for msg in reversed(json.loads(server.context[7])) if msg["role"] == "tool")
-    assert json.loads(tool["content"])["status"] == "PASS", tool
+    # The agent may have re-run diagnostics before the accepted verdict; read the
+    # last verification result regardless of how many turns the cold server needed.
+    verdict = next(data for raw in reversed(server.context) for msg in reversed(json.loads(raw))
+                   if msg["role"] == "tool" and isinstance(msg.get("content"), str)
+                   for data in [json.loads(msg["content"])] if isinstance(data, dict)
+                   and "receipt" in data and "status" in data)
+    assert verdict["status"] == ("NOT VERIFIED" if edit_after_diagnostics else "PASS"), verdict
     check, = [item for item in report["checks"] if item["name"] == "lsp " + file]
     assert check["status"] == ("NOT VERIFIED" if edit_after_diagnostics else "PASS"), check
 
