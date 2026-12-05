@@ -501,11 +501,13 @@ export class EngineeringSession {
       if (ctx.agent?.kind !== "sub" && event.toolName === "deadlion_verify" && event.input?.action === "prepare") return;
       return {block:true,reason:preparing};
     }
+    const management = event.toolName === "deadlion_verify" &&
+      ["plan_checks","approve_checks","bind_invariant","retry","setup","replan","reconcile"].includes(event.input?.action);
     const conflict=this.checkoutConflicts.get(this.session(ctx));
     if (conflict) {
-      // Only native inspection is allowed until the operator resolves the
-      // conflict. Arbitrary shell/eval and verifier calls are not read-only.
-      if (["read","grep","find","ls"].includes(event.toolName)) return;
+      // Only native inspection and the native recovery actions are allowed until
+      // the conflict is resolved; arbitrary shell/eval is not read-only.
+      if (management || ["read","grep","find","ls"].includes(event.toolName)) return;
       return {block:true,reason:"Checkout review required. Conversation and read-only inspection remain available. "+conflict};
     }
     let task;
@@ -521,9 +523,10 @@ export class EngineeringSession {
     const view = this.campaigns.get(this.session(ctx));
     if (view?.decision.kind === "waiting" && !task && ctx.agent?.kind !== "sub") {
       if (event.toolName === "todo") return; // Session notes, never campaign evidence.
-      if (event.toolName === "deadlion_verify" && ["plan_checks","approve_checks","bind_invariant","retry","setup"].includes(event.input?.action)) return;
+      if (management) return;
     }
-    if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName)) return {block: true, reason: view.text};
+    if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName) && !management)
+      return {block: true, reason: view.text};
     if (!task) return;
     const waiting = waitReason(task);
     if (waiting && !["read","grep","find","ls","deadlion_verify"].includes(event.toolName))

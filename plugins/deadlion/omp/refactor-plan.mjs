@@ -124,9 +124,21 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
       next.retired = { ...current.retired, [live.task]: live.id };
       if (next.blockers) { next.blockers = { ...current.blockers }; delete next.blockers[live.id]; }
     }
+    // A revised declaration invalidates the old refusal: the milestone starts a
+    // fresh attempt under the new step instead of waiting on a stale decision.
+    const requeued = [];
+    for (const [id, before] of Object.entries(current.steps)) {
+      if (current.results[id] || id === live?.id || JSON.stringify(before) === JSON.stringify(spec.steps[id])) continue;
+      if (!Object.hasOwn(current.milestones ?? {}, id) && !Object.hasOwn(current.blockers ?? {}, id)) continue;
+      requeued.push(id);
+      next.milestones = { ...(next.milestones ?? current.milestones), [id]: "READY" };
+      if (next.blockers) { next.blockers = { ...next.blockers }; delete next.blockers[id]; }
+    }
     await save(state(directory), next);
     if (live) await unlink(reservation(directory));
-    return "Approved plan revision " + revision + (live ? `; released the live attempt and requeued ${live.id}.` : "");
+    return "Approved plan revision " + revision +
+      (live ? `; released the live attempt and requeued ${live.id}.` : "") +
+      (requeued.length ? ` Requeued ${requeued.join(", ")} under the revised declaration.` : "");
   });
 }
 

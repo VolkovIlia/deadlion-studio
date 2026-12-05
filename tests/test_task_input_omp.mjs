@@ -36,6 +36,10 @@ test('released attempt replays as a waiting campaign, never a writable engineeri
     assert.match((await client.verify('verify')).reason, /NOT VERIFIED/);
     for (const toolName of ['write', 'edit', 'bash', 'eval', 'deadlion_verify', 'task'])
       assert.equal((await controller.tool_call({ toolName, input: { path: 'T1.md' } }, ctx))?.block, true, toolName);
+    // A waiting campaign still accepts the native recovery actions.
+    for (const action of ['replan', 'reconcile', 'retry'])
+      assert.notEqual((await controller.tool_call({ toolName: 'deadlion_verify',
+        input: { action, reason: 'recover', path: 'plan.md' } }, ctx))?.block, true, action);
     assert.equal((await controller.before_subagent_spawn({ agent: 'implementer' }, ctx))?.block, true);
     await controller.tool_result({ toolName: 'bash', input: {}, content: [] }, ctx);
     await controller.turn_end({ message: { usage: { input: 200, totalTokens: 200 } } }, ctx);
@@ -525,6 +529,23 @@ test('the owning session may revise a plan under its own live attempt and requeu
   assert.equal(current.milestones.T1, 'READY');
   assert.equal(current.retired[f.attempt.id], 'T1');
   assert.equal(current.steps.T1.verify, 'Read the approved note');
+  assert.match(await f.prompt('Continue the corrected plan.'), /Milestone T1/);
+  const fresh = await f.controller.taskFor(f.ctx);
+  assert.notEqual(fresh.id, f.attempt.id);
+  assert.equal(fresh.refactor.step.verify, 'Read the approved note');
+});
+
+test('a revised declaration requeues the deferred milestone instead of waiting on a stale refusal', async t => {
+  const f = await campaign(t);
+  await defer(f);
+  assert.equal((await read(state(f.directory))).milestones.T1, 'DEFERRED');
+  await writeFile(join(f.cwd, 'plan.md'), f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note'));
+  const spec = await planSource(f.cwd, 'plan.md');
+  const note = await revisePlan({ directory: f.directory, root: f.cwd }, `${spec.planHash} fix T1`, f.ctx);
+  assert.match(note, /Requeued T1/);
+  const current = await read(state(f.directory));
+  assert.equal(current.milestones.T1, 'READY');
+  assert.equal(current.blockers?.T1, undefined);
   assert.match(await f.prompt('Continue the corrected plan.'), /Milestone T1/);
   const fresh = await f.controller.taskFor(f.ctx);
   assert.notEqual(fresh.id, f.attempt.id);

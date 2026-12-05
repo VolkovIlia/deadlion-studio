@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.44] - 2026-12-05
+
+- A waiting campaign accepts the native recovery actions `replan` and `reconcile`; read-only inspection, `todo`, `setup`, `plan_checks`, `approve_checks`, `bind_invariant` and `retry` keep working, while mutating shell/file tools stay blocked.
+- A plan revision that changes an unverified milestone's declaration requeues it under the new step and clears its stale refusal, so the next handoff binds the corrected check instead of waiting on a decision that no longer describes the plan.
+- A checkout review conflict also allows `replan` and `reconcile`, which is where the native recovery starts.
+
 ## [4.6.43] - 2026-12-05
 
 - A plan revision is allowed while a milestone is reserved: the owning session releases its own live attempt, the milestone returns to READY, and the next handoff binds the corrected step. The retired attempt keeps its evidence and can never verify into the new revision. A foreign session is refused.
