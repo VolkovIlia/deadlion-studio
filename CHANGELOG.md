@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.48] - 2026-12-05
+
+- A waiting campaign reaches `replan` and `reconcile` instead of the status banner, while a reserved milestone keeps its technical-revision path.
+- An interrupted revision write heals from the `plans/N.json` chain only when every parent hash, the plan hash and the checkpoint bytes verify; the next revision number comes from the saved snapshots, so no record is overwritten.
+- A deferred milestone whose declared step changed in a revision is requeued under the corrected step; a cancelled milestone stays cancelled.
+
 ## [4.6.47] - 2026-12-05
 
 - The waiting-campaign route for `replan` and `reconcile` applies only when no task is bound. A reserved milestone keeps its technical-revision path, where the revised plan text is validated against the live attempt instead of being read back from the registered file.
