@@ -33,7 +33,7 @@ async function refusal(current,directory,id) {
   const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && c.reason===record.reason);
   if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status && f.reason===record.reason))return;
   if(!retryableFailure(current,failure,record,task))return;
-  return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,deferred:blocker.record};
+  return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,ref:task.refactor,deferred:blocker.record};
 }
 
 function finishedOwnerAttempt(task,session) {
@@ -73,7 +73,9 @@ function retryableFailure(current,failure,record,task) {
   if(failure.name==='milestone changes')
     return !inputs.length && record.reason==='No changes from the milestone checkpoint' &&
       record.checkpoint!==current.checkpoint;
-  if(!emptyPytestReport(failure))return !inputs.length && !/no selected pytest nodes/.test(record.reason) &&
+  // A fresh attempt never carries the old PASS: a selector that still selects
+  // nothing fails again through its own gate, and the retry history bounds it.
+  if(!emptyPytestReport(failure))return !inputs.length &&
     (failure.executed===true || failure.name==='structural ratchet');
   const check=failedPytestCheck(failure,task.policy);
   if(!check)return false;
@@ -97,13 +99,12 @@ function failedPytestCheck(failure,policy) {
 async function admitted(current,directory,step,grant) {
   const proof=await refusal(current,directory,step.id);
   if(!proof)return;
-  const old=await optional(join(directory,'plans','1.json'));
-  if(!old?.steps || hash(old.steps)!==old.planHash)return;
-  // A replanned technical substep has no line in revision 1. Its own approved
-  // grant declaration is the pin for that exact scope and verification.
-  if(old.steps[step.id] ? declaration(old.steps[step.id])!==declaration(step) :
-      grant?.declarations?.[step.id]!==declaration(step) && approvedDeclaration(current,step.id)!==hash(step))return;
-  if(grant && (grant.revision===1 && old.planHash!==grant.planHash || grant.declarations[step.id]!==declaration(step)))return;
+  // refusal already pins the exact revision that declared this attempt, so a
+  // milestone added by any later revision is retryable, not only revision 1.
+  const pinned=await frozenPlan(directory,proof.ref);
+  if(!pinned?.[step.id] || declaration(pinned[step.id])!==declaration(step))return;
+  if(grant && grant.declarations[step.id]!==declaration(step) &&
+      approvedDeclaration(current,step.id)!==hash(step))return;
   for(const dep of step.depends)if(!await accepted(current,directory,dep))return;
   return proof;
 }
@@ -151,8 +152,8 @@ export async function retryAtHandoff(ctx,current,directory,tree,signal,wanted) {
     signal?.throwIfAborted();
     const candidate=await candidateLineage(current,id,proof);
     if(candidate)return {kind:'ready',milestone:id,candidate};
-    const history=current.retryHistory??={};
-    (history[id]??=[]).push({...proof,checkpoint:current.checkpoint});
+    const history=current.retryHistory??={}, {ref:_ref,...row}=proof;
+    (history[id]??=[]).push({...row,checkpoint:current.checkpoint});
     current.milestones[id]='READY';
     await saveDurable(state(directory),current);
     return {kind:'ready',milestone:id};

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.38] - 2026-12-05
+
+- A deferred milestone is retried against the revision that actually declared its attempt, not only plan revision 1, so work added by any later replan is no longer permanently stuck.
+- A dead prerequisite can be retired by a replacement revision: an added stage names it in `Retires:`, must cover its scope and inherit its dependencies, and every dependent edge moves atomically; an accepted milestone can never be retired. Replanning is also allowed from WAITING, so a campaign whose only remaining milestone is dead can still be repaired.
+- A non-empty pytest report that selected no tests is retried as a fresh attempt instead of being refused by its reason text; the new gate still re-runs everything and no old PASS is transferred.
+
 ## [4.6.37] - 2026-12-05
 
 - A milestone the controller once refused as unchanged resumes on its own after any later accepted work: the fresh attempt starts from the verified checkpoint, the old receipt is never credited, and the same checkpoint is retried at most once. A replanned technical substep qualifies through its approved grant declaration instead of a missing line in plan revision 1.

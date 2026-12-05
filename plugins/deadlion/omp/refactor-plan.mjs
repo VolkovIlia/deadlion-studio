@@ -28,8 +28,9 @@ export function parsePlan(text) {
     const scope = entries(fields.Files ?? "");
     if (!scopeList(scope)) throw new Error(`Milestone ${id}: invalid Files scope`);
     const owners = assignOwners(fields.Owners ?? "", scope, id);
+    const retires = entries(fields.Retires ?? "");
     steps[id] = { id, title, scope, owners, depends: entries(fields.Depends), verify: fields.Verify, change: fields.Change,
-      test: fields.Test, ...planRequirements(fields) };
+      test: fields.Test, ...(retires.length ? { retires } : {}), ...planRequirements(fields) };
   }
   if (!Object.keys(steps).length) throw new Error("Refactoring plan has no milestones");
   validateDependencies(steps);
@@ -90,7 +91,7 @@ export async function revisePlan({ directory, root }, value) {
   const [token, ...reason] = value.trim().split(/\s+/);
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory));
-    if (!["ACTIVE", "PAUSED"].includes(current.status) || await optional(reservation(directory)))
+    if (!["ACTIVE", "PAUSED", "WAITING"].includes(current.status) || await optional(reservation(directory)))
       throw new Error("Resolve the milestone reservation before revising the campaign");
     const spec = await planSource(root, current.path);
     if (!token) return "Candidate plan " + spec.planHash + " · use revise <hash> <reason> to approve.";
@@ -127,14 +128,30 @@ export function validateTechnicalRevision(current, proposed) {
     throw new Error("Keep the approved plan header and goal");
   const additions = Object.values(proposed.steps).filter(step => !Object.hasOwn(current.steps, step.id));
   if (!additions.length) throw new Error("Provide new, independently verifiable prerequisite work");
+  const retired = retiredIds(current, proposed, additions);
   for (const [id, before] of Object.entries(current.steps)) {
+    if (retired.has(id)) {
+      if (!proposed.steps[id]) continue;
+      throw new Error("Retired milestone must leave the plan: " + id);
+    }
     const after = proposed.steps[id];
     if (!after) throw new Error("Existing milestones are required");
+    const keepp = before.depends.filter(dep => !retired.has(dep));
     const allowed = current.results[id] ? before : { ...before, depends: after.depends };
-    if (JSON.stringify(allowed) !== JSON.stringify(after) || before.depends.some(dep => !after.depends.includes(dep)))
+    if (JSON.stringify(allowed) !== JSON.stringify(after) || keepp.some(dep => !after.depends.includes(dep)))
       throw new Error("Keep milestone requirements, scope and dependencies intact: " + id);
+    for (const gone of before.depends.filter(dep => retired.has(dep)))
+      if (!after.depends.some(dep => Object.hasOwn(proposed.steps, dep) && !Object.hasOwn(current.steps, dep)))
+        throw new Error(`Replacement dependency is required for retired ${gone} in ${id}`);
   }
   for (const step of additions) {
+    const retirement = (step.retires ?? []).filter(id => Object.hasOwn(current.steps, id));
+    if (retirement.length) {
+      const parents = retirement.flatMap(id => current.steps[id].depends);
+      if (parents.some(dep => !step.depends.includes(dep)) || !step.depends.some(dep => parents.includes(dep)))
+        throw new Error("A replacement stage inherits the retired stage's dependencies");
+      continue;
+    }
     const parents = Object.values(current.steps).filter(original => proposed.steps[original.id].depends.includes(step.id));
     const contained = original => step.scope.every(path => original.scope.some(scope => contains(scope, path)));
     if (!parents.length || !parents.every(contained)) throw new Error("New prerequisites must stay inside their approved parent scope");
@@ -143,6 +160,22 @@ export function validateTechnicalRevision(current, proposed) {
       JSON.stringify(original.scope) === JSON.stringify(step.scope));
     if (duplicate) throw new Error("This prerequisite repeats recorded work");
   }
+}
+
+// A dead prerequisite may be replaced by an added stage that covers its scope.
+// The replacement is atomic: the retired stage must be unverified, named by an
+// added stage, and every dependent edge moves to that stage.
+function retiredIds(current, proposed, additions) {
+  const retired = new Set(additions.flatMap(step => step.retires ?? []));
+  for (const id of retired) {
+    const before = current.steps[id];
+    if (!before || current.results[id]) throw new Error("Only an unverified milestone can be retired: " + id);
+    if (proposed.steps[id]) throw new Error("Retired milestone must leave the plan: " + id);
+    const replacements = additions.filter(step => (step.retires ?? []).includes(id));
+    if (!replacements.some(step => before.scope.every(path => step.scope.some(scope => contains(scope, path)))))
+      throw new Error("A replacement stage must cover the retired scope: " + id);
+  }
+  return retired;
 }
 
 export async function adoptTechnicalPlan(task, text, reason, ctx) {
@@ -166,7 +199,8 @@ export async function adoptTechnicalPlan(task, text, reason, ctx) {
     if (before.text !== current.text || before.planHash !== current.planHash ||
         digest(JSON.stringify(await snapshot(task.root))) !== current.checkpoint)
       throw new Error("Restore owned candidate changes to the last verified checkpoint before replanning");
-    await writeTechnicalPlan(task, current, proposed, before, prior, { id, cause: attempt.signature, reason });
+    const retired = Object.values(proposed.steps).flatMap(step => step.retires ?? []);
+    await writeTechnicalPlan(task, current, proposed, before, prior, { id, cause: attempt.signature, reason, retired });
   });
 }
 
@@ -197,7 +231,8 @@ async function writeTechnicalPlan(task, current, proposed, before, prior, detail
     const checkpointPath = "checkpoint-plan-" + revision + ".json";
     await save(join(directory, "plans", revision + ".json"), { ...proposed, ...detail, parent: current.planHash });
     await save(join(directory, checkpointPath), tree);
-    const milestones = { ...current.milestones, [detail.id]: "REPLANNING" };
+    const milestones = { ...current.milestones, [detail.id]: "REPLANNING",
+      ...Object.fromEntries((detail.retired ?? []).map(id => [id, "RETIRED"])) };
     await save(state(directory), { ...current, ...proposed, milestones, revision, checkpointPath, finalPlanHash: undefined,
       retired: { ...current.retired, [task.id]: detail.id },
       revisionCauses: [...current.revisionCauses ?? [], detail.cause], execution: executionSnapshot(task),
