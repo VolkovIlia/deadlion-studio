@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.41] - 2026-12-05
+
+- `deadlion_verify action=replan` works while the campaign waits without a milestone: the agent edits the registered plan and the native action validates the revision, including `Retires:`.
+- `deadlion_verify action=reconcile` re-registers a checkout whose diff touches no tested bytes, so a diverged working tree has a native recovery step instead of an operator command.
+- Diverged plan and checkout states name those native actions in their message.
+
 ## [4.6.40] - 2026-12-05
 
 - A milestone may change the oracle bytes its own `Files:` scope declares: the input pin records the revision and the frozen regression proof judges the candidate test against the pinned production bytes. Any other protected input still refuses.

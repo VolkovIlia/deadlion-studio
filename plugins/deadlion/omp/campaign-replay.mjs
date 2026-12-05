@@ -81,7 +81,8 @@ async function checkoutState(current, directory, signal, planIssue) {
   const paths = changes(prior, tree);
   const reason = [planIssue, `Checkout differs from verified checkpoint ${current.checkpoint}: ${paths.length} changed paths`]
     .filter(Boolean).join(". ");
-  return { ...stop("diverged", reason, "Review the diff against the registered plan and checkpoint before changing the campaign."), paths };
+  return { ...stop("diverged", reason,
+    "Run deadlion_verify action=reconcile when the diff touches no tested bytes; otherwise restore the verified bytes, then retry."), paths };
 }
 
 function obsoleteReservation(current, active) {
@@ -118,7 +119,8 @@ async function reservedPlan(ctx,current,directory,input,active,repair,signal) {
   if (valid.kind !== "active") return valid;
   const canRepair = repair && annotationOwner(ctx,current,active,task);
   const issue = await planProblem(current, canRepair && (spec => recoverAnnotations(current, task, active, spec, signal)));
-  if (issue) return stop("diverged", issue, "Review the working plan against its registered revision.");
+  if (issue) return stop("diverged", issue,
+    "Restore the registered plan, or edit it and run deadlion_verify action=replan with a rationale (Retires: retires a dead prerequisite).");
   if (task.state === "AWAITING_APPROVAL") {
     if (task === input && !await currentApproval(task))
       return stop("obsolete", "This cached approval wait is no longer the recorded milestone attempt.");

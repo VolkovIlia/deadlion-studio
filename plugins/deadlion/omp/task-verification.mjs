@@ -8,10 +8,12 @@ import { commandEvidence, inputPauseReceipt, validateInputPause, verifyToolInput
 import { chargeAnalysis, exhausted, operationTimeout, timeLeft } from "./execution.mjs";
 import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
-import { adoptTechnicalPlan } from "./refactor-plan.mjs";
+import { adoptTechnicalPlan, planSource, revisePlan } from "./refactor-plan.mjs";
 import { advanceMission, continueAfterFailure, startMission } from "./mission.mjs";
 import { bindInvariant } from "./campaign-automation.mjs";
 import {retryDeferredMilestone} from "./campaign-replay.mjs";
+import { campaignWorkspace, optional, reservation, state } from "./refactor-state.mjs";
+import { reconcileCheckpoint } from "./refactor-candidates.mjs";
 import {setupAction,reviewChecks,reviewTools,refreshPreflight} from "./agent-workflow.mjs";
 import { completeMilestone } from "./refactor.mjs";
 import { implementationInstruction, recoveryDecision } from "./recovery.mjs";
@@ -202,7 +204,7 @@ export function registerVerifier(pi, controller) {
     name: "deadlion_verify", label: "Deadlion verification",
     loadMode: "essential", // Waiting campaigns allow the native tool, not a shell/eval wrapper.
     description: "Verify the current bytes. campaign registers a scoped plan in the owning session; bind_invariant attaches its exact baseline pytest node. retry requests a bounded fresh attempt on a deferred milestone. setup inspects suites; new adopts an already approved setup before implementation. approve_setup and approve_checks open a native OMP question only for additional host permissions. Never ask the user to type management commands. replan, defer, operation, import_receipt and characterize_imports retain their existing evidence requirements.",
-    parameters: pi.zod.object({ action: pi.zod.enum(["prepare","setup","approve_setup","new","approve_checks","requalify","retry","verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation"]).optional(),
+    parameters: pi.zod.object({ action: pi.zod.enum(["prepare","setup","approve_setup","new","approve_checks","requalify","retry","verify", "import_receipt", "campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation", "reconcile"]).optional(),
       op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       milestone: pi.zod.string().optional(), obligation: pi.zod.string().optional(), node: pi.zod.string().optional(),
@@ -302,6 +304,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
       return result(task.preflightBlocker ? {state:"WAITING", status:"NOT VERIFIED", reason:task.preflightBlocker, next} : {next});
     }
     case "replan": return replan(controller, task, ctx, args, signal);
+    case "reconcile": return result({ next: await reconcileCheckpoint(ctx) });
     case "defer": return defer(controller, task, ctx, signal);
     case "characterize_imports": {
       const check = prepareImportCheck(task, args);
@@ -419,7 +422,18 @@ export function campaignPlanPath(args) {
 }
 
 async function replan(controller, task, ctx, args, signal) {
-  if (!task?.autonomous || !task.refactor || !args.plan || !args.reason)
+  if (!task?.refactor) {
+    // A waiting campaign owns no milestone. The agent edits the registered plan
+    // itself; this native path validates the revision, including Retires:.
+    if (!args.reason) throw new Error("A rationale is required for replanning");
+    const { directory, root } = await campaignWorkspace(ctx.cwd);
+    const current = await read(state(directory));
+    if (await optional(reservation(directory))) throw new Error("Resolve the active milestone before revising the campaign");
+    const spec = await planSource(root, args.path || current.path);
+    const note = await revisePlan({ directory, root }, `${spec.planHash} ${args.reason}`);
+    return result({ next: await advanceMission(controller, { directory, campaign: current.id }, ctx, note, signal) });
+  }
+  if (!task.autonomous || !args.plan || !args.reason)
     throw new Error("An active campaign milestone, plan and rationale are required for replanning");
   if (task.last?.receipt && task.last?.failures?.length && task.recovery?.lastDecision?.receipt !== task.last.receipt)
     recoveryDecision(task, task.last, { dispatch: false });
