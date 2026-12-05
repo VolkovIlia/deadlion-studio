@@ -169,19 +169,30 @@ async function waiting(current, preferred, directory, owner) {
   const dependencies = unfinished.filter(step => step.depends.some(dep => !current.results[dep]))
     .map(step => step.id + " waits for " + step.depends.filter(dep => !current.results[dep]).join(", "));
   const stage = current.milestones?.[id] ?? "waiting";
-  const deferredAction = owner ? "Leave this milestone NOT VERIFIED until its blocker or checkpoint changes." : "/deadlion refactor retry " + id;
-  const action = stage === "DEFERRED" ? deferredAction :
-    stage === "CANCELLED" && readyMilestones(current, id).some(step => step.id === id) ? "/deadlion refactor begin " + id : status;
-  const reason = stage === "DEFERRED" ? await deferredReason(current.blockers?.[id], id, directory) : stage;
-  return { ...stop("waiting", `${id}: ${reason}; no independent milestone is ready.`, action), milestone: id, dependencies };
+  const claim = stage === "DEFERRED" ? await deferredClaim(current.blockers?.[id], id, directory) : { reason: stage };
+  const action = stage !== "DEFERRED" ?
+    (stage === "CANCELLED" && readyMilestones(current, id).some(step => step.id === id) ? "/deadlion refactor begin " + id : status) :
+    deferredAction(claim, id, owner);
+  return { ...stop("waiting", `${id}: ${claim.reason}; no independent milestone is ready.`, action), milestone: id, dependencies };
 }
 
-async function deferredReason(blocker, id, directory) {
-  if (!blocker?.record) return "deferred without recorded blocker inputs";
+function deferredAction({ record }, id, owner) {
+  if (!owner) return "/deadlion refactor retry " + id;
+  if (record?.commands?.length || Object.keys(record?.tools ?? {}).length)
+    return "Run deadlion_verify action=approve_setup for the missing host tool, then action=retry " + id + ".";
+  if (/requalification is blocked|Protected verification input changed/i.test(record?.reason ?? ""))
+    return "Replan this milestone: retire it (`Retires: " + id + "`) with a replacement stage whose Verify observes the change; the campaign hands it off automatically.";
+  if (/verification inputs? changed/i.test(record?.reason ?? ""))
+    return "Run deadlion_verify action=retry " + id + " to surface the changed runtime input, then approve it through the native action=requalify question.";
+  return "Leave this milestone NOT VERIFIED until its blocker or checkpoint changes.";
+}
+
+async function deferredClaim(blocker, id, directory) {
+  if (!blocker?.record) return { reason: "deferred without recorded blocker inputs" };
   if (!/^deferrals\/[a-f0-9-]{36}\.json$/.test(blocker.record)) throw new Error("Invalid deferral record");
   const record = await read(join(directory, blocker.record));
   if (record.milestone !== id || record.task !== blocker.task) throw new Error("Deferral record identity changed");
-  return "DEFERRED: " + record.reason;
+  return { reason: "DEFERRED: " + record.reason, record };
 }
 
 async function released(ctx, current, directory, input, authorized, signal, reconsider) {

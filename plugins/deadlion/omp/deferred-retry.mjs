@@ -28,12 +28,14 @@ async function refusal(current,directory,id) {
   if(!previous)return;
   const {task,gate,ref,record}=previous;
   if(!finishedOwnerAttempt(task,current.selection.session) || !retainsAuthority(current,task,gate))return;
-  if(!scopedFailure(gate,ref.step) && !unchangedCheckout(gate) ||
+  const requalified = requalifiable(gate,ref.step,record);
+  if(!scopedFailure(gate,ref.step) && !unchangedCheckout(gate) && !requalified ||
       !same(current.steps[id],ref.step) || !await frozenPlan(directory,ref))return;
   const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && c.reason===record.reason);
   if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status && f.reason===record.reason))return;
   if(!retryableFailure(current,failure,record,task))return;
-  return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,ref:task.refactor,deferred:blocker.record};
+  return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,ref:task.refactor,deferred:blocker.record,
+    ...(requalified ? {requalification:failure.requalification} : {})};
 }
 
 function finishedOwnerAttempt(task,session) {
@@ -46,6 +48,14 @@ function scopedFailure(gate,step) {
   return gate.receiptScope.kind==='CHANGED_SCOPE' && gate.paths.length &&
     gate.paths.every(path=>step.scope.some(scope=>contains(scope,path))) &&
     !gate.checks.some(check=>check.restartRequired || check.requalification);
+}
+
+// A changed verifier input can never be requalified by the old receipt; the
+// fresh attempt is what surfaces the native requalification question.
+function requalifiable(gate,step,record) {
+  const changed = Object.keys(record.inputs ?? {}).filter(path => path);
+  return gate.receiptScope.kind==='CHANGED_SCOPE' && !!gate.checks.some(check=>check.requalification) &&
+    changed.length > 0 && changed.every(path=>step.scope.some(scope=>contains(scope,path)));
 }
 
 // The controller itself withheld an implementation that never reached the
@@ -70,6 +80,7 @@ function retainsAuthority(current,task,gate) {
 function retryableFailure(current,failure,record,task) {
   const inputs=Object.entries(record.inputs??{});
   if(failure.reusedEvidence)return false;
+  if(failure.requalification)return true;
   if(failure.name==='milestone changes')
     return !inputs.length && record.reason==='No changes from the milestone checkpoint' &&
       record.checkpoint!==current.checkpoint;

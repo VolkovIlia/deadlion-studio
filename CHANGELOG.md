@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.39] - 2026-12-05
+
+- A refusal caused by changed runtime verification inputs now admits a fresh attempt, which surfaces the native requalification question instead of leaving the campaign in a silent WAITING with no action.
+- A deferred campaign names the exact next native step: `approve_setup` for a missing host tool, `requalify` for changed runtime inputs, and a `Retires:` replan when a protected oracle change makes the milestone impossible.
+
 ## [4.6.38] - 2026-12-05
 
 - A deferred milestone is retried against the revision that actually declared its attempt, not only plan revision 1, so work added by any later replan is no longer permanently stuck.
