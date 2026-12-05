@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.45] - 2026-12-05
+
+- A plan revision requeues only a deferred milestone under its corrected declaration and clears that stale refusal. A cancelled milestone keeps the explicit owner start, so an operator cancellation is never silently revived.
+
 ## [4.6.44] - 2026-12-05
 
 - A waiting campaign accepts the native recovery actions `replan` and `reconcile`; read-only inspection, `todo`, `setup`, `plan_checks`, `approve_checks`, `bind_invariant` and `retry` keep working, while mutating shell/file tools stay blocked.

@@ -129,7 +129,9 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     const requeued = [];
     for (const [id, before] of Object.entries(current.steps)) {
       if (current.results[id] || id === live?.id || JSON.stringify(before) === JSON.stringify(spec.steps[id])) continue;
-      if (!Object.hasOwn(current.milestones ?? {}, id) && !Object.hasOwn(current.blockers ?? {}, id)) continue;
+      // Only a deferred refusal is stale evidence. A cancelled milestone stays
+      // cancelled until the owner starts it explicitly.
+      if (current.milestones?.[id] !== "DEFERRED") continue;
       requeued.push(id);
       next.milestones = { ...(next.milestones ?? current.milestones), [id]: "READY" };
       if (next.blockers) { next.blockers = { ...next.blockers }; delete next.blockers[id]; }
