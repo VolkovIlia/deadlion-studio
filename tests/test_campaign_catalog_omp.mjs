@@ -439,6 +439,10 @@ test('a revised declaration retires its stale grant and the pinned policy rebuil
   const f=await fixture(t,{},step('T4','engine/queue.py'),planned);
   const check={...child,scope:['engine/queue.py'],milestones:['T4']};
   const grantBefore=await grant(f,[check]);
+  const binding={...child,name:'named invariant',milestones:['T2']};
+  f.current.checkCatalog.bindings=[binding];
+  f.current.checkCatalog.bindingHash=digest(JSON.stringify([binding]));
+  await save(state(f.directory),f.current);
   const revised=planned.replace(/### T4:[\s\S]*?Verify: [^\n]*/,m=>m.replace(/Verify: [^\n]*/,
     'Verify: python3 -m pytest tests/test_value.py::test_other'));
   await writeFile(join(f.cwd,'plan.md'),revised);
@@ -456,4 +460,6 @@ test('a revised declaration retires its stale grant and the pinned policy rebuil
   assert.equal(restored.grantRebaseResolved.previous,grantBefore.challenge);
   assert.equal(restored.checkCatalog.revision.declarations.T4,declaration(restored.steps.T4));
   assert.equal(restored.checkCatalog.revision.revision,restored.revision);
+  assert.deepEqual(restored.checkCatalog.bindings,[binding]);
+  assert.equal(restored.checkCatalog.bindingHash,digest(JSON.stringify([binding])));
 });

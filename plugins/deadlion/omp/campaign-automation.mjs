@@ -118,6 +118,11 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     if (!rebase && !delegate && approval !== grant.challenge) throw new Error('Stale campaign delegation; no changes written. Review /deadlion refactor automate');
     attachCatalogGrant(current, grant);
     if (rebase) {
+      const bindings = current.grantRebase.bindings ?? [];
+      if (bindings.length) {
+        current.checkCatalog.bindings = bindings;
+        current.checkCatalog.bindingHash = digest(JSON.stringify(bindings));
+      }
       current.grantRebaseResolved = { previous: current.grantRebase.previous, challenge: grant.challenge, revision: current.revision };
       delete current.grantRebase;
     }

@@ -187,7 +187,11 @@ export function staleGrant(current){
 export function retireStaleGrant(current){
   const stale=staleGrant(current);
   if(!stale)return false;
-  current.grantRebase={previous:stale.challenge,revision:current.revision};
+  // Bindings on milestones whose declaration did not move stay valid; the
+  // rebuilt grant reattaches them, so a revision cannot silently drop them.
+  const bindings=(stale.bindings??[]).filter(binding=>(binding.milestones??[]).every(id=>
+    !current.results?.[id] && stale.revision.declarations?.[id]===declaration(current.steps[id])));
+  current.grantRebase={previous:stale.challenge,revision:current.revision,bindings};
   delete current.checkCatalog;
   return true;
 }

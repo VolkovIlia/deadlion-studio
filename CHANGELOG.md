@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.50] - 2026-12-06
+
+- A rebuilt grant reattaches every named-invariant binding whose milestone declaration did not move, with a recomputed binding hash. A revision can no longer silently drop registered invariant evidence.
+
 ## [4.6.49] - 2026-12-06
 
 - A plan revision retires a check grant whose declarations no longer describe an unverified milestone. The retired grant is rebuilt from the same pinned policy and the revision checkpoint, then attached automatically because the revision itself was owner-approved; accepted receipts and bindings are untouched.
