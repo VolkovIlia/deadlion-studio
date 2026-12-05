@@ -573,10 +573,11 @@ test('an interrupted revision write heals from the verified snapshot chain', asy
 test('a waiting campaign reaches native replan and reconcile instead of the status banner', async t => {
   const f = await campaign(t);
   await defer(f);
-  const reconciled = await f.verify('reconcile', {});
+  const client = host(f.cwd, f.branch);
+  const reconciled = await client.verify('reconcile', {});
   assert.equal(reconciled.state, undefined);
   await writeFile(join(f.cwd, 'plan.md'), f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note'));
-  const replanned = await f.verify('replan', { path: 'plan.md', reason: 'fix T1 declaration' });
+  const replanned = await client.verify('replan', { path: 'plan.md', reason: 'fix T1 declaration' });
   assert.equal(replanned.state, undefined);
   assert.match(replanned.next, /T1/);
 });
