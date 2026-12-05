@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contains, scopeList } from "./coverage.mjs";
 import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
@@ -91,7 +91,7 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
   const { directory, root } = workspace;
   const [token, ...reason] = value.trim().split(/\s+/);
   return withCampaignLock(directory, async () => {
-    const current = await read(state(directory));
+    const current = await adoptLatestRevision(directory, await read(state(directory)));
     if (!["ACTIVE", "PAUSED", "WAITING"].includes(current.status))
       throw new Error("Resolve the milestone reservation before revising the campaign");
     // A revision may replace the live attempt it interrupts: the owning session
@@ -101,6 +101,8 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     const spec = await planSource(root, current.path);
     if (!token) return "Candidate plan " + spec.planHash + " · use revise <hash> <reason> to approve.";
     if (token !== spec.planHash || !reason.length) throw new Error("Use the current plan hash and a reason");
+    if (spec.planHash === current.planHash && !live)
+      return "Plan revision " + current.revision + " is current; the campaign state was reconciled.";
     for (const id of Object.keys(current.results)) {
       if (JSON.stringify(spec.steps[id]) !== JSON.stringify(current.steps[id]))
         throw new Error("Keep verified milestones unchanged. Add a follow-up milestone for new requirements.");
@@ -113,7 +115,7 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     const tree = await snapshot(root);
     if (changes(prior, tree).some(path => path !== current.path))
       throw new Error("Review unrelated checkout changes before approving the plan");
-    const revision = current.revision + 1;
+    const revision = Math.max(current.revision, ...await planNumbers(directory)) + 1;
     await save(join(directory, "plans", revision + ".json"), { ...spec, reason: reason.join(" "), parent: current.planHash });
     const checkpointPath = "checkpoint-plan-" + revision + ".json";
     await save(join(directory, checkpointPath), tree);
@@ -126,22 +128,60 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     }
     // A revised declaration invalidates the old refusal: the milestone starts a
     // fresh attempt under the new step instead of waiting on a stale decision.
-    const requeued = [];
-    for (const [id, before] of Object.entries(current.steps)) {
-      if (current.results[id] || id === live?.id || JSON.stringify(before) === JSON.stringify(spec.steps[id])) continue;
-      // Only a deferred refusal is stale evidence. A cancelled milestone stays
-      // cancelled until the owner starts it explicitly.
-      if (current.milestones?.[id] !== "DEFERRED") continue;
-      requeued.push(id);
-      next.milestones = { ...(next.milestones ?? current.milestones), [id]: "READY" };
-      if (next.blockers) { next.blockers = { ...next.blockers }; delete next.blockers[id]; }
-    }
+    const requeued = requeueRevised(next, current, spec, live?.id);
     await save(state(directory), next);
     if (live) await unlink(reservation(directory));
     return "Approved plan revision " + revision +
       (live ? `; released the live attempt and requeued ${live.id}.` : "") +
       (requeued.length ? ` Requeued ${requeued.join(", ")} under the revised declaration.` : "");
   });
+}
+
+async function planNumbers(directory) {
+  return (await readdir(join(directory, "plans")).catch(() => []))
+    .map(name => /^(\d+)\.json$/.exec(name)?.[1]).filter(Boolean).map(Number).filter(Number.isInteger);
+}
+
+// A revision record is written before the state pointer. If the process dies
+// between the two writes the snapshot chain still proves the missing revision:
+// every parent hash must link, and its checkpoint bytes must exist.
+async function adoptLatestRevision(directory, current) {
+  const numbers = (await planNumbers(directory)).sort((a, b) => a - b);
+  const latest = numbers.at(-1) ?? 0;
+  if (latest <= current.revision) return current;
+  let parent = current.planHash, snapshot;
+  for (const revision of numbers.filter(n => n > current.revision)) {
+    snapshot = await read(join(directory, "plans", revision + ".json"));
+    if (snapshot.parent !== parent || snapshot.path !== current.path ||
+        digest(JSON.stringify(snapshot.steps)) !== snapshot.planHash) return current;
+    const checkpointPath = "checkpoint-plan-" + revision + ".json";
+    const tree = await read(join(directory, checkpointPath)).catch(() => null);
+    if (!tree) return current;
+    if (revision === latest) {
+      const next = { ...current, path: snapshot.path, steps: snapshot.steps, text: snapshot.text,
+        planHash: snapshot.planHash, revision, checkpointPath, checkpoint: digest(JSON.stringify(tree)),
+        finalPlanHash: undefined };
+      requeueRevised(next, current, snapshot);
+      await save(state(directory), next);
+      return next;
+    }
+    parent = snapshot.planHash;
+  }
+  return current;
+}
+
+// Only a deferred refusal is stale evidence. A cancelled milestone stays
+// cancelled until the owner starts it explicitly.
+function requeueRevised(next, current, spec, skip) {
+  const requeued = [];
+  for (const [id, before] of Object.entries(current.steps)) {
+    if (current.results[id] || id === skip || JSON.stringify(before) === JSON.stringify(spec.steps?.[id])) continue;
+    if (current.milestones?.[id] !== "DEFERRED") continue;
+    requeued.push(id);
+    next.milestones = { ...(next.milestones ?? current.milestones), [id]: "READY" };
+    if (next.blockers) { next.blockers = { ...next.blockers }; delete next.blockers[id]; }
+  }
+  return requeued;
 }
 
 // Only the session that owns the reservation may revise it away, and only when

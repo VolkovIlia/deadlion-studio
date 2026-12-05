@@ -236,6 +236,10 @@ export function registerVerifier(pi, controller) {
           "Continue the owning campaign. A new request cannot discard its evidence." : "Continue with action=campaign and the project-relative plan.")});
       if(args?.action==="retry")return result(await retryStage(controller,ctx,task,args,signal));
       if(args?.action==="bind_invariant")return result(await bindTestNode(controller,ctx,task,args,signal,running));
+      // Plan and checkout recovery never needs a bound task: a waiting campaign
+      // must reach the native action instead of the status banner.
+      if (["replan","reconcile"].includes(args?.action))
+        return runVerifier(controller, null, ctx, args, signal, controller.signal(ctx));
       if (!task) {
         const view = controller.campaigns?.get(controller.session(ctx));
         if (view) return result({state:"WAITING",status:"NOT VERIFIED",mission:view.decision.campaign,reason:view.text,next:view.decision.action});
@@ -431,7 +435,8 @@ async function replan(controller, task, ctx, args, signal) {
     if (await optional(reservation(directory))) throw new Error("Resolve the active milestone before revising the campaign");
     const spec = await planSource(root, args.path || current.path);
     const note = await revisePlan({ directory, root }, `${spec.planHash} ${args.reason}`);
-    return result({ next: await advanceMission(controller, { directory, campaign: current.id }, ctx, note, signal) });
+    return result({ next: await advanceMission(controller,
+      { directory, campaign: current.id, goal: current.goal }, ctx, note, signal) });
   }
   if (!task.autonomous || !args.plan || !args.reason)
     throw new Error("An active campaign milestone, plan and rationale are required for replanning");

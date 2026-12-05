@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.46] - 2026-12-05
+
+- A waiting campaign reaches `replan` and `reconcile` instead of the status banner: both native actions now run before the missing-task check, so a campaign whose state pointer is stale can be recovered from the owning session.
+- An interrupted revision write is healed from the `plans/N.json` chain: parent hashes, the plan hash and the checkpoint bytes must all verify before the state pointer advances, and a deferred milestone whose declaration changed is requeued.
+- The next revision number is taken from the highest saved snapshot, so an existing `plans/N.json` is never overwritten by a stale state pointer.
+
 ## [4.6.45] - 2026-12-05
 
 - A plan revision requeues only a deferred milestone under its corrected declaration and clears that stale refusal. A cancelled milestone keeps the explicit owner start, so an operator cancellation is never silently revived.

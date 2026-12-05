@@ -551,3 +551,32 @@ test('a revised declaration requeues the deferred milestone instead of waiting o
   assert.notEqual(fresh.id, f.attempt.id);
   assert.equal(fresh.refactor.step.verify, 'Read the approved note');
 });
+
+test('an interrupted revision write heals from the verified snapshot chain', async t => {
+  const f = await campaign(t);
+  await defer(f);
+  const before = await readFile(state(f.directory));
+  await writeFile(join(f.cwd, 'plan.md'), f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note'));
+  const spec = await planSource(f.cwd, 'plan.md');
+  await revisePlan({ directory: f.directory, root: f.cwd }, `${spec.planHash} fix T1`, f.ctx);
+  assert.equal((await read(state(f.directory))).revision, 2);
+  await writeFile(state(f.directory), before); // the state pointer was lost
+  const note = await revisePlan({ directory: f.directory, root: f.cwd }, `${spec.planHash} heal`, f.ctx);
+  assert.match(note, /revision 2 is current/);
+  const healed = await read(state(f.directory));
+  assert.equal(healed.revision, 2);
+  assert.equal(healed.steps.T1.verify, 'Read the approved note');
+  assert.equal(healed.milestones.T1, 'READY');
+  await assert.rejects(read(join(f.directory, 'plans/3.json')), { code: 'ENOENT' });
+});
+
+test('a waiting campaign reaches native replan and reconcile instead of the status banner', async t => {
+  const f = await campaign(t);
+  await defer(f);
+  const reconciled = await f.verify('reconcile', {});
+  assert.equal(reconciled.state, undefined);
+  await writeFile(join(f.cwd, 'plan.md'), f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note'));
+  const replanned = await f.verify('replan', { path: 'plan.md', reason: 'fix T1 declaration' });
+  assert.equal(replanned.state, undefined);
+  assert.match(replanned.next, /T1/);
+});
