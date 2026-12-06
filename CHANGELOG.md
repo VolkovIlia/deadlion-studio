@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.54] - 2026-12-06
+
+- A `Dockerfile` that the check and the active milestone both name in `Files:` can be restored in a differential trial, so a scoped container manifest change gets the same red-baseline/green-candidate proof as source files.
+- Other manifests, runner hooks and configuration (`package.json`, `pytest.ini`, `conftest.py`, any other path) stay refused: baseline substitution cannot reconfigure the pytest runner.
+
 ## [4.6.53] - 2026-12-06
 
 - A grant lineage broken by an earlier plugin version is rebuilt from the interface approvals themselves: each approval names the grant it was reviewed under, and that grant is adopted only for the same campaign, root, baseline and recorded artifact policy.

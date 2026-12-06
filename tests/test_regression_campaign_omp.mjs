@@ -184,3 +184,21 @@ test('a prerequisite test-new checkpoint supplies an unchanged explicit pytest s
   await completeMilestone(task,result);
   await check(await verify(await finalRefactorTask(ctx),undefined,Infinity));
 });
+
+test('a scoped container manifest is restorable in a differential trial, other manifests are not',async()=>{
+  const {trialProduction}=await import('../plugins/deadlion/omp/pytest-campaign.mjs');
+  const scope=['Dockerfile','src','scripts/gate.sh','package.json','pytest.ini'];
+  const step={scope,milestones:['T26']};
+  const task={refactor:{step:{scope}}};
+  assert.equal(trialProduction(step,task,'Dockerfile'),true);
+  assert.equal(trialProduction(step,task,'src/app.py'),true);
+  assert.equal(trialProduction(step,task,'scripts/gate.sh'),true);
+  assert.equal(trialProduction(step,task,'package.json'),false);
+  assert.equal(trialProduction(step,task,'pytest.ini'),false);
+  assert.equal(trialProduction(step,task,'tests/conftest.py'),false);
+  assert.equal(trialProduction(step,task,'docker/Dockerfile'),false);
+  const nested={scope:['docker/Dockerfile']};
+  assert.equal(trialProduction(nested,{refactor:{step:{scope:['docker/Dockerfile']}}},'docker/Dockerfile'),true);
+  assert.equal(trialProduction({scope:['Dockerfile']},{refactor:{step:{scope:[]}}},'Dockerfile'),false);
+  assert.equal(trialProduction({scope:['Dockerfile']},{refactorFinal:'campaign'},'Dockerfile'),true);
+});

@@ -53,10 +53,13 @@ function trial(task,step,ctx){
 }
 
 // Restore only exact, already-authorized tracked inputs in the private pytest
-// workspace. Do not generalize this to manifests, runner hooks or config files.
-function trialProduction(step,task,p){
+// workspace. Do not generalize this to manifests, runner hooks or config files:
+// a Dockerfile cannot select or configure the pytest runner, while package.json,
+// pytest.ini or conftest.py can.
+export function trialProduction(step,task,p){
   if(p.endsWith('.py'))return step.scope.some(s=>contains(s,p));
   if(!step.scope.includes(p) || !(task.refactorFinal || task.refactor?.step.scope.includes(p)))return false;
+  if(basename(p)==='Dockerfile')return true;
   if(/^scripts\/(?:[\w.-]+\/)*[\w.-]+\.sh$/.test(p))return true;
   return step.interfaceWitness?.path===p && /^docs\/contracts\/(?:[\w.-]+\/)*[\w.-]+\.ya?ml$/.test(p);
 }
