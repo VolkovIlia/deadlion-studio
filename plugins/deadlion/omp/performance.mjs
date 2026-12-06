@@ -15,7 +15,7 @@ import { approvalMessage, operatorFailure, operatorWait, pauseForOperator, waitR
 import { reviseArtifactPolicy } from "./policy-revision.mjs";
 import { lifecycleContext } from "./omp-compat.mjs";
 import { authorizeRefactorTool, createBoundMilestone, completeMilestone, milestonePrompt, refactorCommand } from "./refactor.mjs";
-import { activateMilestone, loadReservedTask, parkMilestone, saveMissionBudget } from "./refactor-state.mjs";
+import { activateMilestone, loadReservedTask, optional as readable, parkMilestone, reservation as campaignReservation, saveMissionBudget, state as campaignState } from "./refactor-state.mjs";
 import { acknowledgeCheckout, interrupted, movedCheckout, observeVerifiedCommit, outcome, recordVerdict, rejectPrompt, showTaskStatus } from "./task-input.mjs";
 import { budgetStatus, chargeAnalysis, chargeTokens, exhausted, limit, migrateExecution, timeLeft, updateBudget } from "./execution.mjs";
 import { dispatchRecovery, handoffDetails, recoveryContext } from "./recovery.mjs";
@@ -525,8 +525,12 @@ export class EngineeringSession {
       if (event.toolName === "todo") return; // Session notes, never campaign evidence.
       if (management) return;
     }
-    if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName) && !management)
+    if (view && !task && !["read", "grep", "find", "ls"].includes(event.toolName) && !management) {
+      // The owner may amend the registered plan in a waiting campaign; the
+      // replan action still has to validate and register it before any work.
+      if (await planAmendment(event, view)) return;
       return {block: true, reason: view.text};
+    }
     if (!task) return;
     const waiting = waitReason(task);
     if (waiting && !["read","grep","find","ls","deadlion_verify"].includes(event.toolName))
@@ -914,6 +918,19 @@ export class EngineeringSession {
       return {messages:event.messages.filter(m => !controlMessage(m))};
     return recoveryContext(this, event, ctx);
   }
+}
+
+// The owner may edit only the registered plan of a released campaign; the
+// replan action still has to validate and register those bytes.
+async function planAmendment(event, view) {
+  if (!["write", "edit"].includes(event.toolName)) return false;
+  const paths = editPaths(event);
+  const directory = view?.reference?.directory;
+  if (paths.length !== 1 || !directory) return false;
+  const current = await readable(campaignState(directory));
+  if (!current || !["ACTIVE", "WAITING", "PAUSED"].includes(current.status) ||
+      await readable(campaignReservation(directory))) return false;
+  return resolve(current.root, current.path) === resolve(current.root, paths[0]);
 }
 
 export default function performance(pi) {

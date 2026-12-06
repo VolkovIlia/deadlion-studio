@@ -11,6 +11,7 @@ import { bytes, campaign, connected, defer, historical, host, interruptedRestore
 import { completeMilestone } from '../plugins/deadlion/omp/refactor.mjs';
 import { planSource, revisePlan } from '../plugins/deadlion/omp/refactor-plan.mjs';
 import { deferMilestone, optional, reservation, state } from '../plugins/deadlion/omp/refactor-state.mjs';
+import { selectManualMilestone } from '../plugins/deadlion/omp/campaign-replay.mjs';
 
 test('released attempt replays as a waiting campaign, never a writable engineering task', async t => {
   const f = await campaign(t);
@@ -40,6 +41,10 @@ test('released attempt replays as a waiting campaign, never a writable engineeri
     for (const action of ['replan', 'reconcile', 'retry'])
       assert.notEqual((await controller.tool_call({ toolName: 'deadlion_verify',
         input: { action, reason: 'recover', path: 'plan.md' } }, ctx))?.block, true, action);
+    // The owner may amend the registered plan, but no other checkout file.
+    assert.equal(await controller.tool_call({ toolName: 'edit', input: { path: 'plan.md' } }, ctx), undefined);
+    assert.equal(await controller.tool_call({ toolName: 'write', input: { path: 'plan.md' } }, ctx), undefined);
+    assert.equal((await controller.tool_call({ toolName: 'write', input: { path: 'other.md' } }, ctx))?.block, true);
     assert.equal((await controller.before_subagent_spawn({ agent: 'implementer' }, ctx))?.block, true);
     await controller.tool_result({ toolName: 'bash', input: {}, content: [] }, ctx);
     await controller.turn_end({ message: { usage: { input: 200, totalTokens: 200 } } }, ctx);
@@ -580,4 +585,18 @@ test('a waiting campaign reaches native replan and reconcile instead of the stat
   const replanned = await client.verify('replan', { path: 'plan.md', reason: 'fix T1 declaration' });
   assert.equal(replanned.state, undefined);
   assert.match(replanned.next, /T1/);
+});
+
+test('a deferred milestone can be restarted manually by the owning session', async t => {
+  const f = await campaign(t);
+  await defer(f);
+  assert.equal((await read(state(f.directory))).milestones.T1, 'DEFERRED');
+  const selected = await selectManualMilestone(f.ctx, 'T1');
+  assert.equal(selected.milestone, 'T1');
+  assert.equal((await read(state(f.directory))).milestones.T1, 'READY');
+  assert.equal(await optional(reservation(f.directory)), undefined);
+  assert.match(await f.prompt('Continue the re-armed milestone.'), /Milestone T1/);
+  const task = await f.controller.taskFor(f.ctx);
+  assert.notEqual(task.id, f.attempt.id);
+  assert.equal(task.refactor.step.id, 'T1');
 });

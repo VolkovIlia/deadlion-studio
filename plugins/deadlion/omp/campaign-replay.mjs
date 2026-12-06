@@ -7,6 +7,7 @@ import { retryAtHandoff, retryOwner } from "./deferred-retry.mjs";
 import { planSource } from "./refactor-plan.mjs";
 import { recoverAnnotations } from "./plan-annotations.mjs";
 import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
+import { contains } from "./coverage.mjs";
 import { matchesBoundPolicy } from "./campaign-policy.mjs";
 import { exhausted } from "./execution.mjs";
 import { activeOperation } from "./operations.mjs";
@@ -81,7 +82,9 @@ async function checkoutState(current, directory, signal, planIssue) {
   const paths = changes(prior, tree);
   const reason = [planIssue, `Checkout differs from verified checkpoint ${current.checkpoint}: ${paths.length} changed paths`]
     .filter(Boolean).join(". ");
-  return { ...stop("diverged", reason,
+  const planOnly = planIssue && paths.length === 1 && paths[0] === current.path;
+  return { ...stop("diverged", reason, planOnly ?
+    "Run deadlion_verify action=replan with the plan path and a rationale to register this declaration change." :
     "Run deadlion_verify action=reconcile when the diff touches no tested bytes; otherwise restore the verified bytes, then retry."), paths };
 }
 
@@ -374,13 +377,30 @@ export async function selectManualMilestone(ctx, id, signal) {
     const current = await optional(state(directory));
     if (!current || current.root !== root || current.pendingRestore || await optional(reservation(directory)))
       throw new Error("Resolve the current reservation or select an active campaign first");
-    if (!readyMilestones(current, id).some(step => step.id === id))
+    const step = current.steps[id];
+    if (!step || current.results[id]) throw new Error("Milestone is not available: " + id);
+    // An owner may re-arm a deferred milestone directly: the fresh attempt is a
+    // new gate, the refusal stays in the blocker record as history.
+    const deferred = current.milestones?.[id] === "DEFERRED";
+    if (!deferred && !readyMilestones(current, id).some(row => row.id === id))
       throw new Error("Milestone is not ready: " + id);
-    const checkout = await checkoutState(current, directory, signal, await planProblem(current));
-    if (!checkout.tree) throw new Error(checkout.reason);
-    const proof = await campaignPreflight(current, directory, [current.steps[id]], checkout.tree, signal);
+    if (!step.depends.every(dep => current.results[dep]))
+      throw new Error("Milestone dependencies are not accepted: " + id);
+    const planIssue = await planProblem(current);
+    if (planIssue) throw new Error(planIssue);
+    const checkout = await checkoutState(current, directory, signal, planIssue);
+    // Leftover bytes are admissible only when the milestone owns every path.
+    if (!checkout.tree && (!deferred || !checkout.paths?.length ||
+        !checkout.paths.every(path => step.scope.some(scope => contains(scope, path)))))
+      throw new Error(checkout.reason);
+    const tree = checkout.tree ?? await snapshot(root, { signal });
+    const proof = await campaignPreflight(current, directory, [step], tree, signal);
     if (proof.missing.length) throw new Error(preflightText(proof));
-    return { ...selection(current, directory), milestone: id,
-      ...(current.milestones?.[id] === "CANCELLED" && { restartCancelledId: id }) };
+    const cancelled = current.milestones?.[id] === "CANCELLED";
+    if (deferred) {
+      current.milestones = { ...current.milestones, [id]: "READY" };
+      await save(state(directory), current);
+    }
+    return { ...selection(current, directory), milestone: id, ...(cancelled && { restartCancelledId: id }) };
   });
 }

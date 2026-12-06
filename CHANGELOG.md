@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.52] - 2026-12-06
+
+- `begin <id>` now re-arms a deferred milestone as a fresh attempt with no operator plan edit. Dependencies must be accepted, the registered plan must be current, and the preflight must pass; the refusal stays in the blocker record as history.
+- In a waiting campaign the owner may `edit`/`write` only the registered plan file, so `replan` can validate and register an amended declaration. Any other checkout write stays blocked, and a plan-only divergence points the next action at `replan`.
+- The scratch guard reaps short-lived evaluator descendants instead of failing a passing check; a descendant that cannot be reaped still raises.
+
 ## [4.6.51] - 2026-12-06
 
 - A newly installed analyzer that was pinned as unavailable is recorded as an input revision instead of blocking verification. Every tool present at baseline must still be byte-identical; a removed or changed analyzer still requires requalification.
