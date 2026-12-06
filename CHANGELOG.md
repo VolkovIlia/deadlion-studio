@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.53] - 2026-12-06
+
+- A grant lineage broken by an earlier plugin version is rebuilt from the interface approvals themselves: each approval names the grant it was reviewed under, and that grant is adopted only for the same campaign, root, baseline and recorded artifact policy.
+- A component witness that maps already granted checks to consumers attaches without a permission question. A new command, executable or scope still requires the native approval.
+
 ## [4.6.52] - 2026-12-06
 
 - `begin <id>` now re-arms a deferred milestone as a fresh attempt with no operator plan edit. Dependencies must be accepted, the registered plan must be current, and the preflight must pass; the refusal stays in the blocker record as history.

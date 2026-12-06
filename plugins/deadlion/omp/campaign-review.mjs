@@ -26,6 +26,14 @@ export async function checkedTree(current,dir,task,signal){
   return tree;
 }
 
+// A component witness reuses the granted checks; only their consumer mapping is
+// new. That needs no host-permission question, unlike a new command or scope.
+export function selfAuthorizedChecks(current,checks){
+  const entries=[...(current.checkCatalog?.revision.catalog??[]),...(current.checkCatalog?.bindings??[])];
+  return checks.length>0 && checks.every(check=>entries.some(entry=>entry.name===check.name &&
+    entry.type===check.type && same(entry.argv,check.argv) && same(entry.scope,check.scope)));
+}
+
 // Stage both amendments in memory; no authority or result is persisted during preview.
 async function review(current,tree,prerequisites,request){
   const next={...current,checkCatalog:{...current.checkCatalog}};
@@ -40,7 +48,7 @@ async function review(current,tree,prerequisites,request){
   const {missing,checks}=await catalogForSteps(next,[...stages].map(id=>current.steps[id]),tree,true);
   if(missing.length)throw new Error(missing.map(row=>row.reason).join('; '));
   const challenge=hash({prerequisites:prerequisites.challenge,'interface':witness?.challenge,checks});
-  return {next,challenge,rows:prerequisites.rows,checks,witness};
+  return {next,challenge,rows:prerequisites.rows,checks,witness,selfAuthorized:selfAuthorizedChecks(current,checks)};
 }
 
 function unavailablePrerequisites(current){
@@ -103,6 +111,7 @@ export async function reviewDelegation(current,dir,task,{approval,request},signa
     return {status:'PROPOSAL',campaign:current.id,revision:current.revision,checkpoint:current.checkpoint,
       prerequisites:proposed.rows.map(({child,parent})=>({child,parent})),checks:proposed.checks,
       ...(proposed.replacement ? {replacement:proposed.replacement} : {interface:request,witnesses:proposed.witness?.revision.members}),
+      selfAuthorized:proposed.selfAuthorized===true,
       challenge:proposed.challenge,next:'/deadlion refactor automate '+proposed.challenge};
   }
   if(proposed.challenge!==approval || hash(await snapshot(current.root,{signal}))!==current.checkpoint)

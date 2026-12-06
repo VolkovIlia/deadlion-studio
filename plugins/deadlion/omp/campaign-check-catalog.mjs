@@ -187,6 +187,27 @@ export function staleGrant(current){
     }
 }
 
+// Grants issued before the lineage existed are recoverable from the approvals
+// themselves: each approval names the grant it was reviewed under. Adopt only
+// those recorded against the same campaign, root, baseline and artifact policy,
+// so a different delegation is never inherited.
+export function backfillGrantLineage(current){
+  const rows=current.interfaceApprovals??[];
+  if(!rows.length)return false;
+  const policies=hash(current.artifactPolicy??null);
+  const lineage=new Set(current.grantLineage??[]);
+  if(current.grantRebaseResolved?.previous)lineage.add(current.grantRebaseResolved.previous);
+  let changed=false;
+  for(const row of rows){
+    const r=row?.revision;
+    if(!r || r.campaign!==current.id || r.root!==current.root || r.baseline!==current.baseline ||
+        r.policies!==undefined && r.policies!==policies || typeof r.grant!=='string')continue;
+    if(!lineage.has(r.grant)){lineage.add(r.grant);changed=true;}
+  }
+  if(changed)current.grantLineage=[...lineage].slice(-32);
+  return changed;
+}
+
 export function retireStaleGrant(current){
   const stale=staleGrant(current);
   if(!stale)return false;

@@ -13,6 +13,7 @@ import { exhausted } from "./execution.mjs";
 import { activeOperation } from "./operations.mjs";
 import { currentApproval } from "./approval-wait.mjs";
 import { resumeQualifiedPython } from "./requalify.mjs";
+import { backfillGrantLineage } from "./campaign-check-catalog.mjs";
 import * as candidates from "./refactor-candidates.mjs";
 import { campaignAuthorized, campaignWorkspace, checkpoint, loadReservedTask, optional, ownerAlive,
   claimReservation, ownerIdentity, readyMilestones, reservation, state, withCampaignLock } from "./refactor-state.mjs";
@@ -282,6 +283,7 @@ async function classifyInWorkspace({ directory, root }, ctx, input, ref, signal,
   if (ref && ref.directory !== directory) return { ...stop("obsolete", "Campaign belongs to a different checkout."), campaign: ref.campaign, directory: ref.directory };
   return withCampaignLock(directory, async () => {
     const current = await optional(state(directory));
+    if (current && backfillGrantLineage(current)) await save(state(directory), current);
     if (!ref) ref = await baselineReference(current, directory, root, input);
     if (!ref) return;
     if (!sameCampaign(current, ref, root))

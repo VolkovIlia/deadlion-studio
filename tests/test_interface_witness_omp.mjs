@@ -146,3 +146,27 @@ test('an approval survives a policy-preserving grant rebase through the lineage'
   f.current.grantRebaseResolved={previous:old,challenge:hash(rebuilt)};
   assert.equal((await select(f,f.tree,['T4','T19'])).length,2);
 });
+
+test('lineage is backfilled from approvals issued before lineage tracking',async t=>{
+  const f=await fixture(t),p=await approve(f);
+  const old=f.current.checkCatalog.challenge;
+  const rebuilt=structuredClone(f.current.checkCatalog.revision);rebuilt.unavailable=['later rebase'];
+  f.current.checkCatalog={revision:rebuilt,challenge:hash(rebuilt)};
+  delete f.current.grantLineage;delete f.current.grantRebaseResolved;
+  await assert.rejects(select(f,f.tree,['T4','T19']));
+  const {backfillGrantLineage}=await import('../plugins/deadlion/omp/campaign-check-catalog.mjs');
+  assert.equal(backfillGrantLineage(f.current),true);
+  assert.deepEqual(f.current.grantLineage,[old]);
+  assert.equal((await select(f,f.tree,['T4','T19'])).length,2);
+});
+
+test('a component witness over granted checks needs no new permission',async t=>{
+  const f=await fixture(t);
+  const {selfAuthorizedChecks}=await import('../plugins/deadlion/omp/campaign-review.mjs');
+  const granted=f.current.checkCatalog.revision.catalog;
+  assert.equal(selfAuthorizedChecks(f.current,structuredClone(granted)),true);
+  const altered=structuredClone(granted);altered[0].argv=[...altered[0].argv,'--maxfail=1'];
+  assert.equal(selfAuthorizedChecks(f.current,altered),false);
+  const widened=structuredClone(granted);widened[0].scope=['.'];
+  assert.equal(selfAuthorizedChecks(f.current,widened),false);
+});
