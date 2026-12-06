@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contains, scopeList } from "./coverage.mjs";
-import { changes, digest, read, save, snapshot, stateHome } from "./evidence.mjs";
+import { changes, digest, persist, read, save, snapshot, stateHome } from "./evidence.mjs";
 import { checkpoint, matchesReservation, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { executionSnapshot } from "./execution.mjs";
 import { validateCheckSchedule } from "./check-schedule.mjs";
@@ -114,27 +114,57 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     validateCheckSchedule(policy, spec.steps);
     const prior = await checkpoint(directory, current);
     const tree = await snapshot(root);
-    if (changes(prior, tree).some(path => path !== current.path))
-      throw new Error("Review unrelated checkout changes before approving the plan");
+    const nextStep = live && spec.steps[live.id];
+    const continueAttempt = Boolean(live && nextStep && nextStep.depends.every(dep => Object.hasOwn(current.results, dep)));
+    if (live && !continueAttempt)
+      throw new Error("This revision changes the live milestone's dependencies or removes it; defer the attempt first.");
+    // The live attempt's own bytes are exactly what this revision re-declares:
+    // the old and the revised scope own them. Anything else is unrelated work.
+    const scopes = live ? [...live.task.refactor.step.scope, ...(nextStep?.scope ?? [])] : [];
+    const unrelated = changes(prior, tree).filter(path => path !== current.path &&
+      !scopes.some(scope => contains(scope, path)));
+    if (unrelated.length)
+      throw new Error("Review unrelated checkout changes before approving the plan: " + unrelated.join(", "));
     const revision = Math.max(current.revision, ...await planNumbers(directory)) + 1;
     await save(join(directory, "plans", revision + ".json"), { ...spec, reason: reason.join(" "), parent: current.planHash });
     const checkpointPath = "checkpoint-plan-" + revision + ".json";
-    await save(join(directory, checkpointPath), tree);
+    // Rebase the live attempt onto a plan-only checkpoint: its candidate bytes
+    // stay in the worktree as the unverified change the next gate must judge.
+    let nextTree = tree;
+    if (continueAttempt) {
+      nextTree = structuredClone(prior);
+      if (tree.files[current.path]) nextTree.files[current.path] = tree.files[current.path];
+      else delete nextTree.files[current.path];
+      nextTree.base = tree.base; nextTree.git = tree.git; nextTree.root = tree.root;
+    }
+    await save(join(directory, checkpointPath), nextTree);
     const next = { ...current, ...spec, revision, checkpointPath,
-      checkpoint: digest(JSON.stringify(tree)), finalPlanHash: undefined };
-    if (live) {
-      next.milestones = { ...current.milestones, [live.id]: "READY" };
-      next.retired = { ...current.retired, [live.task]: live.id };
-      if (next.blockers) { next.blockers = { ...current.blockers }; delete next.blockers[live.id]; }
+      checkpoint: digest(JSON.stringify(nextTree)), finalPlanHash: undefined };
+    if (continueAttempt) {
+      const task = live.task;
+      task.refactor.step = nextStep;
+      task.refactor.planHash = next.planHash;
+      task.refactor.revision = revision;
+      task.baselineHash = next.checkpoint;
+      delete task.catalogRevision;
+      delete task.catalogSelection;
+      task.policy = { ...task.policy, checks: (task.policy.checks ?? []).filter(check => !check.campaignCatalog) };
+      delete task.last;
+      delete task.fullGate;
+      delete task.baselineReceipt;
+      task.state = "IMPLEMENTATION";
+      await persist(task);
+      await save(reservation(directory), { ...active, checkpoint: next.checkpoint,
+        planHash: next.planHash, revision });
     }
     // A revised declaration invalidates the old refusal: the milestone starts a
     // fresh attempt under the new step instead of waiting on a stale decision.
     const requeued = requeueRevised(next, current, spec, live?.id);
     retireStaleGrant(next);
     await save(state(directory), next);
-    if (live) await unlink(reservation(directory));
     return "Approved plan revision " + revision +
-      (live ? `; released the live attempt and requeued ${live.id}.` : "") +
+      (continueAttempt ? `; continued the live attempt ${live.id} on the revised declaration. ` +
+        "Run deadlion_verify action=plan_checks to rebind its checks, then verify." : "") +
       (requeued.length ? ` Requeued ${requeued.join(", ")} under the revised declaration.` : "");
   });
 }
@@ -189,7 +219,7 @@ function requeueRevised(next, current, spec, skip) {
 
 // Only the session that owns the reservation may revise it away, and only when
 // the attempt still matches the campaign's current milestone.
-async function liveAttempt(current, active, ctx) {
+export async function liveAttempt(current, active, ctx) {
   const session = ctx?.sessionManager?.getSessionId?.();
   if (!session || active.session !== session)
     throw new Error("The owning OMP session must revise its own live attempt");
@@ -197,7 +227,7 @@ async function liveAttempt(current, active, ctx) {
   if (task?.refactor?.campaign !== current.id || task?.refactor?.id !== active.id ||
       task.root !== current.root || task.baselineHash !== active.checkpoint)
     throw new Error("The live attempt no longer matches the campaign revision");
-  return { id: active.id, task: active.task };
+  return { id: active.id, task };
 }
 
 

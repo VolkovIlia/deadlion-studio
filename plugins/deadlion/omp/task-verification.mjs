@@ -8,7 +8,7 @@ import { commandEvidence, inputPauseReceipt, validateInputPause, verifyToolInput
 import { chargeAnalysis, exhausted, operationTimeout, timeLeft } from "./execution.mjs";
 import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
-import { adoptTechnicalPlan, planSource, revisePlan } from "./refactor-plan.mjs";
+import { adoptTechnicalPlan, liveAttempt, planSource, revisePlan } from "./refactor-plan.mjs";
 import { advanceMission, continueAfterFailure, startMission } from "./mission.mjs";
 import { bindInvariant } from "./campaign-automation.mjs";
 import {retryDeferredMilestone} from "./campaign-replay.mjs";
@@ -432,7 +432,9 @@ async function replan(controller, task, ctx, args, signal) {
     if (!args.reason) throw new Error("A rationale is required for replanning");
     const { directory, root } = await campaignWorkspace(ctx.cwd);
     const current = await read(state(directory));
-    if (await optional(reservation(directory))) throw new Error("Resolve the active milestone before revising the campaign");
+    const active = await optional(reservation(directory));
+    if (active && !(await liveAttempt(current, active, ctx)))
+      throw new Error("Resolve the active milestone before revising the campaign");
     const spec = await planSource(root, args.path || current.path);
     const note = await revisePlan({ directory, root }, `${spec.planHash} ${args.reason}`);
     return result({ next: await advanceMission(controller,

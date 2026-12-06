@@ -125,8 +125,12 @@ export async function prepareCatalogGrant(task,current,catalog,{signal,invariant
     await validateArtifactTargets(entry,current,tree);
     try {
       const pinned=await pin(entry,task.root,tree,cache);
+      // A milestone that declares the oracle bytes in its own Files: scope may
+      // own the candidate version; every other pinned input stays exact.
+      const owned=(entry.milestones??[]).flatMap(id=>current.steps[id]?.scope??[]);
       for(const [path,identity] of Object.entries(pinned.files))
-        if(!same(verified.files[path]?.[1],identity))throw new Error('input differs from the verified checkpoint: '+path);
+        if(!same(verified.files[path]?.[1],identity) && !declaredInputs(owned,current.root,[path]))
+          throw new Error('input differs from the verified checkpoint: '+path);
       pins.push(pinned);
     } catch(error){
       pins.push(null);

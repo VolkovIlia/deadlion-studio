@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.59] - 2026-12-07
+
+- `replan` from a diverged campaign with a live attempt now reaches the plan revision instead of refusing on the reservation.
+- A revision rebases the live attempt onto a plan-only checkpoint: its candidate bytes stay in the worktree as the unverified change, while the task keeps its identity and is rebound to the revised step, plan hash, revision and baseline. The reservation stays live; checks are rebound with `plan_checks`.
+- The old and the revised Files scope own the live attempt's bytes; any other changed path is reported as unrelated. A revision that changes the live milestone's dependencies or removes it requires a deferral first.
+- A grant may pin a candidate input that its milestone declares in its own Files scope.
+
 ## [4.6.58] - 2026-12-07
 
 - Reconcile separates content changes from index-only changes: an operator commit advances the checkpoint, while leftover candidate bytes are restored from the verified checkpoint.
