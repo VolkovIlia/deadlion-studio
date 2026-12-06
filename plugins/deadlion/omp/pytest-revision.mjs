@@ -30,7 +30,8 @@ async function inventory(tests,before,after) {
     return [path,old === null ? null : old.toString('base64'),revised.toString('base64')];
   });
   const output = await parseRows(rows);
-  return new Map(Object.entries(JSON.parse(output)));
+  const found = JSON.parse(output);
+  return {added: new Map(Object.entries(found.added)), replaced: new Map(Object.entries(found.replaced))};
 }
 
 function originalSelectors(args,absent) {
@@ -116,39 +117,49 @@ function matchesAssertion(spans,observed) {
     spans?.some(span=>span.every((position,i)=>position === observed[i]));
 }
 
-function assertionFailures(items,code,added,stopEarly,absent) {
+function assertionFailures(items,code,spans,stopEarly,absent,replaced) {
   const nodes = [];
   const unproven = new Set(absent);
+  const observed = new Set(), failed = new Set();
   let executed = 0;
   for (const [id,{definition,phases:p,assertSpan}] of items) {
     if (stopEarly && p && !Object.keys(p).length) continue;
     if (p?.setup !== 'passed' || p.teardown !== 'passed' || (p.call !== 'failed' && p.call !== 'passed'))
       throw new Error(`baseline: ${id} did not execute a complete, unskipped test call`);
     executed++;
+    observed.add(definition);
     if (p.call === 'passed') continue;
-    if (!matchesAssertion(added.get(definition),assertSpan))
+    if (!matchesAssertion(spans.get(definition),assertSpan))
       throw new Error(`baseline: ${id} failed without an assertion in an added test`);
     nodes.push(id);
+    failed.add(definition);
     unproven.delete(definition.split('::',1)[0]);
   }
   if (code !== 1 || !nodes.length) throw new Error('baseline: no observed failing assertion in an added test');
   if (unproven.size) throw new Error('baseline: no failing assertion in new module: '+[...unproven].join(', '));
+  // A named rewrite must change observable behavior: a weakened assertion that
+  // already passed at baseline is not a revision of the oracle.
+  for (const definition of replaced.keys())
+    if (observed.has(definition) && !failed.has(definition))
+      throw new Error('baseline: replaced test passed: '+definition);
   return {executed,nodes};
 }
 
-function addedCases(original,revised,added) {
+function addedCases(original,revised,added,replaced) {
   const definitions = new Set(), nodes = [];
   for (const [id,{definition}] of revised) {
     if (added.has(definition)) {
       definitions.add(definition);
       nodes.push(id);
+    } else if (replaced.has(definition)) {
+      if (original.get(id)?.definition !== definition) throw new Error(`Replaced test was not original: ${id}`);
     } else if (original.get(id)?.definition !== definition) {
       throw new Error(`Unexpected collected test: ${id}`);
     }
   }
   for (const [id,{definition}] of original) {
-    if (added.has(definition) || revised.get(id)?.definition !== definition)
-      throw new Error(`Original test not preserved: ${id}`);
+    if (added.has(definition) || replaced.has(definition)) continue;
+    if (revised.get(id)?.definition !== definition) throw new Error(`Original test not preserved: ${id}`);
   }
   if (definitions.size !== added.size) throw new Error('Not every added test definition was selected');
   return nodes;
@@ -183,14 +194,18 @@ export async function provePytestRevision({step,tests,before,after,run}) {
     return last;
   };
   try {
-    const args = approvedArgs(step), added = await inventory(tests,before,after);
+    const args = approvedArgs(step);
+    const {added, replaced} = await inventory(tests,before,after);
+    const revisionNodes = new Set([...added.keys(), ...replaced.keys()]);
+    const spans = new Map([...added, ...replaced]);
     evidence.added = [...added.keys()];
+    if (replaced.size) evidence.replaced = [...replaced.keys()];
     const absent = new Set(tests.filter(path=>before.get(path) === null));
     const retained = originalSelectors(args,absent);
     let old = new Map();
     if (retained) {
       const original = await trial('original-tests',retained);
-      old = reportItems(original,'original-tests',added);
+      old = reportItems(original,'original-tests',revisionNodes);
       passedRun(old,original.code,'original-tests');
       evidence.original = {passed:old.size,nodes:[...old.keys()]};
     } else {
@@ -198,11 +213,11 @@ export async function provePytestRevision({step,tests,before,after,run}) {
     }
     if (absent.size) evidence.original.absent = [...absent];
     const baseline = await trial('baseline',args);
-    const red = reportItems(baseline,'baseline',added);
-    const nodes = addedCases(old,red,added);
-    evidence.red = assertionFailures(red,baseline.code,added,args.includes('-x'),absent);
+    const red = reportItems(baseline,'baseline',revisionNodes);
+    const nodes = addedCases(old,red,added,replaced);
+    evidence.red = assertionFailures(red,baseline.code,spans,args.includes('-x'),absent,replaced);
     const candidate = await trial('candidate',args);
-    const green = reportItems(candidate,'candidate',added);
+    const green = reportItems(candidate,'candidate',revisionNodes);
     passedRun(green,candidate.code,'candidate');
     if (green.size !== red.size || [...red].some(([id,row])=>green.get(id)?.definition !== row.definition))
       throw new Error('Baseline and candidate selected different test nodes');

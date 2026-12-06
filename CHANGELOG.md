@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.55] - 2026-12-06
+
+- A test revision may rewrite a top-level `test_*` function under its own name when the same file also adds a new test definition, the signature and safe decorators are unchanged, and the rest of the file is AST-identical. Class bodies and nested definitions remain additions-only.
+- The rewritten test must fail on the baseline and pass on the candidate. A weakened assertion that already passed at baseline is rejected, and its assertion span is part of the differential evidence.
+
 ## [4.6.54] - 2026-12-06
 
 - A `Dockerfile` that the check and the active milestone both name in `Files:` can be restored in a differential trial, so a scoped container manifest change gets the same red-baseline/green-candidate proof as source files.

@@ -62,7 +62,7 @@ def assertions(node):
             for p in ast.walk(node) if isinstance(p, ast.Assert)]
 
 
-def strip_added(old, new, prefix, table, added):
+def strip_added(old, new, prefix, table, added, replaced=None):
     # Removing the additions later would hide a change to __doc__ at import.
     if ast.get_docstring(ast.Module(body=old, type_ignores=[]), clean=False) != \
             ast.get_docstring(ast.Module(body=new, type_ignores=[]), clean=False):
@@ -72,12 +72,28 @@ def strip_added(old, new, prefix, table, added):
         names.update(global_references(table))
     original = {part.name: part for part in old if isinstance(part, (*FUNCTION, ast.ClassDef))}
     retained = []
+    seen = set()
     for part in new:
+        top_level = isinstance(part, FUNCTION) and part.name.startswith('test_') and \
+            table is not None and table.get_type() == 'module'
+        if top_level and part.name in seen:
+            raise ValueError(f'duplicate test definition: {prefix}::{part.name}')
+        if top_level:
+            seen.add(part.name)
         if isinstance(part, FUNCTION) and part.name.startswith('test_') and part.name not in original:
             key = prefix + '::' + part.name
             if part.name in names or key in added or not safe_definition(part):
                 raise ValueError(f'unsupported or shadowed test definition: {key}')
             added[key] = assertions(part)
+        elif (replaced is not None and top_level
+              and isinstance(original.get(part.name), FUNCTION)
+              and ast.dump(part.args) == ast.dump(original[part.name].args)
+              and ast.dump(part) != ast.dump(original[part.name])
+              and safe_definition(part)):
+            # A named rewrite keeps the node identity and its fixtures; it stays
+            # in the body and is compared separately from the rest of the file.
+            replaced[prefix + '::' + part.name] = assertions(part)
+            retained.append(part)
         elif isinstance(part, ast.ClassDef) and plain_class(part):
             key = prefix + '::' + part.name
             prior = original.get(part.name)
@@ -127,18 +143,28 @@ def inventory(path, before, after):
     if any(isinstance(node, ast.alias) and node.name == '*' for node in ast.walk(old)):
         raise ValueError(f'cannot establish original wildcard bindings: {path}')
     scope = symtable.symtable(before or b'', path, 'exec')
-    added = {}
-    new.body = strip_added(old.body, new.body, path, scope, added)
-    if not added or ast.dump(old) != ast.dump(new):
+    added, replaced = {}, {}
+    new.body = strip_added(old.body, new.body, path, scope, added, replaced)
+    if replaced and not added:
         raise ValueError(f'{path}: revision must only add new test definitions')
-    return added
+    if not (added or replaced):
+        raise ValueError(f'{path}: revision must only add new test definitions')
+    def remainder(module):
+        body = [part for part in module.body if not (
+            isinstance(part, FUNCTION) and f'{path}::{part.name}' in replaced)]
+        return ast.dump(ast.Module(body=body, type_ignores=module.type_ignores))
+    if remainder(old) != remainder(new):
+        raise ValueError(f'{path}: revision must only add new test definitions')
+    return added, replaced
 
 
 def main():
-    found = {}
+    found = {'added': {}, 'replaced': {}}
     for path, before, after in json.load(sys.stdin):
         original = None if before is None else base64.b64decode(before)
-        found.update(inventory(path, original, base64.b64decode(after)))
+        added, replaced = inventory(path, original, base64.b64decode(after))
+        found['added'].update(added)
+        found['replaced'].update(replaced)
     json.dump(found, sys.stdout)
 
 

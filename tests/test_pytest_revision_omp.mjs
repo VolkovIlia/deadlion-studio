@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,7 +89,8 @@ test('approved filter preserves old results and proves each async parametrized n
 
 test('AST inventory does not approve changed behavior, shadowing or import-time code',async()=>{
   for (const edit of [
-    original.replace('== 0','>= 0')+ '\ndef test_new(): assert True',
+    original.replace('== 0','>= 0'),
+    original.replace('assert score(0) == 0','assert score(0) >= 0')+'\ndef test_new(): assert True',
     original+'\ndef test_stable(): assert True\ndef test_stable(): assert True',
     'test_new = score\n'+original+'\ndef test_new(): assert True',
     original+'\n@pytest.fixture\ndef test_new(): return 1',
@@ -259,4 +260,19 @@ def pytest_make_parametrize_id(config, val, argname):
   assert.equal(result.status,'NOT VERIFIED');
   assert.equal(result.phase,'candidate',result.reason);
   assert.match(result.reason,/different test nodes/);
+});
+
+test('a named top-level rewrite is accepted only with a new definition and an identical signature', async () => {
+  const script = join(plugins,'pytest_revision_inventory.py');
+  const run = (before,after)=>execFileSync(process.env.PYTHON ?? 'python3',[script],{input:JSON.stringify([['tests/test_x.py',
+    Buffer.from(before).toString('base64'),Buffer.from(after).toString('base64')]])}).toString();
+  const base = 'def test_a():\n    assert 1 == 1\n';
+  assert.throws(()=>run(base,'def test_a():\n    assert 2 == 2\n'),/new test definition/);
+  const found = JSON.parse(run(base,'def test_a():\n    assert 2 == 2\n\ndef test_b():\n    assert True\n'));
+  assert.deepEqual(Object.keys(found.added),['tests/test_x.py::test_b']);
+  assert.deepEqual(Object.keys(found.replaced),['tests/test_x.py::test_a']);
+  assert.throws(()=>run(base,'def test_a(x):\n    assert x\n\ndef test_b():\n    assert True\n'),
+    /add new test definitions/);
+  assert.throws(()=>run(base,'@pytest.fixture\ndef test_a():\n    return 1\n\ndef test_b():\n    assert True\n'),
+    /add new test definitions/);
 });
