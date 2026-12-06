@@ -31,8 +31,9 @@ async function refusal(current,directory,id) {
   const declaredInput = inScopeInputChange(current,gate,ref.step);
   if(!scopedFailure(gate,ref.step) && !unchangedCheckout(gate) && !requalified && !declaredInput ||
       !same(current.steps[id],ref.step) || !await frozenPlan(directory,ref))return;
-  const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && c.reason===record.reason);
-  if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status && f.reason===record.reason))return;
+  const failure=gate.checks.find(c=>['FAIL','NOT VERIFIED'].includes(c.status) && sameReason(c,record.reason));
+  if(!failure || !task.last.failures?.some(f=>f.name===failure.name && f.status===failure.status &&
+      (f.reason===record.reason || sameReason({...failure,reason:f.reason},record.reason))))return;
   if(!retryableFailure(current,failure,record,task) && !declaredInput)return;
   return {reason:record.reason,receiptHash:task.last.receiptHash,task:task.id,ref:task.refactor,deferred:blocker.record,
     ...(requalified ? {requalification:failure.requalification} : {}), ...(declaredInput ?? {})};
@@ -80,10 +81,12 @@ function unchangedCheckout(gate) {
     !gate.checks.some(check=>check.restartRequired || check.requalification);
 }
 
-function retainsAuthority(current,task,gate) {
+export function retainsAuthority(current,task,gate) {
   const grant=current.checkCatalog;
   if(!same(task.policy,gate.policy))return false;
-  if(task.catalogRevision!==grant?.challenge || gate.policy.campaignGrant!==task.catalogRevision)return false;
+  const lineage=new Set([...(current.grantLineage??[]),current.grantRebaseResolved?.previous].filter(Boolean));
+  if(task.catalogRevision!==grant?.challenge && !lineage.has(task.catalogRevision))return false;
+  if(gate.policy.campaignGrant!==task.catalogRevision)return false;
   if(!grant)return true;
   const checks=task.policy.checks?.filter(c=>c.campaignCatalog)??[];
   if(hash(checks)!==task.catalogSelection)return false;
@@ -92,7 +95,18 @@ function retainsAuthority(current,task,gate) {
     entry.name===check.name && Object.keys(entry).every(key=>same(entry[key],check[key]))));
 }
 
-function retryableFailure(current,failure,record,task) {
+// A semantic (LSP) failure keeps its text in output and leaves reason null; the
+// deferral stores the first 360 characters of it. A prefix on either side is
+// the same oracle refusal, not a new one.
+export function sameReason(check,reason){
+  const target=String(reason??'');
+  if(!target)return false;
+  return [check.reason,check.output,check.data?.reason,check.data?.stdout,check.data?.stderr]
+    .some(value=>typeof value==='string' && value &&
+      (value===target || value.startsWith(target) || target.startsWith(value)));
+}
+
+export function retryableFailure(current,failure,record,task) {
   const inputs=Object.entries(record.inputs??{});
   if(failure.reusedEvidence)return false;
   if(failure.requalification)return true;
@@ -102,7 +116,8 @@ function retryableFailure(current,failure,record,task) {
   // A fresh attempt never carries the old PASS: a selector that still selects
   // nothing fails again through its own gate, and the retry history bounds it.
   if(!emptyPytestReport(failure)) {
-    if(!inputs.length)return failure.executed===true || failure.name==='structural ratchet';
+    if(!inputs.length)return failure.executed===true || failure.name==='structural ratchet' ||
+      failure.source==='omp:lsp';
     // pytest exited before producing a phase report, but the recorded inputs are
     // the explicit targets of the executed selector: re-run the same command.
     if(failure.data?.code!==4 || !/no selected pytest nodes/.test(record.reason??''))return false;

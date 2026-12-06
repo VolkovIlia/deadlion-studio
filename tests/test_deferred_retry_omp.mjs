@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {attachCatalogGrant,prepareCatalogGrant} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
-import {retryAtHandoff} from '../plugins/deadlion/omp/deferred-retry.mjs';
+import {retainsAuthority,retryableFailure,retryAtHandoff,sameReason} from '../plugins/deadlion/omp/deferred-retry.mjs';
 import {digest,openTask,read,persist,save,snapshot} from '../plugins/deadlion/omp/evidence.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
 import {planCheckProposal} from '../plugins/deadlion/omp/plan-check-proposal.mjs';
@@ -99,4 +99,25 @@ test('a registered check outside the grant is not retried, and a preserved manif
   foreign.candidates={T2:['/nonexistent/bundle']};
   assert.equal(await retryAtHandoff(f.ctx,foreign,f.directory,tree,undefined,'T2'),undefined,'a missing bundle is not evidence');
   assert.deepEqual(await read(f.path),current);
+});
+
+test('a semantic refusal whose text lives in output is retryable at the same checkpoint',()=>{
+  const reason='4 error(s):\n# src/\n## transport.py\n  51:6 [error] [Pyright] Import "x" could not be resolved';
+  const check={name:'lsp src/transport.py',status:'FAIL',source:'omp:lsp',executed:null,reason:null,
+    output:reason+'\n\nmore diagnostics'};
+  assert.equal(sameReason(check,reason),true);
+  assert.equal(sameReason({...check,output:'another failure'},reason),false);
+  const task={policy:{checks:[]},last:{failures:[{name:check.name,status:'FAIL',reason}]}};
+  assert.equal(retryableFailure({},check,{reason,inputs:{}},task),true);
+  assert.equal(retryableFailure({},{...check,source:'pytest'},{reason,inputs:{}},task),false);
+});
+
+test('a policy-preserving grant rebase keeps a deferred attempt authority',()=>{
+  const policy={checks:[],campaignGrant:'old'};
+  const task={policy,catalogRevision:'old',catalogSelection:hash([])};
+  const gate={policy};
+  const current={checkCatalog:{challenge:'new',revision:{catalog:[],bindings:[]}},grantLineage:['old']};
+  assert.equal(retainsAuthority(current,task,gate),true);
+  assert.equal(retainsAuthority({...current,grantLineage:['other']},task,gate),false);
+  assert.equal(retainsAuthority({...current,grantLineage:undefined,grantRebaseResolved:{previous:'old'}},task,gate),true);
 });

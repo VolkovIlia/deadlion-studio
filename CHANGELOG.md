@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.56] - 2026-12-06
+
+- A deferred semantic (LSP) refusal is matched by its output text when `reason` is null, including the truncated prefix stored at deferral, so the milestone can be retried.
+- An `omp:lsp` failure is retryable with no recorded inputs even though it has no `executed` flag. A removed or changed analyzer still keeps its original rules.
+- A deferred attempt stays authoritative across a policy-preserving grant rebase through `grantLineage`/`grantRebaseResolved`, so a check-catalog rebuild no longer strands its retry.
+
 ## [4.6.55] - 2026-12-06
 
 - A test revision may rewrite a top-level `test_*` function under its own name when the same file also adds a new test definition, the signature and safe decorators are unchanged, and the rest of the file is AST-identical. Class bodies and nested definitions remain additions-only.
