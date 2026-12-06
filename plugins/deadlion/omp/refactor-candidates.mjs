@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { chmod, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { campaignPolicyHash } from "./campaign-policy.mjs";
 import { contains } from "./coverage.mjs";
@@ -27,20 +28,50 @@ async function reconcileCheckpoint(ctx) {
     const original = await checkpoint(directory, entry);
     const checkout = await snapshot(root);
     const paths = changes(original, checkout);
-    if (paths.some(path => JSON.stringify(original.files[path]?.[1]) !== JSON.stringify(checkout.files[path]?.[1])))
-      throw new Error("Checkpoint has changes to tested bytes. Review the checkout before proceeding.");
-    if (paths.length) {
-      const result = await execute(["git", "diff", "--name-only", "-z"], { cwd: root });
-      const dirty = new Set(result.stdout.split("\0"));
-      if (result.code || paths.some(path => dirty.has(path)))
-        throw new Error("The index has changes that differ from the tested files");
+    if (!paths.length) {
+      entry.checkpoint = digest(JSON.stringify(checkout));
+      entry.checkpointPath = "checkpoint-reconciled.json";
+      await save(join(directory, entry.checkpointPath), checkout);
+      await save(state(directory), entry);
+      return "Checkpoint reconciled. The original baseline and milestone receipts were preserved.";
     }
-    entry.checkpoint = digest(JSON.stringify(checkout));
-    entry.checkpointPath = "checkpoint-reconciled.json";
-    await save(join(directory, entry.checkpointPath), checkout);
-    await save(state(directory), entry);
-    return "Checkpoint reconciled. The original baseline and milestone receipts were preserved.";
+    return restoreCheckpointPaths(directory, root, entry, original, checkout);
   });
+}
+
+// A released campaign may only run from its verified bytes. Recover each
+// unverified path from the registered checkpoint (git HEAD for tracked bytes,
+// deletion when the checkpoint has no entry); the registered plan stays for an
+// explicit replan because it carries the owner's declaration revision.
+export async function restoreCheckpointPaths(directory, root, current, original, checkout) {
+  const plan = current.path, restored = [];
+  for (const path of changes(original, checkout).filter(path => path !== plan)) {
+    const target = join(root, path), pin = original.files[path];
+    if (!pin) {
+      await unlink(target).catch(error => { if (error.code !== "ENOENT") throw error; });
+      restored.push({ path, action: "deleted" });
+      continue;
+    }
+    const [mode, sha] = pin[1] ?? [];
+    if (!Number.isInteger(mode) || (mode & 0o170000) !== 0o100000 || !/^[a-f0-9]{64}$/.test(sha ?? ""))
+      throw new Error("Cannot restore a non-regular checkpoint entry: " + path);
+    const shown = await execute(["git", "show", "HEAD:" + path], { cwd: root, maxBytes: 64 << 20 });
+    const bytes = shown.code ? undefined : Buffer.from(shown.stdout, "utf8");
+    if (!bytes || digest(bytes) !== sha)
+      throw new Error("Checkpoint bytes are unavailable for " + path + "; no file was changed.");
+    await writeFile(target, bytes, { mode: mode & 0o7777 });
+    await chmod(target, mode & 0o7777);
+    restored.push({ path, action: "restored" });
+  }
+  const after = await snapshot(root);
+  const left = changes(original, after).filter(path => path !== plan);
+  if (left.length) throw new Error("Restore did not reproduce the checkpoint: " + left.join(", "));
+  await save(join(directory, "recovery", randomUUID() + ".json"), { operation: "restore-checkpoint-paths",
+    at: Date.now(), checkpoint: current.checkpoint, paths: restored });
+  return changes(original, after).includes(plan) ?
+    "Restored " + restored.length + " unverified path(s) to the verified checkpoint. The registered plan differs; " +
+      "run deadlion_verify action=replan to register the plan edit." :
+    "Restored " + restored.length + " unverified path(s). The checkout matches the verified checkpoint.";
 }
 
 async function candidateBundle(ctx, value) {

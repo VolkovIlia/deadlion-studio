@@ -9,6 +9,8 @@ import test from "node:test";
 import { applicationTarget, assertRestoreProgress, captureEntries, checkRestoreTemps, classifyCandidatePaths, materialize, readBundle, replayMaterialization, saveBundle }
   from "../plugins/deadlion/omp/candidate-bundle.mjs";
 import { changedBlockerTools } from "../plugins/deadlion/omp/deferred-inputs.mjs";
+import { restoreCheckpointPaths } from "../plugins/deadlion/omp/refactor-candidates.mjs";
+import { changes } from "../plugins/deadlion/omp/evidence.mjs";
 import { digest, read, save, snapshot } from "../plugins/deadlion/omp/evidence.mjs";
 import { applyCandidate, reintegrateCandidates, retryCandidate } from "../plugins/deadlion/omp/refactor-candidates.mjs";
 import * as candidates from "../plugins/deadlion/omp/refactor-candidates.mjs";
@@ -336,4 +338,43 @@ test("manual application remains explicit and never records an autonomous retry"
   assert.equal(applied.reapplied.T1.status,"APPLIED");
   assert.match(await retryCandidate(ctx,"T1"),/queued for a fresh attempt/);
   assert.equal((await read(state(f.directory))).milestones.T1,"READY");
+});
+
+test('a released campaign restores unverified paths from its checkpoint and keeps the plan edit', async t => {
+  const root = await mkdtemp(join(tmpdir(), "dl-restore-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  await fs.mkdir(join(root, "scripts"), { recursive: true });
+  await writeFile(join(root, "scripts/gate.sh"), "#!/bin/sh\nexit 0\n");
+  await writeFile(join(root, "src.txt"), "original\n");
+  await writeFile(join(root, "plan.md"), "Status: active\n");
+  execFileSync("git", ["-C", root, "add", "."]);
+  execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "base"]);
+  const original = await snapshot(root), directory = await mkdtemp(join(tmpdir(), "dl-restore-state-"));
+  await writeFile(join(root, "scripts/gate.sh"), "#!/bin/sh\nexit 1\n");
+  await unlink(join(root, "src.txt"));
+  await writeFile(join(root, "extra.py"), "unexpected\n");
+  await writeFile(join(root, "plan.md"), "Status: active\n\n### T1: edited\n");
+  const note = await restoreCheckpointPaths(directory, root, { path: "plan.md", checkpoint: digest(JSON.stringify(original)) },
+    original, await snapshot(root));
+  assert.match(note, /plan differs/);
+  assert.equal(await readFile(join(root, "scripts/gate.sh"), "utf8"), "#!/bin/sh\nexit 0\n");
+  assert.equal(await readFile(join(root, "src.txt"), "utf8"), "original\n");
+  await assert.rejects(stat(join(root, "extra.py")), { code: "ENOENT" });
+  assert.equal(await readFile(join(root, "plan.md"), "utf8"), "Status: active\n\n### T1: edited\n");
+  assert.deepEqual(changes(original, await snapshot(root)), ["plan.md"]);
+  assert.equal((await fs.readdir(join(directory, "recovery"))).length, 1);
+});
+
+test('restore refuses when the checkpoint bytes are not recoverable', async t => {
+  const root = await mkdtemp(join(tmpdir(), "dl-restore-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  await writeFile(join(root, "new.txt"), "one\n");
+  const original = await snapshot(root);
+  await writeFile(join(root, "new.txt"), "two\n");
+  await assert.rejects(restoreCheckpointPaths(await mkdtemp(join(tmpdir(), "dl-restore-state-")), root,
+    { path: "plan.md", checkpoint: digest(JSON.stringify(original)) }, original, await snapshot(root)),
+  /bytes are unavailable/);
+  assert.equal(await readFile(join(root, "new.txt"), "utf8"), "two\n");
 });

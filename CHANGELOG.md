@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.57] - 2026-12-07
+
+- A released campaign can restore its unverified paths from the verified checkpoint: tracked bytes come from `git show HEAD:` only after their sha256 matches the checkpoint, files absent from the checkpoint are deleted, and the registered plan edit is preserved for an explicit `replan`. If any byte is unrecoverable the action refuses without touching a single file.
+- A plan whose step declarations are unchanged but whose text differs is registered as a new revision instead of being reported as already current.
+
 ## [4.6.56] - 2026-12-06
 
 - A deferred semantic (LSP) refusal is matched by its output text when `reason` is null, including the truncated prefix stored at deferral, so the milestone can be retried.

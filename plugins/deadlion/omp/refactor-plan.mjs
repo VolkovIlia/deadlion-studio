@@ -102,7 +102,7 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     const spec = await planSource(root, current.path);
     if (!token) return "Candidate plan " + spec.planHash + " · use revise <hash> <reason> to approve.";
     if (token !== spec.planHash || !reason.length) throw new Error("Use the current plan hash and a reason");
-    if (spec.planHash === current.planHash && !live)
+    if (spec.planHash === current.planHash && spec.text === current.text && !live)
       return "Plan revision " + current.revision + " is current; the campaign state was reconciled.";
     for (const id of Object.keys(current.results)) {
       if (JSON.stringify(spec.steps[id]) !== JSON.stringify(current.steps[id]))
