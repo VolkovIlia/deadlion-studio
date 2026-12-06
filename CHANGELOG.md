@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.58] - 2026-12-07
+
+- Reconcile separates content changes from index-only changes: an operator commit advances the checkpoint, while leftover candidate bytes are restored from the verified checkpoint.
+- After a restore the resulting tree becomes the checkpoint, so index identities cannot keep the campaign diverged. A remaining registered-plan edit is preserved and the next action points at `replan`.
+
 ## [4.6.57] - 2026-12-07
 
 - A released campaign can restore its unverified paths from the verified checkpoint: tracked bytes come from `git show HEAD:` only after their sha256 matches the checkpoint, files absent from the checkpoint are deleted, and the registered plan edit is preserved for an explicit `replan`. If any byte is unrecoverable the action refuses without touching a single file.

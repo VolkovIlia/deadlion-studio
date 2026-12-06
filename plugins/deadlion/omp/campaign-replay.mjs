@@ -83,7 +83,7 @@ async function checkoutState(current, directory, signal, planIssue) {
   const paths = changes(prior, tree);
   const reason = [planIssue, `Checkout differs from verified checkpoint ${current.checkpoint}: ${paths.length} changed paths`]
     .filter(Boolean).join(". ");
-  const planOnly = planIssue && paths.length === 1 && paths[0] === current.path;
+  const planOnly = planIssue && paths.every(path => path === current.path);
   return { ...stop("diverged", reason, planOnly ?
     "Run deadlion_verify action=replan with the plan path and a rationale to register this declaration change." :
     "Run deadlion_verify action=reconcile when the diff touches no tested bytes; otherwise restore the verified bytes, then retry."), paths };

@@ -27,8 +27,9 @@ async function reconcileCheckpoint(ctx) {
       throw new Error("Resolve the autonomous candidate journal before reconciling");
     const original = await checkpoint(directory, entry);
     const checkout = await snapshot(root);
-    const paths = changes(original, checkout);
-    if (!paths.length) {
+    // A commit rewrites the index identity without changing bytes. That is not
+    // a candidate edit: advance the checkpoint, as before.
+    if (!contentChanges(original, checkout).length) {
       entry.checkpoint = digest(JSON.stringify(checkout));
       entry.checkpointPath = "checkpoint-reconciled.json";
       await save(join(directory, entry.checkpointPath), checkout);
@@ -43,9 +44,14 @@ async function reconcileCheckpoint(ctx) {
 // unverified path from the registered checkpoint (git HEAD for tracked bytes,
 // deletion when the checkpoint has no entry); the registered plan stays for an
 // explicit replan because it carries the owner's declaration revision.
+function contentChanges(before, after) {
+  return changes(before, after).filter(path =>
+    JSON.stringify(before.files[path]?.[1]) !== JSON.stringify(after.files[path]?.[1]));
+}
+
 export async function restoreCheckpointPaths(directory, root, current, original, checkout) {
   const plan = current.path, restored = [];
-  for (const path of changes(original, checkout).filter(path => path !== plan)) {
+  for (const path of contentChanges(original, checkout).filter(path => path !== plan)) {
     const target = join(root, path), pin = original.files[path];
     if (!pin) {
       await unlink(target).catch(error => { if (error.code !== "ENOENT") throw error; });
@@ -64,11 +70,18 @@ export async function restoreCheckpointPaths(directory, root, current, original,
     restored.push({ path, action: "restored" });
   }
   const after = await snapshot(root);
-  const left = changes(original, after).filter(path => path !== plan);
+  const left = contentChanges(original, after).filter(path => path !== plan);
   if (left.length) throw new Error("Restore did not reproduce the checkpoint: " + left.join(", "));
+  const planDiffers = contentChanges(original, after).includes(plan);
+  // Absorb index-only identities of the restored bytes; a remaining plan edit is
+  // documentation and stays flagged until the explicit replan registers it.
+  current.checkpoint = digest(JSON.stringify(after));
+  current.checkpointPath = "checkpoint-restored.json";
+  await save(join(directory, current.checkpointPath), after);
+  await save(state(directory), current);
   await save(join(directory, "recovery", randomUUID() + ".json"), { operation: "restore-checkpoint-paths",
     at: Date.now(), checkpoint: current.checkpoint, paths: restored });
-  return changes(original, after).includes(plan) ?
+  return planDiffers ?
     "Restored " + restored.length + " unverified path(s) to the verified checkpoint. The registered plan differs; " +
       "run deadlion_verify action=replan to register the plan edit." :
     "Restored " + restored.length + " unverified path(s). The checkout matches the verified checkpoint.";
