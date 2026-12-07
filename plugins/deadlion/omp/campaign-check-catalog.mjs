@@ -9,6 +9,16 @@ import {approvedPrerequisiteName,boundaryParents,declaration,proposePrerequisite
 import {declaredInputs} from './input-diff.mjs';
 import {npmFiles,witnessProjections} from './interface-witness.mjs';
 import {verifyToolInputs} from './gate.mjs';
+
+export function changedOriginalProtectedInput(origin,current){
+  const commands=new Set((origin.tools?.approvedCommands??[]).map(row=>row.path));
+  for(const path of origin.tools?.protected??[]){
+    // An approved interpreter is a re-pinnable input, not an oracle: the live
+    // task pins its current identity itself.
+    if(commands.has(path))continue;
+    if(!same(origin.tools.inputs?.[path],current?.inputs?.[path]))return path;
+  }
+}
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
 import {projectedScriptInputs} from './prerequisite-contracts.mjs';
@@ -184,8 +194,8 @@ async function originalAuthority(task,current,policy,observed){
     throw new Error('Original campaign baseline changed');
   const approved=current.artifactPolicy?.revisions.at(-1)?.after??baseCampaignPolicy(origin);
   if(!same(identityPolicy(policy),identityPolicy(approved)) || task.policyHash!==origin.policyHash)throw new Error('Catalog approval requires the pinned campaign policy');
-  for(const path of origin.tools.protected??[])
-    if(!same(origin.tools.inputs[path],observed.inputs[path]))throw new Error('Original protected verification input changed: '+path);
+  const changedProtected=changedOriginalProtectedInput(origin,observed);
+  if(changedProtected)throw new Error('Original protected verification input changed: '+changedProtected);
   return {baseline,verified:await checkpoint(directory,current)};
 }
 

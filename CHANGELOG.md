@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.78] - 2026-12-07
+
+- Origin protected-input comparisons in `refactor-bind.mjs::bindInputs` and `campaign-check-catalog.mjs::originalAuthority` skip approved command paths. An approved interpreter is re-pinnable input, not oracle bytes; its current identity is pinned by the live task. Other protected inputs remain exact.
+- `Original protected input changed` no longer blocks the T100 interface witness or a later handoff when the origin task recorded an older venv identity.
+
 ## [4.6.77] - 2026-12-07
 
 - The milestone handoff (`refactor-bind.mjs::bindInputs`) compares the canonical policy identity of both sides after `baseCampaignPolicy`. A venv runner path or a leftover grant field no longer raises "Campaign engineering policy changed"; the campaign can hand off the next milestone.

@@ -8,7 +8,7 @@ import { captureStructure, ensureStructuralBudget } from "./refactor-metrics.mjs
 import { planSource } from "./refactor-plan.mjs";
 import { saveCheckpointBytes } from "./candidate-bundle.mjs";
 import { campaignPolicyHash, synchronizeCampaignPolicy } from "./campaign-policy.mjs";
-import { baseCampaignPolicy, identityPolicy } from "./campaign-check-catalog.mjs";
+import { baseCampaignPolicy, changedOriginalProtectedInput, identityPolicy } from "./campaign-check-catalog.mjs";
 import { scheduledChecks, validateCheckSchedule, eligibleScheduledNames } from "./check-schedule.mjs";
 import { unresolvedConstraints } from "./refactor-constraints.mjs";
 import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
@@ -120,9 +120,8 @@ async function bindInputs(task, origin, current, id, tree) {
     throw new Error("Campaign engineering policy changed");
   Object.assign(task, current.execution);
   if (current.checkCatalog) {
-    for (const path of origin.tools.protected??[])
-      if (JSON.stringify(origin.tools.inputs[path])!==JSON.stringify(task.tools.inputs[path]))
-        throw new Error("Original protected verification input changed: "+path);
+    const changedProtected=changedOriginalProtectedInput(origin,task.tools);
+    if(changedProtected)throw new Error("Original protected verification input changed: "+changedProtected);
   }
   await synchronizeCampaignPolicy(task, current, id, tree);
   validateCheckSchedule(task.policy, current.steps);

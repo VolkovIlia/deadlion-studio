@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {read} from '../plugins/deadlion/omp/evidence.mjs';
 import test from 'node:test';
 import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
-import { identityPolicy, policyIdentityHash } from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
+import { changedOriginalProtectedInput, identityPolicy, policyIdentityHash } from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import { baseCampaignPolicy } from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import { unbindWithdrawnGrant } from '../plugins/deadlion/omp/campaign-automation.mjs';
 import { unbindCachedGrant } from '../plugins/deadlion/omp/task-verification.mjs';
@@ -192,4 +192,12 @@ test('the bind policy comparison ignores interpreter paths and torn grant fields
     campaignGrant:'stale',campaignBindings:'stale'}};
   assert.equal(JSON.stringify(identityPolicy(baseCampaignPolicy(task))),
     JSON.stringify(identityPolicy(baseCampaignPolicy(origin))));
+});
+
+test('an approved interpreter identity is re-pinnable while an oracle stays frozen', () => {
+  const origin={tools:{protected:['/tmp/taska-audit.Sfs5kJaD/venv/bin/python','oracle.txt'],
+    approvedCommands:[{command:'/tmp/taska-audit.Sfs5kJaD/venv/bin/python',path:'/tmp/taska-audit.Sfs5kJaD/venv/bin/python'}],
+    inputs:{'/tmp/taska-audit.Sfs5kJaD/venv/bin/python':[1,2,3,4],'oracle.txt':'hash'}}};
+  assert.equal(changedOriginalProtectedInput(origin,{inputs:{'/tmp/taska-audit.Sfs5kJaD/venv/bin/python':[9,9,9,9],'oracle.txt':'hash'}}),undefined);
+  assert.equal(changedOriginalProtectedInput(origin,{inputs:{'/tmp/taska-audit.Sfs5kJaD/venv/bin/python':[9,9,9,9],'oracle.txt':'other'}}),'oracle.txt');
 });
