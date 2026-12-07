@@ -195,3 +195,15 @@ test('an approval survives a grant rebase with different catalog positions',asyn
   const rows=await select(f);
   assert.equal(rows.length,2);
 });
+
+test('a proposal reviewed under a prior grant attaches after a lineage rebase',async t=>{
+  const f=await fixture(t),proposal=await preview(f);
+  const old=f.current.checkCatalog,revision=structuredClone(old.revision);
+  revision.catalog=[...revision.catalog].reverse();revision.pins=[...revision.pins].reverse();
+  f.current.checkCatalog={revision,challenge:hash(revision)};
+  f.current.grantLineage=[old.challenge];
+  attachInterfaceApproval(f.current,proposal,proposal.challenge);
+  assert.equal(f.current.interfaceApprovals.length,1);
+  const rows=await select(f);
+  assert.equal(rows.length,2);
+});

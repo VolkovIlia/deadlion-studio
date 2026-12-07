@@ -201,7 +201,10 @@ export async function interfaceProposal(current,tree,request){
   if(hash(tree)!==current.checkpoint)refuse('preview requires the clean campaign checkpoint');
   const rows=await derive(current,tree,grant,request);
   const components=Object.fromEntries(rows.map(({member:m})=>[m.component,m.name]));
-  const revision={...binding(current),milestone:request.milestone,path:request.path,components,members:rows.map(r=>r.member)};
+  const revision={...binding(current),milestone:request.milestone,path:request.path,components,
+    members:rows.map(({member,projection})=>({...member,projection:{
+      entry:projection.entry,index:projection.index,component:projection.component,
+      path:projection.path,milestone:projection.milestone}}))};
   const names=new Set(current.interfaceApprovals?.flatMap(p=>p.revision.members.map(m=>m.executionName)));
   reserveNames(names,revision.members);
   const proposal={revision,challenge:hash(revision)};
@@ -214,8 +217,14 @@ export async function interfaceProposal(current,tree,request){
 export function attachInterfaceApproval(current,proposal,challenge){
   const r=proposal.revision;
   fresh(current,r);
+  const b=binding(current);
+  // A proposal reviewed under a grant that a policy-preserving rebase has since
+  // replaced remains attachable; the approval records its own grant and the
+  // projection path rebases it.
+  const grantKnown=r.grant===b.grant || (current.grantLineage??[]).includes(r.grant) ||
+    current.grantRebaseResolved?.previous===r.grant;
   if(prepared.get(proposal)!==challenge || challenge!==proposal.challenge || challenge!==hash(r) ||
-      Object.entries(binding(current)).some(([k,v])=>r[k]!==v))
+      !grantKnown || Object.entries(b).some(([k,v])=>k!=='grant' && r[k]!==v))
     refuse('stale proposal or incorrect approval challenge');
   current.interfaceApprovals=[...current.interfaceApprovals??[],structuredClone(proposal)];
   current.interfaceApprovalHash=challenge;

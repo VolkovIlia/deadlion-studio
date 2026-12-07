@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.82] - 2026-12-07
+
+- An interface proposal reviewed under a grant that a policy-preserving rebase has since replaced is still attachable: the approval records its own grant and the current grant may be in the lineage or the resolved rebase. This closes the case where `approve_checks` passed but the witness was never attached because the grant changed in the same call.
+- Approval members store the approved projection entry for audit and reprojection; rebased witnesses continue to pin fixtures against the current tree.
+
 ## [4.6.81] - 2026-12-07
 
 - An interface approval remains valid across a policy-preserving grant rebase: when its recorded grant differs from the current one, the witness is re-derived under the current grant and compared by selector, component and fixture paths; catalog index and executable pins are re-pinned from the current grant instead of rejecting the approval. The approval is no longer silently dropped.
