@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {digest,inventory,read,snapshot} from './evidence.mjs';
-import {attachPrerequisiteApproval,catalogForSteps,prerequisiteProposal,previewScopedReplacement} from './campaign-check-catalog.mjs';
+import {attachPrerequisiteApproval,catalogForSteps,changedOriginalProtectedInput,prerequisiteProposal,previewScopedReplacement} from './campaign-check-catalog.mjs';
 import {attachInterfaceApproval,interfaceProposal} from './interface-witness.mjs';
 import {planSource} from './refactor-plan.mjs';
 import {saveDurable} from './candidate-bundle.mjs';
@@ -17,7 +17,8 @@ export async function checkedTree(current,dir,task,signal){
   if(hash(global.baseline)!==current.baseline || global.source!==current.baseline)throw new Error('Original campaign baseline changed');
   if(task.policyFile && digest(await readFile(task.policyFile))!==task.policyHash)throw new Error('Original operator policy changed');
   const tools=await inventory(current.root,task.policy,{signal});
-  for(const p of task.tools.protected??[])if(!same(task.tools.inputs[p],tools.inputs[p]))throw new Error('Original protected input changed: '+p);
+  const changedProtected=changedOriginalProtectedInput(task,tools);
+  if(changedProtected)throw new Error('Original protected input changed: '+changedProtected);
   const plan=await planSource(current.root,current.path);
   if(plan.text!==current.text || plan.planHash!==current.planHash || hash(current.steps)!==current.planHash)
     throw new Error('Registered plan changed');

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.79] - 2026-12-07
+
+- The campaign interface review (`campaign-review.mjs::checkedTree`) uses the same origin protected-input rule as the handoff and catalog authority: an approved interpreter identity is re-pinnable and does not block a components review. Oracle bytes stay exact.
+- This is the third and last raw protected-input comparison on the path to `interfaceProposal`.
+
 ## [4.6.78] - 2026-12-07
 
 - Origin protected-input comparisons in `refactor-bind.mjs::bindInputs` and `campaign-check-catalog.mjs::originalAuthority` skip approved command paths. An approved interpreter is re-pinnable input, not oracle bytes; its current identity is pinned by the live task. Other protected inputs remain exact.
