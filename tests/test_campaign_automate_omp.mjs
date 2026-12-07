@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
+import {dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {read} from '../plugins/deadlion/omp/evidence.mjs';
@@ -7,6 +8,7 @@ import test from 'node:test';
 import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
 import { unbindWithdrawnGrant } from '../plugins/deadlion/omp/campaign-automation.mjs';
 import { unbindCachedGrant } from '../plugins/deadlion/omp/task-verification.mjs';
+import { repinApprovedCommand } from '../plugins/deadlion/omp/requalify.mjs';
 import { launchProposal } from '../plugins/deadlion/omp/campaign-bootstrap.mjs';
 
 const step = (id, verify, scope = ['src/lib.py']) => ({id, verify, scope, test:'Assert the public response.', checks:[]});
@@ -144,4 +146,31 @@ test('a cached task binding follows the campaign grant on disk', async t => {
   await writeFile(join(campaign,'plan-state.json'),'{}');
   assert.equal(await unbindCachedGrant(task),true);
   assert.equal(task.catalogRevision,undefined);
+});
+
+test('an approved runner no longer named by the operator policy is re-pinned', async t => {
+  const base=await mkdtemp(join(tmpdir(),'dl-policy-runner-'));t.after(()=>rm(base,{recursive:true,force:true}));
+  const root=join(base,'repo'),directory=join(base,'task'),old=join(base,'old-python'),next=join(base,'venv/bin/python');
+  await mkdir(join(root,'tests'),{recursive:true});await mkdir(directory);await mkdir(dirname(next),{recursive:true});
+  await writeFile(join(root,'tests/x.py'),'def test_x(): assert True\n');
+  await copyFile('/usr/bin/true',old);await copyFile('/usr/bin/true',next);
+  const policyFile=join(base,'policy.json');
+  await writeFile(policyFile,JSON.stringify({checks:[{name:'T1 runner',type:'functional',scope:['tests/x.py'],
+    argv:[next,'-m','pytest','tests/x.py']}]}));
+  const previous=Object.fromEntries(['DL_ENGINEERING_POLICY','XDG_STATE_HOME'].map(key=>[key,process.env[key]]));
+  process.env.DL_ENGINEERING_POLICY=policyFile;process.env.XDG_STATE_HOME=join(base,'state');
+  t.after(()=>{for(const [key,value] of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;});
+  const identity=async path=>{const info=await stat(path,{bigint:true});return [info.dev,info.ino,info.size,info.ctimeNs].map(Number);};
+  const check={name:'T1 runner',type:'functional',scope:['tests/x.py'],argv:[old,'-m','pytest','tests/x.py']};
+  const tools={core:'core',integration:'integration',tools:{},configs:[],protected:[old],
+    approvedCommands:[{command:old,cwd:root,path:old}],inputs:{[old]:await identity(old)}};
+  const task={root,directory,refactor:{campaign:'campaign',id:'T1'},baselineHash:'baseline',policy:{checks:[check]},tools};
+  const after=await repinApprovedCommand(task,tools,{});
+  assert.ok(after,'the unnamed command is replaced');
+  assert.deepEqual(task.policy.checks[0].argv,[next,'-m','pytest','tests/x.py']);
+  assert.equal(task.policy.checks[0].argv[0],next);
+  assert.equal(after.inputs[old],undefined);assert.ok(after.inputs[next]);
+  assert.equal(after.approvedCommands[0].path,next);
+  assert.equal(after.protected.includes(old),false);assert.equal(after.protected.includes(next),true);
+  assert.equal((await read(join(directory,'task.json'))).policy.checks[0].argv[0],next);
 });

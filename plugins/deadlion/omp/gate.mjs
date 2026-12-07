@@ -790,6 +790,18 @@ export async function verifyToolInputs(task, options) {
       .filter(path => JSON.stringify(beforeInputs[path]) !== JSON.stringify(afterInputs[path]));
     // Protection is pinned with the task: a newly available tool was never part of
     // the approved evidence, while a changed oracle was.
+    // An operator policy that stops naming an approved command (for example a
+    // venv runner replacing the system Python) re-pins that command in place.
+    const repinned = await repinApprovedCommand(task, tools, options);
+    if (repinned) {
+      if (task.state === "AWAITING_APPROVAL" || task.state === "AWAITING_RESTART") {
+        task.state = "IMPLEMENTATION";
+        delete task.last;
+        delete task.blocker;
+        await persist(task);
+      }
+      return repinned;
+    }
     const protectedInputs = protectedInputChanges(task.tools, tools, changedInputs);
     const declared = declaredProtectedInputs(task, protectedInputs);
     if (protectedInputs.length && !declared) {

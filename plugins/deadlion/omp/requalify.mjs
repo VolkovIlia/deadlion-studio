@@ -104,10 +104,24 @@ export async function observeInputs(task, options) {
 export async function repinApprovedCommand(task, tools, options) {
   if (!task?.refactor || !task.policy || !tools) return;
   const policy = await projectPolicy(task.root, stateHome(), options);
-  const candidates = (policy?.checks ?? []).filter(c => Array.isArray(c.argv) && c.argv.length);
-  if (!candidates.length) return;
+  const candidates = [...(policy?.checks ?? [])];
+  // The engineering policy may be the operator authority for this task even when
+  // the setup store is empty. Read the same file the task was created under.
+  const policyFile = task.policyFile ?? process.env.DL_ENGINEERING_POLICY;
+  if (policyFile) {
+    try {
+      const current = JSON.parse(await readFile(policyFile, 'utf8'));
+      candidates.push(...(current.checks ?? []));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  const unique = [...new Map(candidates.filter(c => Array.isArray(c.argv) && c.argv.length)
+    .map(c => [c.name + '\0' + c.argv.join('\0'), c])).values()];
+  if (!unique.length) return;
+  const named = new Set(candidates.map(c => c.argv[0]));
   const missing = (task.tools?.approvedCommands ?? []).filter(row => row.path &&
-    !Object.hasOwn(tools.inputs ?? {}, row.path));
+    (!Object.hasOwn(tools.inputs ?? {}, row.path) || !named.has(row.command) && !named.has(row.path)));
   if (!missing.length) return;
   const checks = [...(task.policy.checks ?? [])];
   const inputs = { ...(tools.inputs ?? {}) };
@@ -119,7 +133,7 @@ export async function repinApprovedCommand(task, tools, options) {
     const target = checks.find(c => c.argv?.[0] === old);
     if (!target) continue;
     let chosen;
-    for (const command of candidates) {
+    for (const command of unique) {
       const path = executablePath(command.argv[0], task.root);
       if (!path || path === old) continue;
       const merged = { ...task.policy, checks: [...checks, command] };

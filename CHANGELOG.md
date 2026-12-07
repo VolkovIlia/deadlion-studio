@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.74] - 2026-12-07
+
+- An approved runner that the current operator policy no longer names is re-pinned to the policy's executable, provided that executable is resolvable. Task checks, approved commands, protected inputs and the executable identity move together; the campaign and its results are preserved.
+- The verify preflight attempts this re-pin before protected/benign input classification, so a venv runner replacing the system Python is accepted without an operator question or a protected-input refusal. The re-pin also clears an approval wait.
+- Both the setup policy and the task's engineering policy file are candidate sources; an empty setup store no longer hides the file that names the replacement runner.
+
 ## [4.6.73] - 2026-12-07
 
 - A production file created by the milestone and absent from the checkpoint is frozen as absence in the baseline trial. The baseline workspace removes it, the candidate writes the new bytes, and the differential proof stays real. A test module still needs an explicit `newTests` declaration, so it cannot be smuggled in as production.
