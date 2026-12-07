@@ -96,6 +96,15 @@ function obsoleteReservation(current, active) {
 
 async function reserved(ctx, current, directory, input, active, repair, signal) {
   const session = ctx.sessionManager?.getSessionId();
+  if (session && active.session !== session && active.owner && !await ownerAlive(active.owner)) {
+    // OMP gives every restart a new session id. Adopt the orphaned reservation
+    // here, before authorization and handoff decisions are made.
+    active.session = session;
+    active.owner = await ownerIdentity();
+    current.selection = { ...current.selection, session };
+    await save(reservation(directory), active);
+    await save(state(directory), current);
+  }
   const problem=await reservationProblem(current,active,input,session);
   if(problem)return problem;
   return reservedPlan(ctx,current,directory,input,active,repair,signal);
@@ -103,7 +112,10 @@ async function reserved(ctx, current, directory, input, active, repair, signal) 
 
 async function reservationProblem(current,active,input,session) {
   const live = await ownerAlive(active.owner);
-  if (!session || active.session !== session || live && active.owner.pid !== process.pid)
+  // Only a recorded process that died is orphaned. A parked reservation
+  // (owner null) still belongs to its session until it is recovered.
+  const orphaned = Boolean(active.owner) && !live;
+  if (!session || (active.session !== session && !orphaned) || live && active.owner.pid !== process.pid)
     return { ...stop("foreign", `Milestone ${active.id} is reserved by another OMP session or process.`,
       "Resume the owning OMP session after its current process stops."), milestone: active.id };
   if (current.pendingRestore)

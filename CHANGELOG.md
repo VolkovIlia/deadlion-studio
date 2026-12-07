@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.61] - 2026-12-07
+
+- A native `replan`/`plan_checks` call whose tool context carries no session id can revise an attempt whose recorded owner is dead; the restarted session is adopted on the next prompt, when classification runs with a session.
+- Only a recorded process that is no longer alive is orphaned. A parked reservation (`owner: null`) still requires its owning session, so a foreign session cannot resume it.
+- The replan and check-review handoffs are skipped when the tool context has no session; the next prompt performs the handoff.
+
 ## [4.6.60] - 2026-12-07
 
 - A reservation whose recorded process is dead is taken over by the current OMP session, even though a restart assigns a new session id: `replan`, activation and reservation recovery update the reservation session/owner and the campaign selection.

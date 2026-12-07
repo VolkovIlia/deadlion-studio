@@ -226,16 +226,16 @@ function requeueRevised(next, current, spec, skip) {
 // the attempt still matches the campaign's current milestone.
 export async function liveAttempt(current, active, ctx) {
   const session = ctx?.sessionManager?.getSessionId?.();
-  const alive = await ownerAlive(active.owner);
-  // A dead process cannot keep an attempt bound. The restart gets a new OMP
-  // session id; the same checkout continues it under the live session.
-  if (!session || (active.session !== session && alive))
+  const stale = Boolean(active.owner) && !(await ownerAlive(active.owner));
+  // A dead process cannot keep an attempt bound, even when the tool context
+  // carries no session id. A live owner still requires its own session.
+  if (!stale && (!session || active.session !== session))
     throw new Error("The owning OMP session must revise its own live attempt");
   const task = await read(join(stateHome(), active.task, "task.json"));
   if (task?.refactor?.campaign !== current.id || task?.refactor?.id !== active.id ||
       task.root !== current.root || task.baselineHash !== active.checkpoint)
     throw new Error("The live attempt no longer matches the campaign revision");
-  return { id: active.id, task, takeover: active.session !== session };
+  return { id: active.id, task, takeover: Boolean(session) && active.session !== session };
 }
 
 

@@ -262,7 +262,7 @@ export function registerVerifier(pi, controller) {
 
 async function reviewedChecks(controller,ctx,args,signal){
   const review=await reviewChecks(ctx,args,signal);
-  if(review.status==="DELEGATED")review.next=await advanceMission(controller,
+  if(review.status==="DELEGATED" && ctx.sessionManager?.getSessionId?.())review.next=await advanceMission(controller,
     {campaign:review.campaign,directory:review.directory},ctx,"Delegated scoped verification",signal);
   return review;
 }
@@ -437,8 +437,9 @@ async function replan(controller, task, ctx, args, signal) {
       throw new Error("Resolve the active milestone before revising the campaign");
     const spec = await planSource(root, args.path || current.path);
     const note = await revisePlan({ directory, root }, `${spec.planHash} ${args.reason}`);
-    return result({ next: await advanceMission(controller,
-      { directory, campaign: current.id, goal: current.goal }, ctx, note, signal) });
+    // A tool context may carry no session; the next prompt owns the handoff.
+    return result({ next: ctx.sessionManager?.getSessionId?.() ? await advanceMission(controller,
+      { directory, campaign: current.id, goal: current.goal }, ctx, note, signal) : note });
   }
   if (!task.autonomous || !args.plan || !args.reason)
     throw new Error("An active campaign milestone, plan and rationale are required for replanning");

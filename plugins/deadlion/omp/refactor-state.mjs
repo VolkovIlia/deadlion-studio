@@ -105,9 +105,10 @@ export async function activateMilestone(ctx, task, signal) {
       throw new Error("Milestone reservation is no longer current");
     const session = ctx.sessionManager?.getSessionId();
     const live = await ownerAlive(active.owner);
-    if (active.session !== session && live)
+    const orphaned = Boolean(active.owner) && !live;
+    if (active.session !== session && !orphaned)
       throw new Error("Resume the OMP session that owns this milestone");
-    if (active.session !== session) {
+    if (session && active.session !== session) {
       active.session = session;
       if (current.selection) current.selection = { ...current.selection, session };
       await save(state(directory), current);
@@ -198,11 +199,13 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
     if (conflict) throw new Error("Reservation belongs to a different checkpoint. Cancel it and review the changes.");
     const session = ctx.sessionManager?.getSessionId();
     if (active.session !== session) {
-      if (await ownerAlive(active.owner))
+      if (!active.owner || await ownerAlive(active.owner))
         throw new Error("Open the owning OMP session to recover it, or cancel its reservation");
-      active.session = session;
-      if (current.selection) current.selection = { ...current.selection, session };
-      await save(state(directory), current);
+      if (session) {
+        active.session = session;
+        if (current.selection) current.selection = { ...current.selection, session };
+        await save(state(directory), current);
+      }
     }
     const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
     if (!matchesReservation(current, active, task)) throw new Error("Saved task is inconsistent. Review the checkout.");
@@ -217,11 +220,13 @@ async function recoverDeferral(ctx, directory, current, active, operation) {
   if (operation === "cancel") throw new Error("A restoration is pending; recover it before cancelling.");
   const session = ctx.sessionManager?.getSessionId();
   if (active.session !== session) {
-    if (await ownerAlive(active.owner))
+    if (!active.owner || await ownerAlive(active.owner))
       throw new Error("Open the owning OMP session to recover the restoration");
-    active.session = session;
-    if (current.selection) current.selection = { ...current.selection, session };
-    await save(state(directory), current);
+    if (session) {
+      active.session = session;
+      if (current.selection) current.selection = { ...current.selection, session };
+      await save(state(directory), current);
+    }
   }
   const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
   if (task.refactor.directory !== directory || !matchesReservation(current, active, task))

@@ -127,7 +127,8 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
       current.grantRebaseResolved = { previous: current.grantRebase.previous, challenge: grant.challenge, revision: current.revision };
       delete current.grantRebase;
     }
-    current.selection = {kind:'run', session:ctx.sessionManager.getSessionId()};
+    const session = ctx.sessionManager?.getSessionId?.();
+    current.selection = {...(current.selection ?? {}), kind:'run', ...(session && {session})};
     await saveDurable(state(directory), current);
     return {campaign:current.id, directory, revision:current.revision, status:'DELEGATED', unavailable:grant.revision.unavailable, next:'Continue.'};
   });
