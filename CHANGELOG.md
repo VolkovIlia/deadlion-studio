@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.60] - 2026-12-07
+
+- A reservation whose recorded process is dead is taken over by the current OMP session, even though a restart assigns a new session id: `replan`, activation and reservation recovery update the reservation session/owner and the campaign selection.
+- A reservation whose owner is still alive keeps refusing a different session. The live attempt's identity, candidate bytes and rebase semantics are unchanged.
+
 ## [4.6.59] - 2026-12-07
 
 - `replan` from a diverged campaign with a live attempt now reaches the plan revision instead of refusing on the reservation.

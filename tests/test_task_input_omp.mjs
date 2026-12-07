@@ -609,3 +609,18 @@ test('a deferred milestone can be restarted manually by the owning session', asy
   assert.notEqual(task.id, f.attempt.id);
   assert.equal(task.refactor.step.id, 'T1');
 });
+
+test('a dead owning process lets the restarted session rebase its live attempt', async t => {
+  const f = await campaign(t);
+  const file = reservation(f.directory), active = await read(file);
+  await save(file, { ...active, session: 'session-before-restart', owner: { pid: 999999, start: 'dead', boot: 'old' } });
+  await writeFile(join(f.cwd, 'plan.md'), f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note'));
+  const spec = await planSource(f.cwd, 'plan.md');
+  const note = await revisePlan({ directory: f.directory, root: f.cwd }, `${spec.planHash} continue after restart`, f.ctx);
+  assert.match(note, /continued the live attempt T1/);
+  const now = await read(file);
+  assert.equal(now.session, f.ctx.sessionManager.getSessionId());
+  assert.equal(now.owner.pid, process.pid);
+  assert.equal((await read(state(f.directory))).selection.session, now.session);
+  assert.equal((await read(join(f.attempt.directory, 'task.json'))).refactor.step.verify, 'Read the approved note');
+});

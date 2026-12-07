@@ -103,10 +103,16 @@ export async function activateMilestone(ctx, task, signal) {
     const active = await optional(reservation(directory));
     if (!matchesReservation(current, active, task))
       throw new Error("Milestone reservation is no longer current");
-    if (active.session !== ctx.sessionManager?.getSessionId())
-      throw new Error("Resume the OMP session that owns this milestone");
-    const owner = await ownerIdentity();
+    const session = ctx.sessionManager?.getSessionId();
     const live = await ownerAlive(active.owner);
+    if (active.session !== session && live)
+      throw new Error("Resume the OMP session that owns this milestone");
+    if (active.session !== session) {
+      active.session = session;
+      if (current.selection) current.selection = { ...current.selection, session };
+      await save(state(directory), current);
+    }
+    const owner = await ownerIdentity();
     signal?.throwIfAborted();
     if (live && active.owner.pid !== owner.pid)
       throw new Error("Milestone is already running in another OMP process");
@@ -190,8 +196,14 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
     const conflict = active.checkpoint && active.checkpoint !== current.checkpoint;
     if (operation === "cancel") return cancelReservation(directory, current, active, changed, tree);
     if (conflict) throw new Error("Reservation belongs to a different checkpoint. Cancel it and review the changes.");
-    if (active.session !== ctx.sessionManager?.getSessionId())
-      throw new Error("Open the owning OMP session to recover it, or cancel its reservation");
+    const session = ctx.sessionManager?.getSessionId();
+    if (active.session !== session) {
+      if (await ownerAlive(active.owner))
+        throw new Error("Open the owning OMP session to recover it, or cancel its reservation");
+      active.session = session;
+      if (current.selection) current.selection = { ...current.selection, session };
+      await save(state(directory), current);
+    }
     const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
     if (!matchesReservation(current, active, task)) throw new Error("Saved task is inconsistent. Review the checkout.");
     await recordRecovery(directory, active, changed, operation, current.checkpoint, tree);
@@ -203,8 +215,14 @@ export async function recoverReservation({ directory, root }, operation, ctx, se
 
 async function recoverDeferral(ctx, directory, current, active, operation) {
   if (operation === "cancel") throw new Error("A restoration is pending; recover it before cancelling.");
-  if (active.session !== ctx.sessionManager?.getSessionId())
-    throw new Error("Open the owning OMP session to recover the restoration");
+  const session = ctx.sessionManager?.getSessionId();
+  if (active.session !== session) {
+    if (await ownerAlive(active.owner))
+      throw new Error("Open the owning OMP session to recover the restoration");
+    active.session = session;
+    if (current.selection) current.selection = { ...current.selection, session };
+    await save(state(directory), current);
+  }
   const task = await loadReservedTask(ctx, join(stateHome(), active.task), active.task);
   if (task.refactor.directory !== directory || !matchesReservation(current, active, task))
     throw new Error("Restoration reservation no longer matches the saved attempt");

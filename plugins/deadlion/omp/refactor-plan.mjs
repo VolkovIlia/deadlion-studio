@@ -4,7 +4,7 @@ import { open, readFile, readdir, realpath, rename, unlink, writeFile } from "no
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contains, scopeList } from "./coverage.mjs";
 import { changes, digest, persist, read, save, snapshot, stateHome } from "./evidence.mjs";
-import { checkpoint, matchesReservation, optional, reservation, state, withCampaignLock } from "./refactor-state.mjs";
+import { checkpoint, matchesReservation, optional, ownerAlive, ownerIdentity, reservation, state, withCampaignLock } from "./refactor-state.mjs";
 import { executionSnapshot } from "./execution.mjs";
 import { validateCheckSchedule } from "./check-schedule.mjs";
 import { retireStaleGrant } from "./campaign-check-catalog.mjs";
@@ -141,6 +141,11 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
     const next = { ...current, ...spec, revision, checkpointPath,
       checkpoint: digest(JSON.stringify(nextTree)), finalPlanHash: undefined };
     if (continueAttempt) {
+      if (live.takeover) {
+        active.session = ctx.sessionManager.getSessionId();
+        active.owner = await ownerIdentity();
+        next.selection = { ...current.selection, session: active.session };
+      }
       const task = live.task;
       task.refactor.step = nextStep;
       task.refactor.planHash = next.planHash;
@@ -155,7 +160,7 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
       task.state = "IMPLEMENTATION";
       await persist(task);
       await save(reservation(directory), { ...active, checkpoint: next.checkpoint,
-        planHash: next.planHash, revision });
+        planHash: next.planHash, revision, ...(live.takeover && { session: active.session, owner: active.owner }) });
     }
     // A revised declaration invalidates the old refusal: the milestone starts a
     // fresh attempt under the new step instead of waiting on a stale decision.
@@ -221,13 +226,16 @@ function requeueRevised(next, current, spec, skip) {
 // the attempt still matches the campaign's current milestone.
 export async function liveAttempt(current, active, ctx) {
   const session = ctx?.sessionManager?.getSessionId?.();
-  if (!session || active.session !== session)
+  const alive = await ownerAlive(active.owner);
+  // A dead process cannot keep an attempt bound. The restart gets a new OMP
+  // session id; the same checkout continues it under the live session.
+  if (!session || (active.session !== session && alive))
     throw new Error("The owning OMP session must revise its own live attempt");
   const task = await read(join(stateHome(), active.task, "task.json"));
   if (task?.refactor?.campaign !== current.id || task?.refactor?.id !== active.id ||
       task.root !== current.root || task.baselineHash !== active.checkpoint)
     throw new Error("The live attempt no longer matches the campaign revision");
-  return { id: active.id, task };
+  return { id: active.id, task, takeover: active.session !== session };
 }
 
 
