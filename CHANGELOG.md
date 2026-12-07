@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.86] - 2026-12-07
+
+- A null artifact pin recorded at grant creation is re-pinned when the entry's files now match the campaign checkpoint. The grant challenge is unchanged; the same approved entry is reused. Dirty inputs that differ from the checkpoint, and absent inputs outside the entry scope, stay unverified.
+- This removes forever-stale artifact pins after later milestones move the checkpoint, without accepting a dirty verifier or oracle.
+
 ## [4.6.85] - 2026-12-07
 
 - The witness-test pin check accepts a null pin: a fixture approved as absence (created by this milestone) is not compared against the checkpoint, which predates it. Its bytes are still proven by the candidate run. Existing pins stay exact.

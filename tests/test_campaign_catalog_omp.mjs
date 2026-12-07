@@ -308,7 +308,7 @@ test('missing and dirty verifier programs leave their stage unverified without s
   await writeFile(join(f.cwd,'future.py'),'pass\n');
   const report=await proof(f,f.current,['T2','T3']);
   assert.deepEqual(report.eligible.map(s=>s.id),['T2']);
-  assert.match(report.missing.join('\n'),/absent oracle.*unavailable/);
+  assert.match(report.missing.join('\n'),/absent oracle.*(?:unavailable|differs)/);
 });
 
 test('a documentation milestone executes a bound check, not every ordinary read-only task',async t=>{
@@ -481,4 +481,15 @@ test('a stale campaign grant or catalog check never changes the base policy dige
   const stale={policy:{checks:[{name:'stale T98 Verify 1',campaignCatalog:true,argv:['python3','-m','pytest']}]}};
   assert.deepEqual(baseCampaignPolicy(stale),{});
   assert.deepEqual(baseCampaignPolicy({catalogHadChecks:true,...stale}),{checks:[]});
+});
+
+test('a null artifact pin is re-pinned against the current checkpoint',async t=>{
+  const f=await fixture(t);await grant(f,[child,script]);
+  const index=f.current.checkCatalog.revision.catalog.findIndex(c=>c.name===script.name);
+  assert.notEqual(index,-1);
+  f.current.checkCatalog.revision.pins[index]=null;
+  f.current.checkCatalog.challenge=digest(JSON.stringify(f.current.checkCatalog.revision));
+  const {checks,missing}=await catalogForSteps(f.current,[f.current.steps.T3],await snapshot(f.cwd));
+  assert.ok(checks.some(c=>c.name===script.name),JSON.stringify(missing));
+  assert.deepEqual(missing,[]);
 });

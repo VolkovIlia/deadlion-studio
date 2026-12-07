@@ -404,7 +404,23 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
         missing.push({entry,step:step.id,reason:`${entry.name}: registered milestone declaration changed`});
     }
     try {
-      const expected=i<revision.catalog.length ? revision.pins[i] : invariantPin(revision,entry);
+      let expected=i<revision.catalog.length ? revision.pins[i] : invariantPin(revision,entry);
+      if(!expected && i<revision.catalog.length){
+        // A pin recorded null belongs to the state at grant creation. The
+        // checkpoint has moved since; re-pin the same approved entry only when
+        // its files now match the checkpoint, without changing the grant.
+        try{
+          const repinned=await pin(entry,current.root,tree,cache);
+          const {directory}=await campaignWorkspace(current.root);
+          const checkpointFiles=(await checkpoint(directory,current)).files;
+          for(const [path,identity] of Object.entries(repinned.files)){
+            const old=checkpointFiles[path]?.[1];
+            if(old ? JSON.stringify(old)!==JSON.stringify(identity) : !entry.scope.includes(path))
+              throw new Error('approved input differs from the checkpoint: '+path);
+          }
+          expected=repinned;
+        }catch(error){ missing.push({entry,reason:`${entry.name}: ${error.message}`}); continue; }
+      }
       if(!expected)throw new Error(revision.unavailable.find(row=>row.name===entry.name)?.reason??'approved input unavailable');
       const profile=i<revision.catalog.length && boundary.get(i);
       checks.push(await selectedCheck(current,profile ? {...entry,boundary:profile} : entry,expected,tree,cache,requireArtifacts));
