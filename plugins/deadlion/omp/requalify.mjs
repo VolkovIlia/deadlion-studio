@@ -107,7 +107,7 @@ export async function repinApprovedCommand(task, tools, options) {
   const candidates = (policy?.checks ?? []).filter(c => Array.isArray(c.argv) && c.argv.length);
   if (!candidates.length) return;
   const missing = (task.tools?.approvedCommands ?? []).filter(row => row.path &&
-    !Object.hasOwn(task.tools?.inputs ?? {}, row.path));
+    !Object.hasOwn(tools.inputs ?? {}, row.path));
   if (!missing.length) return;
   const checks = [...(task.policy.checks ?? [])];
   const inputs = { ...(tools.inputs ?? {}) };

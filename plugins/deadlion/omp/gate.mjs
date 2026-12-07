@@ -793,10 +793,17 @@ export async function verifyToolInputs(task, options) {
         throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
           ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
       // A missing approved interpreter may be replaced by the command a freshly
-      // authorized setup names; the check argv and scope stay the same.
-      if (task.state !== "AWAITING_APPROVAL" && task.state !== "AWAITING_RESTART") {
-        const repinned = await repinApprovedCommand(task, tools, options);
-        if (repinned) return repinned;
+      // authorized setup names; the check argv and scope stay the same. This is
+      // also the way out of the protected-input approval wait.
+      const repinned = await repinApprovedCommand(task, tools, options);
+      if (repinned) {
+        if (task.state === "AWAITING_APPROVAL" || task.state === "AWAITING_RESTART") {
+          task.state = "IMPLEMENTATION";
+          delete task.last;
+          delete task.blocker;
+          await persist(task);
+        }
+        return repinned;
       }
       const challenge = requalificationDigest(task, tools, changedInputs);
       const error = new Error("Verification inputs changed (" + differences.join("; ") +

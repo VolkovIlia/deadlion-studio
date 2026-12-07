@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.63] - 2026-12-07
+
+- A missing approved executable is detected against the live observation, not the pinned snapshot, so the operator-approved setup can actually re-pin the live task.
+- The protected-input re-pin also resolves an existing `AWAITING_APPROVAL`/`AWAITING_RESTART` wait when an authorized setup provides the replacement interpreter; the pending refusal is cleared.
+- `approve_setup` performs the re-pin when the setup is already authorized, not only on a fresh approval.
+
 ## [4.6.62] - 2026-12-07
 
 - A missing approved interpreter is re-pinned from a freshly authorized setup: the check's argv and scope stay the same, only the live task's policy, approved command and pinned input identity change. Oracle files and other protected inputs stay frozen; failures still return a requalification challenge.

@@ -51,8 +51,18 @@ export async function setupAction(ctx,args,signal,task){
   if(!Object.keys(scopes).length)return negative('No scoped suite selected. Use an exact isolated plan test or specify concrete component paths.');
   const proposed=suites.filter(s=>Object.hasOwn(scopes,s.id)).map(s=>({argv:s.argv,cwd:s.cwd,scope:scopes[s.id]}));
   const existing=checks.map(({argv,cwd,scope})=>({argv,cwd,scope}));
-  if(setupApproval && JSON.stringify(existing)===JSON.stringify(proposed))
+  if(setupApproval && JSON.stringify(existing)===JSON.stringify(proposed)){
+    if(task?.refactor){
+      try {
+        const tools=await observeInputs(task,{signal});
+        if(!await repinApprovedCommand(task,tools,{signal}))
+          return negative('Approved setup could not re-pin the live milestone; restore the operator policy bytes.');
+      } catch(error) {
+        return negative('Approved setup could not re-pin the live milestone: '+error.message);
+      }
+    }
     return {status:'ALREADY AUTHORIZED',next:'Use action=campaign; no additional approval is needed.'};
+  }
   if(!await consent(ctx,`Authorize host execution of these project commands and native analyzers for ${JSON.stringify(root)}? Existing setup checks will be replaced.\n${JSON.stringify(proposed)}`,signal))
     return negative('No new host permissions granted. Use isolated checks or continue independent work.');
   await authorizeSetup(ctx,fingerprint,scopes,signal,save,stateHome());
