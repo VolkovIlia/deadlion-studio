@@ -14,7 +14,10 @@ export function verificationKind(task, source, paths) {
 }
 
 export async function receiptFor(task, checks, area, source, workspaceHash, started, tools, verifiedBytes, stableInputs) {
-  const failures = checks.filter(c => !["PASS", "WARNING", "NOT APPLICABLE"].includes(c.status));
+  // An operator-authorized SLOC growth is a recorded engineering decision, not
+  // a blocker: the check stays INCONCLUSIVE with growthAuthorized in the receipt.
+  const failures = checks.filter(c => !["PASS", "WARNING", "NOT APPLICABLE"].includes(c.status) &&
+    !(c.name === "structural ratchet" && Number.isFinite(c.data?.growthAuthorized)));
   // Unqualified inputs invalidate even a FAIL from a command that already ran.
   const status = failures.find(c => c.status === "CANCELLED")?.status ??
     failures.find(c => c.requalification || c.restartRequired)?.status ?? failures[0]?.status ?? "PASS";

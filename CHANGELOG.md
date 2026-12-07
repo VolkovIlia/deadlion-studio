@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.76] - 2026-12-07
+
+- A structural ratchet check carrying an operator-authorized `growthAuthorized` is no longer a blocking failure in `receiptFor`: the receipt status becomes PASS, `acceptVerification` can advance the milestone, and the check remains INCONCLUSIVE with the recorded growth so the decision stays visible in the evidence.
+- Unauthorized ratchet failures and every other non-PASS check still block.
+
 ## [4.6.75] - 2026-12-07
 
 - The campaign policy identity canonicalizes `argv[0]` (basename; `python`, `python3`, `python3.N` collapse to `python`) for `policyHash`, grant comparison, original authority and policy history. Re-pinning a runner path no longer makes a grant look signed under a different policy.

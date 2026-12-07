@@ -7,6 +7,7 @@ import test from 'node:test';
 import {openTask,read,save} from '../plugins/deadlion/omp/evidence.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
 import {ratchet,activeRefactor,bindMilestone,completeMilestone,finalRefactorTask,startRefactor} from '../plugins/deadlion/omp/refactor.mjs';
+import {receiptFor} from '../plugins/deadlion/omp/gate-receipt.mjs';
 import {authorizedSlocGrowth} from '../plugins/deadlion/omp/refactor-metrics.mjs';
 import {activateMilestone} from '../plugins/deadlion/omp/refactor-state.mjs';
 
@@ -71,4 +72,15 @@ test('checkpoint function recovery preserves legacy allowances but rejects real 
   const final=await verify(await finalRefactorTask(ctx),undefined,Infinity);
   assert.equal(final.status,'PASS',JSON.stringify(final.failures));
   assert.deepEqual((await row(final)).data.recoveredBaseline,recovered);
+});
+
+test('authorized structural growth is not a blocking failure',async t=>{
+  const {task}=await setup(t);
+  const source=task.baselineHash ?? 'source';
+  const report=await receiptFor(task,[
+    {name:'structural ratchet',status:'INCONCLUSIVE',reason:'authorized',data:{growthAuthorized:22}},
+    {name:'plan: T5 Verify 1',status:'PASS',executed:true},
+  ],[{path:'legacy.js'}],source,source,Date.now(),undefined,source,false);
+  assert.equal(report.status,'PASS',JSON.stringify(report.failures));
+  assert.deepEqual(report.failures,[]);
 });
