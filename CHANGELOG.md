@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.85] - 2026-12-07
+
+- The witness-test pin check accepts a null pin: a fixture approved as absence (created by this milestone) is not compared against the checkpoint, which predates it. Its bytes are still proven by the candidate run. Existing pins stay exact.
+
 ## [4.6.84] - 2026-12-07
 
 - The differential trial freezes every file the milestone declares in its scope except runner configuration (package manifests, lockfiles, pytest hooks and Python package metadata). Compose manifests and other deployment data now get real baseline/candidate bytes; a test cannot silently change the runner.

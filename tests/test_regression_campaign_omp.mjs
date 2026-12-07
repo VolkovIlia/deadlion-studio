@@ -228,3 +228,18 @@ test('a scoped container manifest is restorable in a differential trial, other m
   assert.equal(trialProduction({scope:['conftest.py']},{refactor:{step:{scope:['conftest.py']}}},'conftest.py'),false);
   assert.equal(trialProduction({scope:['pyproject.toml']},{refactor:{step:{scope:['pyproject.toml']}}},'pyproject.toml'),false);
 });
+
+test('a null witness pin accepts a fixture created by the milestone',async t=>{
+  const {task,cwd}=await setup(t,added);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(join(cwd,added),newModule);
+  const current=await snapshot(cwd);
+  const spec={task,python:task.tools.approvedCommands.find(c=>c.command==='python3').path,
+    options:()=>({cwd}),current,directory:task.directory,checkpoint:task.baselineHash,
+    tests:[added],newTests:[added],production:['replies.py'],witnessTestPins:{[added]:null}};
+  await withPytestTrials(spec,async({before,run})=>{
+    assert.equal(before.get(added),null);
+    const candidate=await run('candidate',[added]);
+    assert.equal(candidate.code,0,candidate.stderr);
+  });
+});

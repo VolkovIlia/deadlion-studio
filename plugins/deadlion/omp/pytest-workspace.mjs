@@ -135,7 +135,8 @@ export async function withPytestTrials(spec,prove){
   const {current,directory,checkpoint,tests,production}=spec;
   const frozen=await checkpointBytes(spec,directory,checkpoint);
   for(const [path,pin] of Object.entries(spec.witnessTestPins??{}))
-    if(tests.includes(path) && JSON.stringify(frozen.tree.files[path]?.[1])!==JSON.stringify(pin))
+    if(tests.includes(path) && pin !== null &&
+        JSON.stringify(frozen.tree.files[path]?.[1])!==JSON.stringify(pin))
       throw new Error('Interface test checkpoint differs from its reviewed bytes: '+path);
   const paths=[...tests,...production];
   const external=await prerequisiteInputs(spec,paths,spec.step?.argv.slice(3)??[],frozen);
