@@ -222,4 +222,9 @@ test('a scoped container manifest is restorable in a differential trial, other m
   assert.equal(trialProduction(nested,{refactor:{step:{scope:['docker/Dockerfile']}}},'docker/Dockerfile'),true);
   assert.equal(trialProduction({scope:['Dockerfile']},{refactor:{step:{scope:[]}}},'Dockerfile'),false);
   assert.equal(trialProduction({scope:['Dockerfile']},{refactorFinal:'campaign'},'Dockerfile'),true);
+  const deploy={scope:['deployment/docker-compose.yml','migrations/env.py']};
+  const deployTask={refactor:{step:{scope:['deployment/docker-compose.yml','migrations/env.py']}}};
+  assert.equal(trialProduction(deploy,deployTask,'deployment/docker-compose.yml'),true);
+  assert.equal(trialProduction({scope:['conftest.py']},{refactor:{step:{scope:['conftest.py']}}},'conftest.py'),false);
+  assert.equal(trialProduction({scope:['pyproject.toml']},{refactor:{step:{scope:['pyproject.toml']}}},'pyproject.toml'),false);
 });

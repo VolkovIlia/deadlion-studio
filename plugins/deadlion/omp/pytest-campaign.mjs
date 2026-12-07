@@ -52,19 +52,15 @@ function trial(task,step,ctx){
     newTests:tests.filter(p=>ctx.newTests.has(p)),production:ctx.production};
 }
 
-// Restore only exact, already-authorized tracked inputs in the private pytest
-// workspace. Do not generalize this to manifests, runner hooks or config files:
-// a Dockerfile cannot select or configure the pytest runner, while package.json,
-// pytest.ini or conftest.py can.
+// Restore every frozen input the milestone declared, except runner
+// configuration: package manifests, lockfiles, pytest hooks and Python package
+// metadata can select or configure the runner. Other data (compose manifests,
+// workflows, scripts, generated schema) cannot.
+const runnerConfig = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|pytest\.ini|conftest\.py|tox\.ini|setup\.cfg|pyproject\.toml|[^/]+\.pth)$/;
 export function trialProduction(step,task,p){
+  if(runnerConfig.test(p))return false;
   if(p.endsWith('.py'))return step.scope.some(s=>contains(s,p));
-  if(!step.scope.includes(p) || !(task.refactorFinal || task.refactor?.step.scope.includes(p)))return false;
-  if(basename(p)==='Dockerfile')return true;
-  // A workflow manifest is inert for the pytest runner: the test reads it as
-  // data, it cannot select or configure tests.
-  if(/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(p))return true;
-  if(/^scripts\/(?:[\w.-]+\/)*[\w.-]+\.sh$/.test(p))return true;
-  return step.interfaceWitness?.path===p && /^docs\/contracts\/(?:[\w.-]+\/)*[\w.-]+\.ya?ml$/.test(p);
+  return step.scope.includes(p) && Boolean(task.refactorFinal || task.refactor?.step.scope.includes(p));
 }
 
 async function regressionCheck(task,step,ctx,spec,python,options){

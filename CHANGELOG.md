@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.84] - 2026-12-07
+
+- The differential trial freezes every file the milestone declares in its scope except runner configuration (package manifests, lockfiles, pytest hooks and Python package metadata). Compose manifests and other deployment data now get real baseline/candidate bytes; a test cannot silently change the runner.
+- The milestone scope is still required, so a check cannot freeze a file the task did not declare.
+
 ## [4.6.83] - 2026-12-07
 
 - A target-owned witness test created by the milestone may be untracked on the candidate: its bytes are accepted as the candidate pin when the path is in the milestone scope, and the executed interface run proves them. Untracked fixtures outside that scope, and untouched oracle fixtures, still require the checked-in tracked bytes.
