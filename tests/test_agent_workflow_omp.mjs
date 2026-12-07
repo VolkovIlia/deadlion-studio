@@ -7,7 +7,7 @@ import test from 'node:test';
 import {host} from './campaign-replay-fixture.mjs';
 import {reviewTools,setupAction} from '../plugins/deadlion/omp/agent-workflow.mjs';
 import {projectPolicy} from '../plugins/deadlion/omp/setup.mjs';
-import {stateHome} from '../plugins/deadlion/omp/evidence.mjs';
+import {save,stateHome} from '../plugins/deadlion/omp/evidence.mjs';
 
 async function fixture(t){
   const dir=await mkdtemp(join(tmpdir(),'dl-agent-control-')), cwd=join(dir,'repo'), leaf=join(cwd,'projects','widget');
@@ -71,12 +71,15 @@ test('reviewing a verifier change requires a fresh native answer, not a digest p
   await c.prompt('Check this checkout');const task=await c.controller.taskFor(c.ctx);
   task.tools.core='old-core';const refusal=await c.controller.fullCheck(task,undefined,c.ctx);
   assert.equal(task.state,'AWAITING_APPROVAL');assert.equal(refusal.status,'NOT VERIFIED');
+  // The environment moved after the stored refusal; the native answer must
+  // authorize the fresh observation, not replay the stale digest.
+  task.tools={...task.tools,core:'older-core'};await save(join(task.directory,'task.json'),task);
   const native={...c.ctx,hasUI:true,ui:ctx.ui};
   native.ui.askDialog=async()=>undefined;
-  assert.equal((await reviewTools(c.controller,native,task)).status,'NOT VERIFIED');assert.equal(task.tools.core,'old-core');
+  assert.equal((await reviewTools(c.controller,native,task)).status,'NOT VERIFIED');assert.equal(task.tools.core,'older-core');
   native.ui.askDialog=async ([row])=>{assert.match(row.question,/Deadlion Core/);return accept(row);};
   const result=await reviewTools(c.controller,native,task);
-  assert.match(result.next,/Run fresh verification/);assert.notEqual(task.tools.core,'old-core');
+  assert.match(result.next,/Run fresh verification/);assert.notEqual(task.tools.core,'older-core');
   assert.equal(task.last.receipt,refusal.receipt);assert.equal(task.last.status,'NOT VERIFIED');
 });
 

@@ -9,7 +9,7 @@ import {contains,scopeList} from './coverage.mjs';
 import {planSource} from './refactor-plan.mjs';
 import {automateCampaign} from './campaign-automation.mjs';
 import {currentApproval,operatorWait} from './approval-wait.mjs';
-import {boundRefusal,observeInputs,repinApprovedCommand,requalify} from './requalify.mjs';
+import {boundRefusal,observeInputs,repinApprovedCommand,requalificationDigest,requalify} from './requalify.mjs';
 
 const negative = reason => ({status:'NOT VERIFIED',reason});
 const safe = 'Keep existing permissions';
@@ -154,9 +154,12 @@ export async function reviewTools(controller,ctx,task,signal){
   // Re-pin it and rerun; only protected/oracle/policy changes need the native question.
   const analyzerOnly=!protectedInputChanges(task.tools,observed,changedInputs).length &&
     analyzerOnlyChange(task.tools,observed).analyzerOnly;
+  // The question authorizes the inputs observed now, not the digest of an older
+  // refusal: an updated verifier or environment legitimately changes them.
+  const challenge=requalificationDigest(task,observed,changedInputs);
   if(!analyzerOnly && !await consent(ctx,`Use these changed verifier inputs for ${task.id}? The existing refusal is retained.\n${reason}`,signal))
     return negative('Existing verifier pins retained. No verification result was accepted.');
-  const apply=()=>requalify(controller,task,key,wait.requalification,guard);
+  const apply=()=>requalify(controller,task,key,challenge,guard);
   const note=task.refactor ? await withCampaignLock(task.refactor.directory,apply) : await apply();
   return {status:'NOT VERIFIED',task:task.id,next:note+'. Run fresh verification.'};
 }

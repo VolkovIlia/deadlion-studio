@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.67] - 2026-12-07
+
+- The native requalification review now authorizes the verifier inputs observed at review time. An updated plugin or environment no longer turns the challenge from an older refusal into a false "stale" rejection; `requalify` receives the fresh digest and the native answer still guards the operation.
+
 ## [4.6.66] - 2026-12-07
 
 - A changed analyzer identity (ruff, semgrep, a language server) is re-pinned automatically and the checks rerun. No native consent question is raised; the fresh gate is the evidence. Protected inputs, approved commands, the verifier core and policy files still pause.
