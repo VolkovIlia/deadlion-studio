@@ -13,7 +13,7 @@ import {campaignPreflight} from '../plugins/deadlion/omp/mission-preflight.mjs';
 import {verifyConstraints} from '../plugins/deadlion/omp/refactor-constraints.mjs';
 import {adoptTechnicalPlan} from '../plugins/deadlion/omp/refactor-plan.mjs';
 import {recoveryDecision} from '../plugins/deadlion/omp/recovery.mjs';
-import {baseCampaignPolicy,catalogForSteps} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
+import {baseCampaignPolicy,catalogForSteps,staleGrant} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import {authorizeCampaignRun,classifyCampaign,retryDeferredMilestone} from '../plugins/deadlion/omp/campaign-replay.mjs';
 import {host} from './campaign-replay-fixture.mjs';
 import {packageInstallation,testPackages} from './python-probe-fixture.mjs';
@@ -462,6 +462,15 @@ test('a revised declaration retires its stale grant and the pinned policy rebuil
   assert.equal(restored.checkCatalog.revision.revision,restored.revision);
   assert.deepEqual(restored.checkCatalog.bindings,[binding]);
   assert.equal(restored.checkCatalog.bindingHash,digest(JSON.stringify([binding])));
+});
+
+test('a pytest milestone declared without a catalog check is stale',async t=>{
+  const f=await fixture(t);
+  await grant(f,[child]);
+  const restored=await read(state(f.directory));
+  restored.steps.T3.verify='python -m pytest -q tests/test_value.py';
+  restored.checkCatalog.revision.declarations.T3='stale-declaration';
+  assert.ok(staleGrant(restored), 'T3 was declared as pytest without a catalog check');
 });
 
 test('a stale campaign grant or catalog check never changes the base policy digest',()=>{

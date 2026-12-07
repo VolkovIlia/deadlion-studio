@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.70] - 2026-12-07
+
+- A check bound under an older grant never suppresses its own fresh proposal; `alreadyCovered` ignores `campaignCatalog` entries.
+- `staleGrant` rejects a grant that declares an unverified pytest milestone without a catalog check, including grants written by older versions, and the automation retires it before delegating instead of returning a dead review. A base policy check that applies to the milestone counts as coverage (`baseMilestones`).
+- The campaign, accepted results and baseline are preserved while the stale grant is replaced.
+
 ## [4.6.69] - 2026-12-07
 
 - `baseCampaignPolicy` strips a stale `campaignCatalog` check even when the live task has no `catalogRevision`, and `prepareCatalogGrant` normalizes the observed policy before comparing and hashing it. A check bound under an older grant can no longer block a fresh grant; the campaign, results and baseline are preserved.

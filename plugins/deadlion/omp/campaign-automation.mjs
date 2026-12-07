@@ -87,18 +87,20 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     // A ready milestone whose declaration moved past the grant cannot be
     // selected by it. Retire the stale revision so the pinned policy rebuilds.
     if (backfillGrantLineage(current)) await saveDurable(state(directory), current);
-    if (!active) retireStaleGrant(current);
-    const rebase = Boolean(current.grantRebase);
     if (current.checkCatalog) {
-      if (delegate && current.revision===current.checkCatalog.revision.revision)
-        return {campaign:current.id,revision:current.revision,status:'ALREADY DELEGATED',
-          next:'The original catalog is installed. Use deadlion_verify action=plan_checks to inspect current verification gaps.'};
-      if (active && !approval && !request)
-        return {campaign:current.id,revision:current.revision,status:'NOT VERIFIED',milestone:active.id,
-          next:'Finish or defer the reserved milestone before reviewing additional checks.'};
-      if (active) throw new Error('Cannot amend checks during a milestone reservation');
-      return reviewDelegation(current,directory,task,{approval,request},signal);
+      if (retireStaleGrant(current)) await saveDurable(state(directory), current);
+      else {
+        if (delegate && current.revision===current.checkCatalog.revision.revision)
+          return {campaign:current.id,revision:current.revision,status:'ALREADY DELEGATED',
+            next:'The original catalog is installed. Use deadlion_verify action=plan_checks to inspect current verification gaps.'};
+        if (active && !approval && !request)
+          return {campaign:current.id,revision:current.revision,status:'NOT VERIFIED',milestone:active.id,
+            next:'Finish or defer the reserved milestone before reviewing additional checks.'};
+        if (active) throw new Error('Cannot amend checks during a milestone reservation');
+        return reviewDelegation(current,directory,task,{approval,request},signal);
+      }
     }
+    const rebase = Boolean(current.grantRebase);
     if (request) throw new Error('Review component checks only after delegating the original campaign checks');
     if (!active && digest(JSON.stringify(await snapshot(root,{signal}))) !== current.checkpoint)
       throw new Error('Working checkout differs from the registered checkpoint; no grant issued');

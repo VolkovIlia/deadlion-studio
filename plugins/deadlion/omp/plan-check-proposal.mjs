@@ -74,7 +74,9 @@ function pythonCommand(policy) {
 }
 
 function alreadyCovered(check, policy, step, needsCount=true) {
-  const existing = [...policy.checks ?? []];
+  // A check bound under an older grant is not base policy and cannot suppress
+  // the fresh proposal that replaces it.
+  const existing = [...(policy.checks ?? [])].filter(c => c.campaignCatalog !== true);
   if (policy.tests) existing.push({type:'functional',argv:policy.tests,scope:policy.testsScope});
   return existing.some(c => c.type === check.type && (!c.eligibleFrom || c.eligibleFrom === step.id) &&
     (c.type === 'artifact' ? c.requirement === check.requirement : !needsCount || c.requireTestCount || basename(c.argv[0]) === 'pytest' ||

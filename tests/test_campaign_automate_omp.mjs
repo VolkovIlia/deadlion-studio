@@ -41,6 +41,13 @@ test('the executed scoped pytest command resets repository addopts exactly once'
   assert.deepEqual(scopedPytestArgv(['node','--test','x.js']), ['node','--test','x.js']);
 });
 
+test('a check bound under an older grant never suppresses its own proposal', () => {
+  const bound={name:'T1 Verify 1',type:'functional',campaignCatalog:true,scope:['src/lib.py'],
+    argv:['python','-m','pytest','-q','tests/test_lib.py']};
+  const {catalog}=planCheckProposal(steps(step('T1','python -m pytest -q tests/test_lib.py')),{checks:[bound]});
+  assert.deepEqual(catalog.map(c=>c.milestones), [['T1']]);
+});
+
 test('standing consent binds the external policy, exact checkout, plan and script argv', () => {
   const spec = {path:'plan.md', steps:steps(step('T2','python scripts/check.py enforce'))};
   const grant = {root:'/repo',plan:'plan.md'};

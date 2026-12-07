@@ -150,8 +150,10 @@ export async function prepareCatalogGrant(task,current,catalog,{signal,invariant
     }
   });
   const declarations=Object.fromEntries(Object.values(current.steps).map(step=>[step.id,declaration(step)]));
+  const baseMilestones=Object.values(current.steps)
+    .filter(step=>(policy.checks??[]).some(check=>catalogApplies(check,step))).map(step=>step.id);
   const revision={...binding(current),source:hash(tree),policyHash:hash(policy),verifier:hash(observed),
-    reservedNames:(policy.checks??[]).map(c=>c.name),declarations,catalog,pins,invariantSuites:suites,unavailable,
+    reservedNames:(policy.checks??[]).map(c=>c.name),declarations,baseMilestones,catalog,pins,invariantSuites:suites,unavailable,
     ...(refusals && {refusals}),
     verifyRunners:verifyRunners(policy)};
   return {revision,challenge:hash(revision)};
@@ -188,11 +190,20 @@ export function attachCatalogGrant(current,grant,{lineage=false}={}){
 export function staleGrant(current){
   const grant=current.checkCatalog, revision=grant?.revision;
   if(!revision)return;
-  for(const entry of [...revision.catalog??[],...grant.bindings??[]])
-    for(const id of entry.milestones??[]){
-      if(!Object.hasOwn(current.steps??{},id) || current.results?.[id])continue;
-      if(revision.declarations?.[id]!==declaration(current.steps[id]))return grant;
-    }
+  // A grant is valid only when every unverified milestone it declared has a
+  // catalog check and still has the declared command. A missing check is a
+  // grant with nothing to run, not a delegated campaign.
+  for(const [id,decl] of Object.entries(revision.declarations??{})){
+    const step=current.steps?.[id];
+    if(current.results?.[id] || !step)continue;
+    // A step whose Verify is not a pytest command cannot have a delegated
+    // pytest check; its grant coverage is the base policy's concern. The
+    // damaged-grant case is a pytest milestone declared without its check.
+    if(!/\b(?:python(?:3(?:\.\d+)?)?\s+-m\s+pytest|pytest)\b/.test(step.verify ?? ''))continue;
+    if(!(revision.catalog??[]).some(entry=>(entry.milestones??[]).includes(id)) &&
+       !(revision.baseMilestones??[]).includes(id))return grant;
+    if(decl!==declaration(step))return grant;
+  }
 }
 
 // Grants issued before the lineage existed are recoverable from the approvals
