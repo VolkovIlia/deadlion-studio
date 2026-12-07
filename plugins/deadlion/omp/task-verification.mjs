@@ -320,6 +320,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
     }
     default: {
       if (args.action === "import_receipt") attachFunctionalReceipt(task, args.receipt);
+      if (args.ratchet) task.ratchetAuthorization = args.ratchet;
       let report;
       try {
         report = await controller.fullCheck(task, signal, ctx);
@@ -327,6 +328,8 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
         if (!signal?.aborted || missionSignal?.aborted) throw error;
         return pending(task, error.message);
       }
+      delete task.ratchetAuthorization;
+      await persist(task);
       if ((signal?.aborted || report.status === "CANCELLED") && !missionSignal?.aborted)
         return pending(task, "Local tool call cancelled");
       if (operatorWait(task)) return result(operatorWait(task));

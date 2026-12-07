@@ -197,6 +197,10 @@ test('a scoped container manifest is restorable in a differential trial, other m
   assert.equal(trialProduction(step,task,'pytest.ini'),false);
   assert.equal(trialProduction(step,task,'tests/conftest.py'),false);
   assert.equal(trialProduction(step,task,'docker/Dockerfile'),false);
+  assert.equal(trialProduction({scope:['.github/workflows/nightly.yml'],milestones:['T98']},
+    {refactor:{step:{scope:['.github/workflows/nightly.yml']}}},'.github/workflows/nightly.yml'),true);
+  assert.equal(trialProduction({scope:['.github/workflows/nightly.yml'],milestones:['T98']},
+    {refactor:{step:{scope:[]}}},'.github/workflows/nightly.yml'),false);
   const nested={scope:['docker/Dockerfile']};
   assert.equal(trialProduction(nested,{refactor:{step:{scope:['docker/Dockerfile']}}},'docker/Dockerfile'),true);
   assert.equal(trialProduction({scope:['Dockerfile']},{refactor:{step:{scope:[]}}},'Dockerfile'),false);

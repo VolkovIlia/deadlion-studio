@@ -151,6 +151,12 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
       task.refactor.planHash = next.planHash;
       task.refactor.revision = revision;
       task.baselineHash = next.checkpoint;
+      // The snapshot and its bytes follow the rebased checkpoint; otherwise the
+      // next verify reports a changed baseline receipt or missing byte bundle.
+      await save(join(task.directory, "baseline.json"), nextTree);
+      const bundlePath = join(task.directory, "checkpoint-bytes", "manifest.json");
+      const bundle = await read(bundlePath).catch(() => null);
+      if (bundle) await save(bundlePath, { ...bundle, checkpoint: next.checkpoint, tree: nextTree });
       delete task.catalogRevision;
       delete task.catalogSelection;
       task.policy = { ...task.policy, checks: (task.policy.checks ?? []).filter(check => !check.campaignCatalog) };

@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.64] - 2026-12-07
+
+- A workflow YAML declared by the milestone can be frozen in a differential pytest trial, alongside source files, shell scripts, Dockerfile and contract YAML.
+- The native `ratchet` argument is consumed by verify. A digest over the exact violations and measured SLOC authorizes a project-total-only SLOC rise: the structural check becomes `INCONCLUSIVE` with `growthAuthorized` instead of `FAIL`. Per-file, function and dependency regressions are never authorized.
+- The structural check reports the ratchet digest in its reason so the operator can pass it back.
+- A live-attempt rebase now writes the task's `baseline.json` and re-seals its `checkpoint-bytes` manifest to the new checkpoint, removing the follow-up "baseline receipt changed" and "checkpoint bytes unavailable" repairs.
+
 ## [4.6.63] - 2026-12-07
 
 - A missing approved executable is detected against the live observation, not the pinned snapshot, so the operator-approved setup can actually re-pin the live task.

@@ -60,6 +60,9 @@ export function trialProduction(step,task,p){
   if(p.endsWith('.py'))return step.scope.some(s=>contains(s,p));
   if(!step.scope.includes(p) || !(task.refactorFinal || task.refactor?.step.scope.includes(p)))return false;
   if(basename(p)==='Dockerfile')return true;
+  // A workflow manifest is inert for the pytest runner: the test reads it as
+  // data, it cannot select or configure tests.
+  if(/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(p))return true;
   if(/^scripts\/(?:[\w.-]+\/)*[\w.-]+\.sh$/.test(p))return true;
   return step.interfaceWitness?.path===p && /^docs\/contracts\/(?:[\w.-]+\/)*[\w.-]+\.ya?ml$/.test(p);
 }
