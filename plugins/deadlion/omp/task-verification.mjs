@@ -215,7 +215,10 @@ export function registerVerifier(pi, controller) {
       if (args?.action === "prepare")
         return result({status:"NOT VERIFIED",next:await controller.collectStartup(ctx,signal)});
       if (controller.preparing?.(ctx)) throw new Error("Collect the owning request preparation before verification");
-      if (["setup","approve_setup"].includes(args?.action)) return result(await setupAction(ctx,args,signal));
+      if (["setup","approve_setup"].includes(args?.action)) {
+        const current = await controller.taskFor(ctx, "", false, false).catch(() => undefined);
+        return result(await setupAction(ctx, args, signal, current));
+      }
       if (["approve_checks","plan_checks"].includes(args?.action)) return result(await reviewedChecks(controller,ctx,args,signal));
       const verify = !signal?.aborted && (!args?.action || ["verify", "import_receipt"].includes(args.action) ||
         args.action === "operation" && args.op === "start");

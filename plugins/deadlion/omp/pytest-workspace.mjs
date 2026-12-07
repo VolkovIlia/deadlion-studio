@@ -2,10 +2,10 @@ import {mkdir,readFile,unlink,writeFile} from 'node:fs/promises';
 import {join,resolve,relative,sep} from 'node:path';
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
-import {loadCheckpointBytes} from './candidate-bundle.mjs';
+import {loadCheckpointBytes,readBundle} from './candidate-bundle.mjs';
 import {execute} from './process.mjs';
 import {contains,scopeList} from './coverage.mjs';
-import {digest,read} from './evidence.mjs';
+import {changes,digest,read} from './evidence.mjs';
 import {state} from './refactor-state.mjs';
 import {explicitPytestFiles} from './plan-check-proposal.mjs';
 import {runPytestCapsule} from './pytest-capsule.mjs';
@@ -111,9 +111,24 @@ export async function runCandidatePytest(spec,paths,args){
   });
 }
 
+// A plan-only rebase moves the baseline without changing any tested bytes. The
+// old checkpoint bundle still holds the production/test blobs; only the plan
+// differs, so its identities can be paired with the new campaign tree.
+async function checkpointBytes(spec,directory,checkpoint){
+  try{return await loadCheckpointBytes(directory,checkpoint);}catch(error){
+    if(!/Checkpoint bytes unavailable/.test(error.message)||!spec.task?.refactor)throw error;
+    const campaign=await read(join(spec.task.refactor.directory,'plan-state.json')).catch(()=>null);
+    const tree=campaign?.checkpointPath?await read(join(spec.task.refactor.directory,campaign.checkpointPath)).catch(()=>null):null;
+    const bundle=await readBundle(join(directory,'checkpoint-bytes')).catch(()=>null);
+    if(!campaign||!tree||!bundle)throw error;
+    if(changes(bundle.manifest.tree,tree).some(path=>path!==campaign.path))throw error;
+    return {tree,entries:bundle.manifest.entries,blobs:bundle.blobs};
+  }
+}
+
 export async function withPytestTrials(spec,prove){
   const {current,directory,checkpoint,tests,production}=spec;
-  const frozen=await loadCheckpointBytes(directory,checkpoint);
+  const frozen=await checkpointBytes(spec,directory,checkpoint);
   for(const [path,pin] of Object.entries(spec.witnessTestPins??{}))
     if(tests.includes(path) && JSON.stringify(frozen.tree.files[path]?.[1])!==JSON.stringify(pin))
       throw new Error('Interface test checkpoint differs from its reviewed bytes: '+path);

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.62] - 2026-12-07
+
+- A missing approved interpreter is re-pinned from a freshly authorized setup: the check's argv and scope stay the same, only the live task's policy, approved command and pinned input identity change. Oracle files and other protected inputs stay frozen; failures still return a requalification challenge.
+- `approve_setup` for an active milestone re-pins the live task immediately; if the setup does not provide a usable interpreter, it reports that the operator policy must be restored.
+- A plan-only rebase moves the checkpoint without changing tested bytes. Pytest trials accept the previous checkpoint bundle when its tree differs only in the registered plan, so checkpoint-byte recovery no longer blocks verification.
+
 ## [4.6.61] - 2026-12-07
 
 - A native `replan`/`plan_checks` call whose tool context carries no session id can revise an attempt whose recorded owner is dead; the restarted session is adopted on the next prompt, when classification runs with a session.

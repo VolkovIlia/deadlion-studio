@@ -22,7 +22,7 @@ import { declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges }
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
-import { adoptCampaignPython, boundRefusal, observeInputs, requalificationDigest } from "./requalify.mjs";
+import { adoptCampaignPython, boundRefusal, observeInputs, repinApprovedCommand, requalificationDigest } from "./requalify.mjs";
 import { runProjectedContracts } from "./contracts-command.mjs";
 import { runBoundaryGate } from "./boundary-command.mjs";
 
@@ -786,9 +786,24 @@ export async function verifyToolInputs(task, options) {
     // the approved evidence, while a changed oracle was.
     const protectedInputs = protectedInputChanges(task.tools, tools, changedInputs);
     const declared = declaredProtectedInputs(task, protectedInputs);
-    if (protectedInputs.length && !declared)
-      throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
-        ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
+    if (protectedInputs.length && !declared) {
+      // Only an approved executable can be re-pinned. Oracle bytes stay frozen.
+      const commands = new Set((task.tools.approvedCommands ?? []).map(row => row.path));
+      if (!protectedInputs.every(path => commands.has(path)))
+        throw new Error("Protected verification input changed: " + protectedInputs.join(", ") +
+          ". Oracle and approved-input changes invalidate the evidence; requalification is blocked.");
+      // A missing approved interpreter may be replaced by the command a freshly
+      // authorized setup names; the check argv and scope stay the same.
+      if (task.state !== "AWAITING_APPROVAL" && task.state !== "AWAITING_RESTART") {
+        const repinned = await repinApprovedCommand(task, tools, options);
+        if (repinned) return repinned;
+      }
+      const challenge = requalificationDigest(task, tools, changedInputs);
+      const error = new Error("Verification inputs changed (" + differences.join("; ") +
+        "). Run /deadlion requalify " + challenge + " after reviewing.");
+      error.requalification = challenge;
+      throw error;
+    }
     if (declared) {
       // The milestone explicitly owns these bytes. Record the revision and let
       // the frozen regression proof judge the candidate test against the pinned

@@ -97,6 +97,60 @@ export async function observeInputs(task, options) {
   return tools;
 }
 
+// A missing, operator-approved executable may be replaced by the interpreter a
+// freshly authorized setup names, provided the check's argv and scope stay the
+// same. This rewrites only the live task's policy and pinned tools; the operator
+// file remains immutable.
+export async function repinApprovedCommand(task, tools, options) {
+  if (!task?.refactor || !task.policy || !tools) return;
+  const policy = await projectPolicy(task.root, stateHome(), options);
+  const candidates = (policy?.checks ?? []).filter(c => Array.isArray(c.argv) && c.argv.length);
+  if (!candidates.length) return;
+  const missing = (task.tools?.approvedCommands ?? []).filter(row => row.path &&
+    !Object.hasOwn(task.tools?.inputs ?? {}, row.path));
+  if (!missing.length) return;
+  const checks = [...(task.policy.checks ?? [])];
+  const inputs = { ...(tools.inputs ?? {}) };
+  const approved = [...(tools.approvedCommands ?? [])];
+  const protectedPaths = [...(tools.protected ?? [])];
+  const replaced = [];
+  for (const row of missing) {
+    const old = row.path;
+    const target = checks.find(c => c.argv?.[0] === old);
+    if (!target) continue;
+    let chosen;
+    for (const command of candidates) {
+      const path = executablePath(command.argv[0], task.root);
+      if (!path || path === old) continue;
+      const merged = { ...task.policy, checks: [...checks, command] };
+      const fresh = await inventory(task.root, merged, options);
+      if (!fresh.inputs?.[path]) continue;
+      chosen = { path, identity: fresh.inputs[path] };
+      break;
+    }
+    if (!chosen) return;
+    for (const check of checks)
+      if (check.argv?.[0] === old) check.argv = [chosen.path, ...check.argv.slice(1)];
+    inputs[chosen.path] = chosen.identity;
+    delete inputs[old];
+    for (const entry of approved)
+      if (entry.path === old) { entry.path = chosen.path; entry.command = chosen.path; }
+    if (!approved.some(entry => entry.path === chosen.path))
+      approved.push({ command: chosen.path, cwd: task.root, path: chosen.path });
+    for (let i = 0; i < protectedPaths.length; i++)
+      if (protectedPaths[i] === old) protectedPaths[i] = chosen.path;
+    replaced.push({ old, new: chosen.path });
+  }
+  if (!replaced.length) return;
+  const after = { ...tools, inputs, approvedCommands: approved,
+    protected: [...new Set(protectedPaths)] };
+  reviseTools(task, after, { cause: "operator-approved verifier command repinned",
+    changedInputs: replaced.map(row => row.old), baselineHash: task.baselineHash, proof: replaced });
+  task.policy = { ...task.policy, checks };
+  await persist(task);
+  return after;
+}
+
 export async function adoptCampaignPython(task, observed, options, refusal) {
   const before = task.tools;
   const proof = await qualifyCampaignPython(task, observed, options);

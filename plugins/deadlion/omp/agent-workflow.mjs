@@ -8,7 +8,7 @@ import {contains,scopeList} from './coverage.mjs';
 import {planSource} from './refactor-plan.mjs';
 import {automateCampaign} from './campaign-automation.mjs';
 import {currentApproval,operatorWait} from './approval-wait.mjs';
-import {boundRefusal,requalify} from './requalify.mjs';
+import {boundRefusal,observeInputs,repinApprovedCommand,requalify} from './requalify.mjs';
 
 const negative = reason => ({status:'NOT VERIFIED',reason});
 const safe = 'Keep existing permissions';
@@ -40,7 +40,7 @@ function selection(project,components){
   return scopes;
 }
 
-export async function setupAction(ctx,args,signal){
+export async function setupAction(ctx,args,signal,task){
   const project=await discover(ctx.cwd,{signal});
   const {root,fingerprint,suites,components}=project;
   const {setupApproval,checks=[]}=await projectPolicy(root,stateHome(),{signal});
@@ -56,6 +56,15 @@ export async function setupAction(ctx,args,signal){
   if(!await consent(ctx,`Authorize host execution of these project commands and native analyzers for ${JSON.stringify(root)}? Existing setup checks will be replaced.\n${JSON.stringify(proposed)}`,signal))
     return negative('No new host permissions granted. Use isolated checks or continue independent work.');
   await authorizeSetup(ctx,fingerprint,scopes,signal,save,stateHome());
+  if(task?.refactor){
+    try {
+      const tools=await observeInputs(task,{signal});
+      if(!await repinApprovedCommand(task,tools,{signal}))
+        return negative('Approved setup could not re-pin the live milestone; restore the operator policy bytes.');
+    } catch(error) {
+      return negative('Approved setup could not re-pin the live milestone: '+error.message);
+    }
+  }
   return {status:'AUTHORIZED',next:'Call action=campaign in this turn. No slash command or restart is needed.'};
 }
 
