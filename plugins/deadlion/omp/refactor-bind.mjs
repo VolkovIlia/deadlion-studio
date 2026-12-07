@@ -8,6 +8,7 @@ import { captureStructure, ensureStructuralBudget } from "./refactor-metrics.mjs
 import { planSource } from "./refactor-plan.mjs";
 import { saveCheckpointBytes } from "./candidate-bundle.mjs";
 import { campaignPolicyHash, synchronizeCampaignPolicy } from "./campaign-policy.mjs";
+import { baseCampaignPolicy, identityPolicy } from "./campaign-check-catalog.mjs";
 import { scheduledChecks, validateCheckSchedule, eligibleScheduledNames } from "./check-schedule.mjs";
 import { unresolvedConstraints } from "./refactor-constraints.mjs";
 import { campaignPreflight, preflightText } from "./mission-preflight.mjs";
@@ -112,7 +113,10 @@ async function chargeCapture(selected) {
 
 async function bindInputs(task, origin, current, id, tree) {
   if (origin.policyFile !== task.policyFile) throw new Error("Campaign policy file differs from the original selection");
-  if (origin.policyHash !== task.policyHash || JSON.stringify(current.artifactPolicy?.initial ?? origin.policy) !== JSON.stringify(task.policy))
+  const approved = current.artifactPolicy?.initial ?? baseCampaignPolicy(origin);
+  const base = baseCampaignPolicy(task);
+  if (origin.policyHash !== task.policyHash ||
+      JSON.stringify(identityPolicy(base)) !== JSON.stringify(identityPolicy(approved)))
     throw new Error("Campaign engineering policy changed");
   Object.assign(task, current.execution);
   if (current.checkCatalog) {

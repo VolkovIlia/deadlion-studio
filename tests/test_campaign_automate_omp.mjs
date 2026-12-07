@@ -7,6 +7,7 @@ import {read} from '../plugins/deadlion/omp/evidence.mjs';
 import test from 'node:test';
 import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
 import { identityPolicy, policyIdentityHash } from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
+import { baseCampaignPolicy } from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import { unbindWithdrawnGrant } from '../plugins/deadlion/omp/campaign-automation.mjs';
 import { unbindCachedGrant } from '../plugins/deadlion/omp/task-verification.mjs';
 import { repinApprovedCommand } from '../plugins/deadlion/omp/requalify.mjs';
@@ -183,4 +184,12 @@ test('policy identity is independent of the interpreter path', () => {
     tests:['/tmp/taska-audit.Sfs5kJaD/venv/bin/python','-m','pytest','tests/x.py']};
   assert.deepEqual(identityPolicy(system),identityPolicy(venv));
   assert.equal(policyIdentityHash(system),policyIdentityHash(venv));
+});
+
+test('the bind policy comparison ignores interpreter paths and torn grant fields', () => {
+  const origin={policy:{checks:[{name:'runner',argv:['/usr/bin/python3','-m','pytest']}],campaignGrant:'old'}};
+  const task={policy:{checks:[{name:'runner',argv:['/tmp/taska-audit.Sfs5kJaD/venv/bin/python','-m','pytest']}],
+    campaignGrant:'stale',campaignBindings:'stale'}};
+  assert.equal(JSON.stringify(identityPolicy(baseCampaignPolicy(task))),
+    JSON.stringify(identityPolicy(baseCampaignPolicy(origin))));
 });

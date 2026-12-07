@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.77] - 2026-12-07
+
+- The milestone handoff (`refactor-bind.mjs::bindInputs`) compares the canonical policy identity of both sides after `baseCampaignPolicy`. A venv runner path or a leftover grant field no longer raises "Campaign engineering policy changed"; the campaign can hand off the next milestone.
+- The remaining raw policy equality on the campaign path is gone.
+
 ## [4.6.76] - 2026-12-07
 
 - A structural ratchet check carrying an operator-authorized `growthAuthorized` is no longer a blocking failure in `receiptFor`: the receipt status becomes PASS, `acceptVerification` can advance the milestone, and the check remains INCONCLUSIVE with the recorded growth so the decision stays visible in the evidence.
