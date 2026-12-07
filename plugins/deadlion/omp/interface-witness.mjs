@@ -168,8 +168,13 @@ async function member(current,tree,grant,step,area,classify,component,name){
   if(!files.length || new Set(files).size!==files.length)refuse('missing or duplicate test selectors');
   for(const path of files){
     if(classify(path).component!==component)refuse('test file belongs to another component: '+path);
-    const file=tracked(tree,path);
-    fixtures.push({path,file,mutable:!!pytest && step.scope.includes(path)});
+    // A test this milestone creates is absent from the checkpoint; it is a
+    // target-owned fixture, not a missing borrowed oracle.
+    const bytes=tree.files[path]?.[1];
+    const present=bytes && Number.isInteger(bytes[0])?tracked(tree,path):null;
+    if(!present && !step.scope.includes(path))
+      refuse('expected an existing tracked regular file: '+path);
+    fixtures.push({path,file:present,mutable:!!pytest && step.scope.includes(path)});
   }
   const projection=project(current,grant,step,area.path,component,entry,index);
   return {projection,member:{component,name,index,executionName:projection.entry.name,fixtures}};
@@ -221,7 +226,15 @@ function approvedMember(actual,expected){
       actual.fixtures.length!==expected.fixtures.length)return false;
   return actual.fixtures.every(({path,file,mutable},i)=>{
     const pin=expected.fixtures[i];
-    return pin.path===path && pin.mutable===mutable && pin.file[0]===file[0] && (mutable || pin.file[1]===file[1]);
+    if(pin.path!==path || pin.mutable!==mutable)return false;
+    // A mutable fixture created by the milestone was approved as absence; its
+    // bytes are verified by the actual run. An existing mutable fixture keeps
+    // its mode; immutable oracle bytes keep both mode and hash.
+    if(mutable){
+      if(pin.file===null)return true;
+      return file!==null && pin.file[0]===file[0];
+    }
+    return pin.file?.[0]===file?.[0] && pin.file?.[1]===file?.[1];
   });
 }
 

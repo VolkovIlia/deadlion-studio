@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.80] - 2026-12-07
+
+- An interface witness may name a pytest fixture that this milestone creates: the fixture is approved as absence when its path is in the milestone scope, and the later projection accepts the created file. Its bytes are proven by the actual run; borrowed or out-of-scope fixtures still require a tracked checkpoint file.
+- Tracked deletions are distinguished from new files by the file bytes, not by the presence of a tree row.
+
 ## [4.6.79] - 2026-12-07
 
 - The campaign interface review (`campaign-review.mjs::checkedTree`) uses the same origin protected-input rule as the handoff and catalog authority: an approved interpreter identity is re-pinnable and does not block a components review. Oracle bytes stay exact.

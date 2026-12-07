@@ -170,3 +170,17 @@ test('a component witness over granted checks needs no new permission',async t=>
   const widened=structuredClone(granted);widened[0].scope=['.'];
   assert.equal(selfAuthorizedChecks(f.current,widened),false);
 });
+
+test('a target-owned new witness test is approved as absence and accepted when created',async t=>{
+  const f=await fixture(t);
+  await rm(join(f.root,producer));
+  const tree=await snapshot(f.root);
+  f.tree=tree;f.current.checkpoint=hash(tree);
+  const proposal=await preview(f);
+  assert.equal(proposal.revision.members[0].fixtures[0].file,null);
+  attachInterfaceApproval(f.current,proposal,proposal.challenge);
+  await writeFile(join(f.root,producer),'def test_workflow(): assert 2 + 2 == 4\n');
+  const rows=await select(f,await snapshot(f.root));
+  assert.equal(rows.length,2);
+  assert.deepEqual(rows[0].fixturePins,[{path:producer,file:null,mutable:true}]);
+});
