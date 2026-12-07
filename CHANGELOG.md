@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.72] - 2026-12-07
+
+- The verify path normalizes the controller's cached task against the campaign grant on disk before `fullCheck`: a `catalogRevision` that no longer matches the current grant (or has no grant) is cleared together with its selection and bound `campaignCatalog` policy checks, and the task is persisted. Resume can no longer fail on an in-memory binding that the disk already dropped.
+- The unbind remains in campaign automation; this closes the second lifecycle path.
+
 ## [4.6.71] - 2026-12-07
 
 - A task still bound to a withdrawn campaign grant is unbound before any policy comparison: its `catalogRevision`/`catalogSelection` and the bound `campaignGrant`, `campaignBindings` and `campaignCatalog` checks are removed. The current grant is then applied without "Bound campaign catalog selection changed".

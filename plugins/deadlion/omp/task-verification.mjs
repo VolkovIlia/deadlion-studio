@@ -10,7 +10,7 @@ import { scalingSummary } from "./diagnostics.mjs";
 import { design } from "./design.mjs";
 import { adoptTechnicalPlan, liveAttempt, planSource, revisePlan } from "./refactor-plan.mjs";
 import { advanceMission, continueAfterFailure, startMission } from "./mission.mjs";
-import { bindInvariant } from "./campaign-automation.mjs";
+import { bindInvariant, unbindWithdrawnGrant } from "./campaign-automation.mjs";
 import {retryDeferredMilestone} from "./campaign-replay.mjs";
 import { campaignWorkspace, optional, reservation, state } from "./refactor-state.mjs";
 import { reconcileCheckpoint } from "./refactor-candidates.mjs";
@@ -301,6 +301,16 @@ async function bindTestNode(controller,ctx,task,args,signal,running){
 
 const busyTask=(task,running)=>activeOperation(task) || task?.lastOperation && !task.lastOperation.collected || task && running.has(task);
 
+// The controller may retain a task object whose catalog grant was replaced on
+// disk. Normalize that object before any policy comparison or fullCheck.
+export async function unbindCachedGrant(task) {
+  if (!task?.refactor || !task.catalogRevision) return false;
+  const current = await optional(state(task.refactor.directory));
+  if (!current?.checkCatalog || current.checkCatalog.challenge !== task.catalogRevision)
+    return unbindWithdrawnGrant(task, current ?? {});
+  return false;
+}
+
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
@@ -321,6 +331,7 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
     default: {
       if (args.action === "import_receipt") attachFunctionalReceipt(task, args.receipt);
       if (args.ratchet) task.ratchetAuthorization = args.ratchet;
+      await unbindCachedGrant(task);
       let report;
       try {
         report = await controller.fullCheck(task, signal, ctx);

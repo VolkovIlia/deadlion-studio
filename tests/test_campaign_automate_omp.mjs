@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {read} from '../plugins/deadlion/omp/evidence.mjs';
 import test from 'node:test';
 import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
 import { unbindWithdrawnGrant } from '../plugins/deadlion/omp/campaign-automation.mjs';
+import { unbindCachedGrant } from '../plugins/deadlion/omp/task-verification.mjs';
 import { launchProposal } from '../plugins/deadlion/omp/campaign-bootstrap.mjs';
 
 const step = (id, verify, scope = ['src/lib.py']) => ({id, verify, scope, test:'Assert the public response.', checks:[]});
@@ -124,5 +125,23 @@ test('a withdrawn grant unbinds the task before any policy comparison', async t 
   assert.equal(await unbindWithdrawnGrant(task,{checkCatalog:{challenge:'current'}}),false);
   assert.equal(task.catalogRevision,'current');
   assert.equal(await unbindWithdrawnGrant(task,{}),true);
+  assert.equal(task.catalogRevision,undefined);
+});
+
+test('a cached task binding follows the campaign grant on disk', async t => {
+  const root=await mkdtemp(join(tmpdir(),'dl-cache-grant-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const campaign=join(root,'campaign'), directory=join(root,'task');await mkdir(campaign);await mkdir(directory);
+  const task={directory,id:'cached',catalogRevision:'old-grant',catalogSelection:'old-selection',
+    refactor:{directory:campaign},policy:{checks:[{name:'old T98',campaignCatalog:true}],campaignGrant:'old-grant'}};
+  await writeFile(join(campaign,'plan-state.json'),JSON.stringify({checkCatalog:{challenge:'new-grant'}}));
+  assert.equal(await unbindCachedGrant(task),true);
+  assert.equal(task.catalogRevision,undefined);assert.equal(task.policy.campaignGrant,undefined);
+  assert.equal((await read(join(directory,'task.json'))).catalogRevision,undefined);
+  task.catalogRevision='new-grant';
+  await writeFile(join(campaign,'plan-state.json'),JSON.stringify({checkCatalog:{challenge:'new-grant'}}));
+  assert.equal(await unbindCachedGrant(task),false);
+  assert.equal(task.catalogRevision,'new-grant');
+  await writeFile(join(campaign,'plan-state.json'),'{}');
+  assert.equal(await unbindCachedGrant(task),true);
   assert.equal(task.catalogRevision,undefined);
 });
