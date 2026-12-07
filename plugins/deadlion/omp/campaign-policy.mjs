@@ -1,8 +1,9 @@
 import { digest, inventory, persist, snapshot } from "./evidence.mjs";
-import { baseCampaignPolicy, catalogForSteps, catalogRevision } from "./campaign-check-catalog.mjs";
+import { baseCampaignPolicy, catalogForSteps, catalogRevision, identityPolicy, policyIdentityHash } from "./campaign-check-catalog.mjs";
 import { pinnedInputs } from "./input-diff.mjs";
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+const samePolicy = (a,b) => same(identityPolicy(a), identityPolicy(b));
 export function campaignPolicyHash(current) {
   if (current.interfaceApprovalHash) return digest(JSON.stringify([current.artifactPolicy,current.checkCatalog,current.interfaceApprovalHash]));
   if (current.checkCatalog) return digest(JSON.stringify([current.artifactPolicy,current.checkCatalog]));
@@ -15,19 +16,19 @@ function pendingRevisions(task,current) {
   const history=current.artifactPolicy;
   if (!history) return [];
   let previous=history.initial;
-  let offset=same(task.policy,previous)?0:-1;
+  let offset=samePolicy(task.policy,previous)?0:-1;
   for (const [i,revision] of history.revisions.entries()) {
     if (revision.campaign!==current.id || revision.campaignBaseline!==current.baseline ||
-        !same(revision.before,previous) || !Array.isArray(revision.after?.checks))
+        !samePolicy(revision.before,previous) || !Array.isArray(revision.after?.checks))
       throw new Error("Campaign artifact policy history changed");
     const prior=previous.checks??[];
     const next=revision.after.checks;
-    if (!same({...revision.after,checks:prior},{...previous,checks:prior}) ||
-        !same(next.slice(0,prior.length),prior) ||
+    if (!samePolicy({...revision.after,checks:prior},{...previous,checks:prior}) ||
+        !samePolicy({checks:next.slice(0,prior.length)},{checks:prior}) ||
         next.length<=prior.length || next.slice(prior.length).some(check=>check.type!=="artifact"))
       throw new Error("Campaign policy revision is not additive");
     previous=revision.after;
-    if (same(task.policy,previous)) offset=i+1;
+    if (samePolicy(task.policy,previous)) offset=i+1;
   }
   if (offset<0) throw new Error("Task policy is not part of the approved campaign history");
   return history.revisions.slice(offset);
@@ -58,7 +59,7 @@ export async function synchronizeCampaignPolicy(task,current,id=task.refactor?.i
   if (grant) {
     const selection=await taskChecks(task,current,id,tree,requireArtifacts);
     final=projectGrant(task,current,latest,selection);
-    if (!revisions.length && same(final,task.policy) && task.catalogRevision===current.checkCatalog.challenge) {
+    if (!revisions.length && samePolicy(final,task.policy) && task.catalogRevision===current.checkCatalog.challenge) {
       if (promoteOwner(task,current)) await persist(task);
       return;
     }
@@ -83,7 +84,7 @@ export async function matchesBoundPolicy(task,current,signal) {
   const base=baseCampaignPolicy(task);
   if (pendingRevisions({policy:base},current).length) return false;
   const selected=await taskChecks(task,current,task.refactor.id,await snapshot(task.root,{signal}));
-  return !selected.missing.length && same(projectGrant(task,current,base,selected),task.policy);
+  return !selected.missing.length && samePolicy(projectGrant(task,current,base,selected),task.policy);
 }
 
 async function taskChecks(task,current,id,tree,requireArtifacts) {
@@ -102,7 +103,7 @@ export async function observeCampaignPolicy(task,current,observed) {
 
 function projectGrant(task,current,base,{checks,missing}) {
   const approved=current.artifactPolicy?.revisions.at(-1)?.after;
-  if (approved ? !same(base,approved) : digest(JSON.stringify(base))!==current.checkCatalog.revision.policyHash)
+  if (approved ? !same(identityPolicy(base),identityPolicy(approved)) : policyIdentityHash(base)!==current.checkCatalog.revision.policyHash)
     throw new Error("Campaign base policy differs from the catalog grant");
   if (missing.length) throw new Error(missing.map(row=>row.reason).join("; "));
   if (task.catalogRevision) {

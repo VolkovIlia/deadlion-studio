@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {read} from '../plugins/deadlion/omp/evidence.mjs';
 import test from 'node:test';
 import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
+import { identityPolicy, policyIdentityHash } from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import { unbindWithdrawnGrant } from '../plugins/deadlion/omp/campaign-automation.mjs';
 import { unbindCachedGrant } from '../plugins/deadlion/omp/task-verification.mjs';
 import { repinApprovedCommand } from '../plugins/deadlion/omp/requalify.mjs';
@@ -173,4 +174,13 @@ test('an approved runner no longer named by the operator policy is re-pinned', a
   assert.equal(after.approvedCommands[0].path,next);
   assert.equal(after.protected.includes(old),false);assert.equal(after.protected.includes(next),true);
   assert.equal((await read(join(directory,'task.json'))).policy.checks[0].argv[0],next);
+});
+
+test('policy identity is independent of the interpreter path', () => {
+  const system={checks:[{name:'runner',argv:['/usr/bin/python3','-m','pytest','tests/x.py'],scope:['tests/x.py']}],
+    tests:['/usr/bin/python3','-m','pytest','tests/x.py']};
+  const venv={checks:[{name:'runner',argv:['/tmp/taska-audit.Sfs5kJaD/venv/bin/python','-m','pytest','tests/x.py'],scope:['tests/x.py']}],
+    tests:['/tmp/taska-audit.Sfs5kJaD/venv/bin/python','-m','pytest','tests/x.py']};
+  assert.deepEqual(identityPolicy(system),identityPolicy(venv));
+  assert.equal(policyIdentityHash(system),policyIdentityHash(venv));
 });

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.75] - 2026-12-07
+
+- The campaign policy identity canonicalizes `argv[0]` (basename; `python`, `python3`, `python3.N` collapse to `python`) for `policyHash`, grant comparison, original authority and policy history. Re-pinning a runner path no longer makes a grant look signed under a different policy.
+- A grant whose recorded `policyHash` was path-dependent is detected by `staleGrant` through the canonical identity and retired before delegation, then rebuilt under the current policy. The campaign, results and baseline are preserved.
+
 ## [4.6.74] - 2026-12-07
 
 - An approved runner that the current operator policy no longer names is re-pinned to the policy's executable, provided that executable is resolvable. Task checks, approved commands, protected inputs and the executable identity move together; the campaign and its results are preserved.

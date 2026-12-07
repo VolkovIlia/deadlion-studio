@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path';
 import { digest, persist, read, snapshot, stateHome } from './evidence.mjs';
 import { activeOperation } from './operations.mjs';
-import { attachCatalogGrant, backfillGrantLineage, bindCatalogInvariant, catalogRevision, prepareCatalogGrant, retireStaleGrant } from './campaign-check-catalog.mjs';
+import { attachCatalogGrant, backfillGrantLineage, baseCampaignPolicy, bindCatalogInvariant, catalogRevision, policyIdentityHash, prepareCatalogGrant, retireStaleGrant } from './campaign-check-catalog.mjs';
 import { pytestNodeFile } from './catalog-invariants.mjs';
 import { saveDurable } from './candidate-bundle.mjs';
 import { planCheckProposal } from './plan-check-proposal.mjs';
@@ -104,8 +104,9 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     // A ready milestone whose declaration moved past the grant cannot be
     // selected by it. Retire the stale revision so the pinned policy rebuilds.
     if (backfillGrantLineage(current)) await saveDurable(state(directory), current);
+    const identityHash = policyIdentityHash(baseCampaignPolicy(task));
     if (current.checkCatalog) {
-      if (retireStaleGrant(current)) {
+      if (retireStaleGrant(current, identityHash)) {
         await saveDurable(state(directory), current);
         await unbindWithdrawnGrant(task,current);
       }

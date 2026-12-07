@@ -17,6 +17,21 @@ import {qualifyCodegenGroups} from './pytest-codegen-group.mjs';
 import {replacementRecords,reviewReplacement} from './catalog-replacements.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
+// The policy identity describes the command shape, not the interpreter path.
+const commandIdentity=value=>{
+  if(typeof value!=='string'||!value)return value;
+  const base=basename(value);
+  return /^python(?:\d+(?:\.\d+)*)?$/.test(base)?'python':base;
+};
+export function identityPolicy(policy){
+  if(!policy)return policy;
+  const copy=structuredClone(policy);
+  for(const check of copy.checks??[])
+    if(Array.isArray(check.argv)&&check.argv.length)check.argv[0]=commandIdentity(check.argv[0]);
+  if(Array.isArray(copy.tests)&&copy.tests.length)copy.tests=[commandIdentity(copy.tests[0]),...copy.tests.slice(1)];
+  return copy;
+}
+export const policyIdentityHash=policy=>hash(identityPolicy(policy));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const overlap=(a,b)=>contains(a,b)||contains(b,a);
 const fields=new Set(['name','type','argv','cwd','scope','milestones','requirement','invariants','obligations']);
@@ -152,7 +167,7 @@ export async function prepareCatalogGrant(task,current,catalog,{signal,invariant
   const declarations=Object.fromEntries(Object.values(current.steps).map(step=>[step.id,declaration(step)]));
   const baseMilestones=Object.values(current.steps)
     .filter(step=>(policy.checks??[]).some(check=>catalogApplies(check,step))).map(step=>step.id);
-  const revision={...binding(current),source:hash(tree),policyHash:hash(policy),verifier:hash(observed),
+  const revision={...binding(current),source:hash(tree),policyHash:policyIdentityHash(policy),verifier:hash(observed),
     reservedNames:(policy.checks??[]).map(c=>c.name),declarations,baseMilestones,catalog,pins,invariantSuites:suites,unavailable,
     ...(refusals && {refusals}),
     verifyRunners:verifyRunners(policy)};
@@ -168,7 +183,7 @@ async function originalAuthority(task,current,policy,observed){
       global.source!==current.baseline || !task.refactor && task.directory!==origin.directory)
     throw new Error('Original campaign baseline changed');
   const approved=current.artifactPolicy?.revisions.at(-1)?.after??baseCampaignPolicy(origin);
-  if(!same(policy,approved) || task.policyHash!==origin.policyHash)throw new Error('Catalog approval requires the pinned campaign policy');
+  if(!same(identityPolicy(policy),identityPolicy(approved)) || task.policyHash!==origin.policyHash)throw new Error('Catalog approval requires the pinned campaign policy');
   for(const path of origin.tools.protected??[])
     if(!same(origin.tools.inputs[path],observed.inputs[path]))throw new Error('Original protected verification input changed: '+path);
   return {baseline,verified:await checkpoint(directory,current)};
@@ -187,9 +202,10 @@ export function attachCatalogGrant(current,grant,{lineage=false}={}){
 // describes a step that no longer exists and can never select that milestone.
 // Retiring it lets the same approved policy rebuild a grant from the revised
 // plan; accepted milestones keep their receipts.
-export function staleGrant(current){
+export function staleGrant(current, identityHash){
   const grant=current.checkCatalog, revision=grant?.revision;
   if(!revision)return;
+  if(identityHash && revision.policyHash!==identityHash)return grant;
   // A grant is valid only when every unverified milestone it declared has a
   // catalog check and still has the declared command. A missing check is a
   // grant with nothing to run, not a delegated campaign.
@@ -227,8 +243,8 @@ export function backfillGrantLineage(current){
   return changed;
 }
 
-export function retireStaleGrant(current){
-  const stale=staleGrant(current);
+export function retireStaleGrant(current, identityHash){
+  const stale=staleGrant(current, identityHash);
   if(!stale)return false;
   // Bindings on milestones whose declaration did not move stay valid; the
   // rebuilt grant reattaches them, so a revision cannot silently drop them.
