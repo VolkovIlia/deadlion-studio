@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.69] - 2026-12-07
+
+- `baseCampaignPolicy` strips a stale `campaignCatalog` check even when the live task has no `catalogRevision`, and `prepareCatalogGrant` normalizes the observed policy before comparing and hashing it. A check bound under an older grant can no longer block a fresh grant; the campaign, results and baseline are preserved.
+- The native scoped-pytest `-o addopts=` reset stays at host execution; the quiet capsule keeps its report-based counts and its own tests, so a duplicate `-q` is neutralized where the summary is parsed without changing capsule output.
+
 ## [4.6.68] - 2026-12-07
 
 - A scoped pytest check now executes with an explicit `-o addopts=` reset when the pinned command is `python -m pytest` and no reset is present. The pinned argv, grant identity and inherited checks stay unchanged; the receipt records the executed argv under `coverage.executedArgv`. A duplicate `-q` from pytest.ini can no longer hide the summary, and the differential trial capsule gets the same reset.

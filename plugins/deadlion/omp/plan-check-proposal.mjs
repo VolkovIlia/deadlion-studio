@@ -116,10 +116,6 @@ export function scopedPytestArgv(argv) {
   return [...argv.slice(0, 3), '-o', 'addopts=', ...argv.slice(3)];
 }
 
-export function scopedPytestArgs(args) {
-  if (args.includes('-o') && args[args.indexOf('-o') + 1] === 'addopts=') return args;
-  return ['-o', 'addopts=', ...args];
-}
 
 // External standing consent is checkout/plan specific. Pytest goes through
 // the offline capsule; new host commands require their exact argv in the grant.

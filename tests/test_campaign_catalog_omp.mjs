@@ -464,9 +464,12 @@ test('a revised declaration retires its stale grant and the pinned policy rebuil
   assert.equal(restored.checkCatalog.bindingHash,digest(JSON.stringify([binding])));
 });
 
-test('a stale campaign grant never changes the base policy digest',()=>{
+test('a stale campaign grant or catalog check never changes the base policy digest',()=>{
   const task={policy:{checks:[],campaignGrant:'stale',campaignBindings:'stale'}};
   assert.deepEqual(baseCampaignPolicy(task),{checks:[]});
   const catalogued={catalogRevision:'grant',policy:{checks:[{name:'x',campaignCatalog:true}],campaignGrant:'g',campaignBindings:'b'}};
   assert.deepEqual(baseCampaignPolicy(catalogued),{});
+  const stale={policy:{checks:[{name:'stale T98 Verify 1',campaignCatalog:true,argv:['python3','-m','pytest']}]}};
+  assert.deepEqual(baseCampaignPolicy(stale),{});
+  assert.deepEqual(baseCampaignPolicy({catalogHadChecks:true,...stale}),{checks:[]});
 });

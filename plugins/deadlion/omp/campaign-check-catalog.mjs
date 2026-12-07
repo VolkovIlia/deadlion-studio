@@ -117,7 +117,11 @@ export async function prepareCatalogGrant(task,current,catalog,{signal,invariant
   if(!Array.isArray(catalog))throw new Error('Campaign catalog must be an array');
   if(task.root!==current.root || (task.refactor ? task.refactor.campaign!==current.id || task.baselineHash!==current.checkpoint :
     task.baselineHash!==current.baseline))throw new Error('Campaign catalog approval task or checkpoint changed');
-  const {policy,observed}=await observeCampaignPolicy(task,current,await verifyToolInputs(task,{signal}));
+  const observedPolicy=await observeCampaignPolicy(task,current,await verifyToolInputs(task,{signal}));
+  // The live task may still carry the checks bound under an older grant. A base
+  // policy never owns them; normalize before comparing or hashing.
+  const policy=baseCampaignPolicy(task,observedPolicy.policy);
+  const observed=observedPolicy.observed;
   const {baseline,verified}=await originalAuthority(task,current,policy,observed);
   const tree=await snapshot(task.root,{signal}), cache=new Map(), pins=[], unavailable=[];
   for(const entry of catalog){
@@ -392,10 +396,11 @@ export async function delegatedInvariantStages(current,steps,tree) {
 }
 
 export function baseCampaignPolicy(task,policy=task.policy){
-  // A policy never owns a grant in its base form. A stale pair left after a
-  // rebase or delegation must not change the policy digest.
+  // A policy never owns a grant in its base form. A stale pair or a catalog
+  // check left after a rebase or delegation must not change the policy digest.
   const {campaignGrant,campaignBindings,...rest}=policy;
-  if(!task.catalogRevision)return rest;
+  const catalog=(rest.checks??[]).some(c=>c.campaignCatalog);
+  if(!task.catalogRevision && !catalog)return rest;
   const base=(rest.checks??[]).filter(c=>!c.campaignCatalog);
   if(base.length||task.catalogHadChecks)return {...rest,checks:base};
   delete rest.checks;
