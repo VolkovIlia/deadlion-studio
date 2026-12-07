@@ -207,3 +207,16 @@ test('a proposal reviewed under a prior grant attaches after a lineage rebase',a
   const rows=await select(f);
   assert.equal(rows.length,2);
 });
+
+test('an untracked test created in the milestone scope is a candidate fixture',async t=>{
+  const target='tests/contracts/test_new_witness.py';
+  const checks=entries();
+  checks[0].argv[5]=target;checks[0].scope=[artifact,target];
+  const f=await fixture(t,{checks,scope:[artifact,target]});
+  const proposal=await preview(f);
+  attachInterfaceApproval(f.current,proposal,proposal.challenge);
+  await writeFile(join(f.root,target),'def test_workflow(): assert True\n');
+  const rows=await select(f,await snapshot(f.root));
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].fixturePins[0].file,null);
+});

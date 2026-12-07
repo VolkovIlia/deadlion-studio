@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.83] - 2026-12-07
+
+- A target-owned witness test created by the milestone may be untracked on the candidate: its bytes are accepted as the candidate pin when the path is in the milestone scope, and the executed interface run proves them. Untracked fixtures outside that scope, and untouched oracle fixtures, still require the checked-in tracked bytes.
+
 ## [4.6.82] - 2026-12-07
 
 - An interface proposal reviewed under a grant that a policy-preserving rebase has since replaced is still attachable: the approval records its own grant and the current grant may be in the lineage or the resolved rebase. This closes the case where `approve_checks` passed but the witness was never attached because the grant changed in the same call.

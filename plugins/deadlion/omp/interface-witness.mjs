@@ -171,7 +171,14 @@ async function member(current,tree,grant,step,area,classify,component,name){
     // A test this milestone creates is absent from the checkpoint; it is a
     // target-owned fixture, not a missing borrowed oracle.
     const bytes=tree.files[path]?.[1];
-    const present=bytes && Number.isInteger(bytes[0])?tracked(tree,path):null;
+    let present=null;
+    if(bytes && Number.isInteger(bytes[0])){
+      const index=tree.files[path]?.[0];
+      const trackedIndex=Array.isArray(index) && index.length===1 && /^100(?:644|755) [a-f0-9]{40,64} 0$/.test(index[0]);
+      // A file this milestone creates is not in the git index yet; its bytes
+      // are the candidate pin and the executed run proves them.
+      present=trackedIndex?tracked(tree,path):(step.scope.includes(path)?bytes:null);
+    }
     if(!present && !step.scope.includes(path))
       refuse('expected an existing tracked regular file: '+path);
     fixtures.push({path,file:present,mutable:!!pytest && step.scope.includes(path)});
