@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.71] - 2026-12-07
+
+- A task still bound to a withdrawn campaign grant is unbound before any policy comparison: its `catalogRevision`/`catalogSelection` and the bound `campaignGrant`, `campaignBindings` and `campaignCatalog` checks are removed. The current grant is then applied without "Bound campaign catalog selection changed".
+- The same unbind runs when the automation retires a stale grant, so a task cannot outlive the grant it selected.
+
 ## [4.6.70] - 2026-12-07
 
 - A check bound under an older grant never suppresses its own fresh proposal; `alreadyCovered` ignores `campaignCatalog` entries.

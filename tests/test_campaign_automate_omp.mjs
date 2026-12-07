@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {read} from '../plugins/deadlion/omp/evidence.mjs';
 import test from 'node:test';
 import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
+import { unbindWithdrawnGrant } from '../plugins/deadlion/omp/campaign-automation.mjs';
 import { launchProposal } from '../plugins/deadlion/omp/campaign-bootstrap.mjs';
 
 const step = (id, verify, scope = ['src/lib.py']) => ({id, verify, scope, test:'Assert the public response.', checks:[]});
@@ -103,4 +108,21 @@ test('a refused whole pipeline cannot block an independent scoped bootstrap',()=
   assert.deepEqual(p.suites[0].milestones,['T4']);
   assert.match(p.refusals.T5.join(' '),/npm test/);
   assert.match(p.refusals.T6.join(' '),/deploy.sh/);
+});
+
+test('a withdrawn grant unbinds the task before any policy comparison', async t => {
+  const directory=await mkdtemp(join(tmpdir(),'dl-unbind-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const task={directory,id:'bound',catalogRevision:'old-grant',catalogSelection:'old-selection',
+    policy:{checks:[{name:'old T98',campaignCatalog:true}],campaignGrant:'old-grant',campaignBindings:'old-binding',tests:['test']}};
+  assert.equal(await unbindWithdrawnGrant(task,{checkCatalog:{challenge:'new-grant'}}),true);
+  assert.equal(task.catalogRevision,undefined);assert.equal(task.catalogSelection,undefined);
+  assert.equal(task.policy.campaignGrant,undefined);assert.equal(task.policy.campaignBindings,undefined);
+  assert.deepEqual(task.policy.checks,[]);assert.deepEqual(task.policy.tests,['test']);
+  const saved=await read(join(directory,'task.json'));
+  assert.equal(saved.catalogRevision,undefined);assert.deepEqual(saved.policy.checks,[]);
+  task.catalogRevision='current';task.catalogSelection='selection';
+  assert.equal(await unbindWithdrawnGrant(task,{checkCatalog:{challenge:'current'}}),false);
+  assert.equal(task.catalogRevision,'current');
+  assert.equal(await unbindWithdrawnGrant(task,{}),true);
+  assert.equal(task.catalogRevision,undefined);
 });

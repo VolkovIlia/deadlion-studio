@@ -1,5 +1,5 @@
 import { basename, join } from 'node:path';
-import { digest, read, snapshot, stateHome } from './evidence.mjs';
+import { digest, persist, read, snapshot, stateHome } from './evidence.mjs';
 import { activeOperation } from './operations.mjs';
 import { attachCatalogGrant, backfillGrantLineage, bindCatalogInvariant, catalogRevision, prepareCatalogGrant, retireStaleGrant } from './campaign-check-catalog.mjs';
 import { pytestNodeFile } from './catalog-invariants.mjs';
@@ -20,6 +20,22 @@ export async function installStandingGrant(task, current, baseline, proposal, si
     {signal,refusals:proposal.refusals,invariantSuites:proposal.suites??invariantSuites(current,task.policy,baseline)});
   if (grant.revision.source !== current.checkpoint) throw new Error('Checkout changed while binding the campaign grant');
   attachCatalogGrant(current,grant);
+}
+
+// A task bound to a withdrawn grant cannot carry its selection into the new
+// one. Clear the stale binding before any projectGrant comparison.
+export async function unbindWithdrawnGrant(task,current){
+  if(!task?.catalogRevision)return false;
+  if(current.checkCatalog && task.catalogRevision===current.checkCatalog.challenge)return false;
+  delete task.catalogRevision;
+  delete task.catalogSelection;
+  if(task.policy){
+    delete task.policy.campaignGrant;
+    delete task.policy.campaignBindings;
+    task.policy={...task.policy,checks:(task.policy.checks??[]).filter(check=>check.campaignCatalog!==true)};
+  }
+  await persist(task);
+  return true;
 }
 
 function migrationOwner(ctx,current){
@@ -84,11 +100,15 @@ export async function automateCampaign(ctx, {approval, delegate = false, request
     const task = await grantTask(ctx, current, directory, active);
     if (activeOperation(task) || ['COMPLETE','PENDING'].includes(task.lastOperation?.status) && !task.lastOperation.collected)
       throw new Error('Collect the verification operation before delegating checks');
+    await unbindWithdrawnGrant(task,current);
     // A ready milestone whose declaration moved past the grant cannot be
     // selected by it. Retire the stale revision so the pinned policy rebuilds.
     if (backfillGrantLineage(current)) await saveDurable(state(directory), current);
     if (current.checkCatalog) {
-      if (retireStaleGrant(current)) await saveDurable(state(directory), current);
+      if (retireStaleGrant(current)) {
+        await saveDurable(state(directory), current);
+        await unbindWithdrawnGrant(task,current);
+      }
       else {
         if (delegate && current.revision===current.checkCatalog.revision.revision)
           return {campaign:current.id,revision:current.revision,status:'ALREADY DELEGATED',
