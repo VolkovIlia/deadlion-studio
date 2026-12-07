@@ -156,6 +156,23 @@ test('trial substitutions of a new module delete and recreate only the private c
     tests:[existing],newTests:[existing],production:[]});
 });
 
+test('a production file created by the milestone is absent in the baseline trial',async t=>{
+  const {task,cwd}=await setup(t,added), helper='helper.py', path=join(cwd,helper);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(join(cwd,added),newModule);
+  await writeFile(path,'VALUE = 1\n');
+  const current=await snapshot(cwd);
+  const spec={task,python:task.tools.approvedCommands.find(c=>c.command==='python3').path,
+    options:()=>({cwd}),current,directory:task.directory,checkpoint:task.baselineHash,
+    tests:[added],newTests:[added],production:['replies.py',helper]};
+  await withPytestTrials(spec,async({before,after,run})=>{
+    assert.equal(before.get(helper),null);
+    assert.equal(after.get(helper).toString(),'VALUE = 1\n');
+    const candidate=await run('candidate',[added]);
+    assert.equal(candidate.code,0,candidate.stderr);
+  });
+});
+
 test('a prerequisite test-new checkpoint supplies an unchanged explicit pytest selector to every trial and final replay',async t=>{
   const {task,ctx,cwd}=await setup(t,existing,true);
   const path=join(cwd,witness), node=witness+'::test_witness';

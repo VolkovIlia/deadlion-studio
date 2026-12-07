@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.73] - 2026-12-07
+
+- A production file created by the milestone and absent from the checkpoint is frozen as absence in the baseline trial. The baseline workspace removes it, the candidate writes the new bytes, and the differential proof stays real. A test module still needs an explicit `newTests` declaration, so it cannot be smuggled in as production.
+
 ## [4.6.72] - 2026-12-07
 
 - The verify path normalizes the controller's cached task against the campaign grant on disk before `fullCheck`: a `catalogRevision` that no longer matches the current grant (or has no grant) is cleared together with its selection and bound `campaignCatalog` policy checks, and the task is persisted. Resume can no longer fail on an in-memory binding that the disk already dropped.

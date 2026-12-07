@@ -69,11 +69,16 @@ async function inputs(frozen,{current,newTests,production},work,paths){
   const before=new Map(), after=new Map();
   const allowed=new Set(Array.isArray(newTests)?newTests:[]);
   for(const path of production)allowed.delete(path);
+  const testPath=path=>/(?:^|\/)tests?\//.test(path) || /(?:^|\/)[^/]*test[^/]*\.py$/.test(path);
   for(const path of paths){
     const old=frozen.tree.files[path]?.[1], next=current.files[path]?.[1];
     if(!scopeList([path]) || path==='.' || !regular(next))
       throw new Error('Regression proof requires a regular candidate file: '+path);
-    if(allowed.has(path) && !Object.hasOwn(frozen.tree.files,path)){
+    // A production file this milestone creates has no checkpoint bytes: its
+    // honest baseline state is absence. Test modules still need an explicit
+    // newTests declaration so a test cannot be smuggled in as production.
+    const createdProduction=production.includes(path) && !testPath(path);
+    if(!Object.hasOwn(frozen.tree.files,path) && (allowed.has(path) || createdProduction)){
       before.set(path,null);
     }else{
       if(!regular(old) || old[0]!==next[0] || !frozen.blobs.has(old[1]))
