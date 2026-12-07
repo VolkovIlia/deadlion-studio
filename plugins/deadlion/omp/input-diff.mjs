@@ -50,6 +50,22 @@ export function inputDifferences(before = {}, after = {}) {
 }
 
 /** Newly installed approved executables may be reviewed; existing oracle bytes never are. */
+export function analyzerOnlyChange(before = {}, after = {}) {
+  const old = pinnedInputs(before).tools ?? {};
+  const next = pinnedInputs(after).tools ?? {};
+  const changed = changedKeys(old, next);
+  const approved = new Set((after.approvedCommands ?? before.approvedCommands ?? []).map(row => row.path));
+  const configs = new Set([...(before.configs ?? []), ...(after.configs ?? [])]);
+  const paths = new Set(changed.flatMap(name => [old[name]?.path, next[name]?.path]).filter(Boolean));
+  const inputs = changedKeys(before.inputs, after.inputs);
+  return {
+    changed,
+    analyzerOnly: changed.length > 0 && before.core === after.core &&
+      changed.every(name => name !== "python3" && !approved.has(old[name]?.path) && !approved.has(next[name]?.path)) &&
+      inputs.every(path => configs.has(path) || paths.has(path)),
+  };
+}
+
 export function protectedInputChanges(before = {}, after = {}, changed = []) {
   const old = new Set(before.protected ?? []);
   const next = new Set(after.protected ?? []);

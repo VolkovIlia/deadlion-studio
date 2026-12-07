@@ -18,7 +18,7 @@ import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
-import { declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
+import { analyzerOnlyChange, declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
@@ -831,7 +831,11 @@ export async function verifyToolInputs(task, options) {
       .filter(name => !appeared.includes(name));
     const sameTools = stable.every(name => Object.hasOwn(beforeTools, name) && Object.hasOwn(afterTools, name) &&
       JSON.stringify(beforeTools[name]) === JSON.stringify(afterTools[name]));
-    const benign = changedInputs.every(path => configs.has(path)) && sameTools;
+    const analyzer = analyzerOnlyChange(task.tools, tools);
+    // An analyzer identity is not an oracle. A changed linter/language server is
+    // re-pinned in place and the checks rerun; the fresh receipt is the evidence.
+    const analyzerOnly = analyzer.analyzerOnly && protectedInputs.length === 0;
+    const benign = changedInputs.every(path => configs.has(path)) && sameTools || analyzerOnly;
     if (tools.core !== task.tools.core || !benign) {
       if (task.state !== "AWAITING_APPROVAL" && task.state !== "AWAITING_RESTART" &&
           await adoptCampaignPython(task, tools, options)) return tools;
@@ -847,10 +851,16 @@ export async function verifyToolInputs(task, options) {
       differences,
       changedInputs,
       cause: appeared.length ? "newly available analyzer: " + appeared.join(", ") :
+        analyzerOnly ? "analyzer identity re-pinned automatically: " + analyzer.changed.join(", ") :
         "verifier toolchain or LSP configuration repair",
       baselineHash: task.baselineHash,
     }];
     task.tools = { ...tools, integration: task.tools.integration };
+    if (analyzerOnly && (task.state === "AWAITING_APPROVAL" || task.state === "AWAITING_RESTART")) {
+      task.state = "IMPLEMENTATION";
+      delete task.last;
+      delete task.blocker;
+    }
     for (const item of Object.values(task.semantic ?? {})) {
       if (item.status === "FAIL") item.required = true;
       delete item.sourceHash;

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.66] - 2026-12-07
+
+- A changed analyzer identity (ruff, semgrep, a language server) is re-pinned automatically and the checks rerun. No native consent question is raised; the fresh gate is the evidence. Protected inputs, approved commands, the verifier core and policy files still pause.
+- The requalification action uses the same analyzer-only rule, so a stale analyzer refusal no longer requires an operator answer.
+- The workflow skill treats a newer host runtime mismatch as a planned compatibility milestone (`replan`) instead of recreating an older interpreter or downgrading dependencies.
+
 ## [4.6.65] - 2026-12-07
 
 - A base campaign policy never contains `campaignGrant` or `campaignBindings`, even when a stale pair was left after a rebase or delegation. The origin-policy fallback and the live-attempt rebase strip them too, so the policy digest cannot stop matching the catalog revision.

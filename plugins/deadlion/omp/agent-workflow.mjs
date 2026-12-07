@@ -1,5 +1,6 @@
 import {join} from 'node:path';
-import {changes,digest,openTask,persist,read,save,snapshot,stateHome} from './evidence.mjs';
+import {changes,digest,inventory,openTask,persist,read,save,snapshot,stateHome} from './evidence.mjs';
+import {analyzerOnlyChange,protectedInputChanges} from './input-diff.mjs';
 import {authorizeSetup,discover,projectPolicy} from './setup.mjs';
 import {exhausted,executionSnapshot} from './execution.mjs';
 import {activeOperation} from './operations.mjs';
@@ -146,7 +147,14 @@ export async function reviewTools(controller,ctx,task,signal){
   };
   await guard();
   const reason=failure.reason?.split('. Run /deadlion requalify ')[0];
-  if(!await consent(ctx,`Use these changed verifier inputs for ${task.id}? The existing refusal is retained.\n${reason}`,signal))
+  const observed=await inventory(task.root,task.policy,{signal});
+  const changedInputs=[...new Set([...Object.keys(task.tools.inputs??{}),...Object.keys(observed.inputs??{})])]
+    .filter(path=>JSON.stringify(task.tools.inputs?.[path])!==JSON.stringify(observed.inputs?.[path]));
+  // A changed linter or language server is a tool identity, not an oracle.
+  // Re-pin it and rerun; only protected/oracle/policy changes need the native question.
+  const analyzerOnly=!protectedInputChanges(task.tools,observed,changedInputs).length &&
+    analyzerOnlyChange(task.tools,observed).analyzerOnly;
+  if(!analyzerOnly && !await consent(ctx,`Use these changed verifier inputs for ${task.id}? The existing refusal is retained.\n${reason}`,signal))
     return negative('Existing verifier pins retained. No verification result was accepted.');
   const apply=()=>requalify(controller,task,key,wait.requalification,guard);
   const note=task.refactor ? await withCampaignLock(task.refactor.directory,apply) : await apply();

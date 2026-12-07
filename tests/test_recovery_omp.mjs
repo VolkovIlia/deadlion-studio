@@ -92,6 +92,22 @@ test("a newly installed analyzer adds capability without requalification", async
   assert.equal(task.baselineHash, baseline);
 });
 
+test("a changed analyzer identity is re-pinned without requalification", async t => {
+  const ctx = await structuralFixture(t);
+  const task = await openTask(ctx, "Refactor module.");
+  await verifyToolInputs(task, {});
+  const name = Object.keys(task.tools.tools ?? {}).find(tool => tool !== "omp" && tool !== "python3" &&
+    task.tools.tools[tool].status !== "unavailable");
+  assert.ok(name, "the fixture exposes an installed analyzer");
+  const current = task.tools.tools[name];
+  task.tools = { ...task.tools, tools: { ...task.tools.tools,
+    [name]: { ...current, identity: [...(current.identity ?? []), 99] } } };
+  const baseline = task.baselineHash;
+  await verifyToolInputs(task, {});
+  assert.equal(task.inputRevisions.at(-1).cause, "analyzer identity re-pinned automatically: " + name);
+  assert.equal(task.baselineHash, baseline);
+});
+
 test("a verifier core change still requires operator requalification", async t => {
   const ctx = await structuralFixture(t);
   const task = await openTask(ctx, "Refactor module.");
