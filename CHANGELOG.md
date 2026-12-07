@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.81] - 2026-12-07
+
+- An interface approval remains valid across a policy-preserving grant rebase: when its recorded grant differs from the current one, the witness is re-derived under the current grant and compared by selector, component and fixture paths; catalog index and executable pins are re-pinned from the current grant instead of rejecting the approval. The approval is no longer silently dropped.
+- `catalog.missing` reasons are returned and printed separately by the preflight text, so a dropped interface witness is visible instead of being masked by the component-scope line.
+
 ## [4.6.80] - 2026-12-07
 
 - An interface witness may name a pytest fixture that this milestone creates: the fixture is approved as absence when its path is in the milestone scope, and the later projection accepts the created file. Its bytes are proven by the actual run; borrowed or out-of-scope fixtures still require a tracked checkpoint file.

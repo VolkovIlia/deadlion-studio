@@ -106,18 +106,24 @@ async function planPreflight(task, steps, candidates, results, tree, signal, cat
   }
   const classify=areaClassifier(Object.keys(tree.files));
   const oracles=await contracts(task,tree.files,signal);
-  const eligible=[], gaps=new Map();
+  const eligible=[], gaps=new Map(), catalogMissing=[];
   for (const step of candidates) {
     signal?.throwIfAborted();
     const additions=catalog?.checks.filter(check=>catalogApplies(check,step));
     const scoped=additions?.length ? {...task,policy:{...task.policy,checks:[...task.policy.checks??[],...additions]}} : task;
     const needs=await stageNeeds(scoped,steps,step,results,tree.files,classify,oracles,signal);
     for(const {entry,reason,step:id} of catalog?.missing??[])
-      if(id ? id===step.id : catalogApplies(entry,step))needs.set(`${step.id} → ${entry.scope.join(', ')} → ${reason}`,'requirement');
+      if(id ? id===step.id : catalogApplies(entry,step)) {
+        const message=`${step.id} → ${entry.scope.join(', ')} → ${reason}`;
+        catalogMissing.push(message);
+        needs.set(message,'requirement');
+      }
     if (!needs.size) eligible.push(step);
     for (const [message, kind] of needs) gaps.set(message,kind);
   }
-  return preflightResult(eligible,gaps,catalog);
+  const result=preflightResult(eligible,gaps,catalog);
+  if(catalogMissing.length) result.catalogMissing=[...new Set(catalogMissing)];
+  return result;
 }
 
 function preflightResult(eligible,gaps,catalog) {
@@ -129,8 +135,9 @@ function preflightResult(eligible,gaps,catalog) {
   return {eligible,missing:[...gaps.keys()],action,...(obligations.length && {obligations})};
 }
 
-export function preflightText({missing,action}) {
-  return ['Mission preflight · WAITING · NOT VERIFIED',...missing,'Next: '+action].join('\n');
+export function preflightText({missing,action,catalogMissing=[]}) {
+  const rows=[...missing,...catalogMissing.filter(row=>!missing.includes(row))];
+  return ['Mission preflight · WAITING · NOT VERIFIED',...rows,'Next: '+action].join('\n');
 }
 
 export async function campaignPreflight(current,directory,candidates,tree,signal,inputs) {

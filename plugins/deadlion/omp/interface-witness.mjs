@@ -238,17 +238,36 @@ function approvedMember(actual,expected){
   });
 }
 
+function rebasedMember(actual,expected){
+  // A grant rebase can change catalog positions and executable pins while the
+  // reviewed component selector and fixture paths stay the same.
+  if(actual.name!==expected.name || actual.component!==expected.component ||
+      actual.executionName!==expected.executionName || actual.fixtures.length!==expected.fixtures.length)return false;
+  return actual.fixtures.every(({path,file,mutable},i)=>{
+    const pin=expected.fixtures[i];
+    if(pin.path!==path || pin.mutable!==mutable)return false;
+    if(mutable){
+      if(pin.file===null)return true;
+      return file!==null && pin.file[0]===file[0];
+    }
+    return pin.file?.[0]===file?.[0] && pin.file?.[1]===file?.[1];
+  });
+}
+
 export async function witnessProjections(current,steps,tree){
   const approvals=records(current), selected=new Map(steps.map(s=>[s.id,s])), projections=[];
   if(!approvals.length)return projections;
-  const grant=authority(current);
+  const grant=authority(current), currentChallenge=current.checkCatalog?.challenge;
   for(const {revision:r,challenge} of approvals){
     if(!selected.has(r.milestone))continue;
     if(!same(current.steps[r.milestone],selected.get(r.milestone)))refuse('selected milestone declaration changed');
     const rows=await derive(current,tree,grant,r);
-    if(rows.length!==r.members.length || rows.some((row,i)=>!approvedMember(row.member,r.members[i])))refuse('approved fixture, selector or component changed');
+    const rebased=r.grant!==currentChallenge;
+    if(rows.length!==r.members.length ||
+        rows.some((row,i)=>!(rebased?rebasedMember:approvedMember)(row.member,r.members[i])))
+      refuse('approved fixture, selector or component changed');
     for(const [i,{projection}] of rows.entries())
-      projections.push({...projection,challenge,fixturePins:r.members[i].fixtures});
+      projections.push({...projection,challenge,fixturePins:rebased?rows[i].member.fixtures:r.members[i].fixtures});
   }
   return projections;
 }

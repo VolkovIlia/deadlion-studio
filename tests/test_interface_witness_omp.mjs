@@ -184,3 +184,14 @@ test('a target-owned new witness test is approved as absence and accepted when c
   assert.equal(rows.length,2);
   assert.deepEqual(rows[0].fixturePins,[{path:producer,file:null,mutable:true}]);
 });
+
+test('an approval survives a grant rebase with different catalog positions',async t=>{
+  const f=await fixture(t);await approve(f);
+  const old=f.current.checkCatalog;
+  const revision=structuredClone(old.revision);
+  revision.catalog=[...revision.catalog].reverse();revision.pins=[...revision.pins].reverse();
+  f.current.checkCatalog={revision,challenge:hash(revision)};
+  f.current.grantLineage=[old.challenge];
+  const rows=await select(f);
+  assert.equal(rows.length,2);
+});
