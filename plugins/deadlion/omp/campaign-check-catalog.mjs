@@ -161,7 +161,7 @@ async function originalAuthority(task,current,policy,observed){
   if(origin.root!==current.root || origin.baselineHash!==current.baseline || hash(baseline)!==current.baseline ||
       global.source!==current.baseline || !task.refactor && task.directory!==origin.directory)
     throw new Error('Original campaign baseline changed');
-  const approved=current.artifactPolicy?.revisions.at(-1)?.after??origin.policy;
+  const approved=current.artifactPolicy?.revisions.at(-1)?.after??baseCampaignPolicy(origin);
   if(!same(policy,approved) || task.policyHash!==origin.policyHash)throw new Error('Catalog approval requires the pinned campaign policy');
   for(const path of origin.tools.protected??[])
     if(!same(origin.tools.inputs[path],observed.inputs[path]))throw new Error('Original protected verification input changed: '+path);
@@ -392,8 +392,10 @@ export async function delegatedInvariantStages(current,steps,tree) {
 }
 
 export function baseCampaignPolicy(task,policy=task.policy){
-  if(!task.catalogRevision)return policy;
+  // A policy never owns a grant in its base form. A stale pair left after a
+  // rebase or delegation must not change the policy digest.
   const {campaignGrant,campaignBindings,...rest}=policy;
+  if(!task.catalogRevision)return rest;
   const base=(rest.checks??[]).filter(c=>!c.campaignCatalog);
   if(base.length||task.catalogHadChecks)return {...rest,checks:base};
   delete rest.checks;

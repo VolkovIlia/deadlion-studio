@@ -519,6 +519,10 @@ test('the owning session may rebase a live attempt onto a revised plan without l
   const f = await campaign(t);
   const active = await read(reservation(f.directory));
   assert.equal(active.id, 'T1');
+  const boundTask = await read(join(f.attempt.directory, 'task.json'));
+  boundTask.policy.campaignGrant = 'stale-grant';
+  boundTask.policy.campaignBindings = 'stale-bindings';
+  await save(join(f.attempt.directory, 'task.json'), boundTask);
   const revised = f.plan.replace('Verify: Check its heading', 'Verify: Read the approved note');
   await writeFile(join(f.cwd, 'T1.md'), '# T1\ncandidate bytes\n');
   await writeFile(join(f.cwd, 'plan.md'), revised);
@@ -541,6 +545,8 @@ test('the owning session may rebase a live attempt onto a revised plan without l
   assert.equal(checkout.files['T1.md'][1][1], digest(Buffer.from('# T1\ncandidate bytes\n')));
   assert.notEqual(current.checkpoint, digest(JSON.stringify(checkout)));
   const task = await read(join(f.attempt.directory, 'task.json'));
+  assert.equal(task.policy.campaignGrant, undefined);
+  assert.equal(task.policy.campaignBindings, undefined);
   assert.equal(task.baselineHash, current.checkpoint);
   assert.equal(task.refactor.step.verify, 'Read the approved note');
   assert.equal(task.refactor.planHash, current.planHash);

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.65] - 2026-12-07
+
+- A base campaign policy never contains `campaignGrant` or `campaignBindings`, even when a stale pair was left after a rebase or delegation. The origin-policy fallback and the live-attempt rebase strip them too, so the policy digest cannot stop matching the catalog revision.
+
 ## [4.6.64] - 2026-12-07
 
 - A workflow YAML declared by the milestone can be frozen in a differential pytest trial, alongside source files, shell scripts, Dockerfile and contract YAML.

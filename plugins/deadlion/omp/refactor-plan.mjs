@@ -159,7 +159,8 @@ export async function revisePlan(workspace, value, ctx = workspace.ctx) {
       if (bundle) await save(bundlePath, { ...bundle, checkpoint: next.checkpoint, tree: nextTree });
       delete task.catalogRevision;
       delete task.catalogSelection;
-      task.policy = { ...task.policy, checks: (task.policy.checks ?? []).filter(check => !check.campaignCatalog) };
+      const { campaignGrant, campaignBindings, ...policyBase } = task.policy;
+      task.policy = { ...policyBase, checks: (policyBase.checks ?? []).filter(check => !check.campaignCatalog) };
       delete task.last;
       delete task.fullGate;
       delete task.baselineReceipt;

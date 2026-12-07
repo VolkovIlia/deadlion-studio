@@ -13,7 +13,7 @@ import {campaignPreflight} from '../plugins/deadlion/omp/mission-preflight.mjs';
 import {verifyConstraints} from '../plugins/deadlion/omp/refactor-constraints.mjs';
 import {adoptTechnicalPlan} from '../plugins/deadlion/omp/refactor-plan.mjs';
 import {recoveryDecision} from '../plugins/deadlion/omp/recovery.mjs';
-import {catalogForSteps} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
+import {baseCampaignPolicy,catalogForSteps} from '../plugins/deadlion/omp/campaign-check-catalog.mjs';
 import {authorizeCampaignRun,classifyCampaign,retryDeferredMilestone} from '../plugins/deadlion/omp/campaign-replay.mjs';
 import {host} from './campaign-replay-fixture.mjs';
 import {packageInstallation,testPackages} from './python-probe-fixture.mjs';
@@ -462,4 +462,11 @@ test('a revised declaration retires its stale grant and the pinned policy rebuil
   assert.equal(restored.checkCatalog.revision.revision,restored.revision);
   assert.deepEqual(restored.checkCatalog.bindings,[binding]);
   assert.equal(restored.checkCatalog.bindingHash,digest(JSON.stringify([binding])));
+});
+
+test('a stale campaign grant never changes the base policy digest',()=>{
+  const task={policy:{checks:[],campaignGrant:'stale',campaignBindings:'stale'}};
+  assert.deepEqual(baseCampaignPolicy(task),{checks:[]});
+  const catalogued={catalogRevision:'grant',policy:{checks:[{name:'x',campaignCatalog:true}],campaignGrant:'g',campaignBindings:'b'}};
+  assert.deepEqual(baseCampaignPolicy(catalogued),{});
 });
