@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.68] - 2026-12-07
+
+- A scoped pytest check now executes with an explicit `-o addopts=` reset when the pinned command is `python -m pytest` and no reset is present. The pinned argv, grant identity and inherited checks stay unchanged; the receipt records the executed argv under `coverage.executedArgv`. A duplicate `-q` from pytest.ini can no longer hide the summary, and the differential trial capsule gets the same reset.
+- A single `. SLOC` failure authorizes the recorded growth even when other rows are `INCONCLUSIVE` (for example shell functions without line data); per-file, function and dependency failures still deny it.
+
 ## [4.6.67] - 2026-12-07
 
 - The native requalification review now authorizes the verifier inputs observed at review time. An updated plugin or environment no longer turns the challenge from an older refusal into a false "stale" rejection; `requalify` receives the fresh digest and the native answer still guards the operation.

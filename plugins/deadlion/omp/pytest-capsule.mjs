@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execute } from './process.mjs';
+import { scopedPytestArgs } from './plan-check-proposal.mjs';
 import { pythonRuntime } from './pytest-runtime.mjs';
 
 const MAX_MS = 120_000;
@@ -91,6 +92,7 @@ async function readReport(handle) {
 // never a live checkout. The optional socket capability comes only from the controller.
 export async function runPytestCapsule({ root, python, args, options = {}, services, codegenPython, serialNode }) {
   if (!isAbsolute(root)) throw new Error('Expected an absolute frozen root');
+  args = scopedPytestArgs(args);
   const timeout = Math.min(options.timeout ?? MAX_MS, MAX_MS);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('analysis budget exhausted');
   const scratch = await mkdtemp(join(options.scratch?.directory ?? tmpdir(), 'deadlion-pytest-'));

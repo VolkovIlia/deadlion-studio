@@ -7,6 +7,7 @@ import test from 'node:test';
 import {openTask,read,save} from '../plugins/deadlion/omp/evidence.mjs';
 import {verify} from '../plugins/deadlion/omp/gate.mjs';
 import {ratchet,activeRefactor,bindMilestone,completeMilestone,finalRefactorTask,startRefactor} from '../plugins/deadlion/omp/refactor.mjs';
+import {authorizedSlocGrowth} from '../plugins/deadlion/omp/refactor-metrics.mjs';
 import {activateMilestone} from '../plugins/deadlion/omp/refactor-state.mjs';
 
 const code=n=>`module.exports = function legacy(value) {\n${'  value += 0;\n'.repeat(n)}  return value;\n};\n`;
@@ -31,6 +32,15 @@ async function setup(t){
   return {ctx,task,file,original:await readFile(file)};
 }
 const row=async result=>(await read(result.receipt)).checks.find(c=>c.name==='structural ratchet');
+
+test('only a sole SLOC failure authorizes growth despite inconclusive rows',()=>{
+  const digest='d'.repeat(64);
+  const task={ratchetAuthorization:digest};
+  const sloc={name:'. SLOC',status:'FAIL',baseline:100,value:108};
+  assert.equal(authorizedSlocGrowth(task,[{name:'shell',status:'INCONCLUSIVE'},sloc],digest),true);
+  assert.equal(authorizedSlocGrowth(task,[sloc,{name:'a.js',status:'FAIL'}],digest),false);
+  assert.equal(authorizedSlocGrowth(task,[{name:'shell',status:'INCONCLUSIVE'},sloc],'e'.repeat(64)),false);
+});
 
 test('an unknown original function measurement is not zero debt or a passing comparison',()=>{
   const before={files:{'a.js':{issue:'Lizard unavailable',functions:[],lines:1}},projects:{},maxFunction:50,maxFile:500};

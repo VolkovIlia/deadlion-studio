@@ -62,21 +62,22 @@ export async function structuralCheck(original, task, paths, options, tree) {
   if (detail) violations.unshift({name:"checkpoint function measurements",reason:detail,status:"INCONCLUSIVE"});
   const ratchetDigest = digest(JSON.stringify({violations, sloc: measured.sloc}));
   // Only a project-total SLOC rise may be authorized; per-file, function and
-  // dependency regressions keep their original verdict.
-  const authorized = violations.length > 0 && task.ratchetAuthorization === ratchetDigest &&
-    violations.every(v => v.name === ". SLOC" && v.status === "FAIL");
+  // dependency regressions keep their original verdict. INCONCLUSIVE rows (for
+  // example shell functions without line data) do not deny the authorization.
+  const failing = violations.filter(v => v.status === "FAIL");
+  const authorized = authorizedSlocGrowth(task, violations, ratchetDigest);
   const status = authorized ? "INCONCLUSIVE" :
     violations.some(v=>v.status==="FAIL") ? "FAIL" : violations.length ? "INCONCLUSIVE" : "PASS";
   const functions = Object.fromEntries(paths.filter(p=>original.files[p] || measured.files[p])
     .map(p=>[p,{before:functionSummary(recovered.before.files[p]),after:functionSummary(measured.files[p])}]));
   return {name:"structural ratchet",status,
-    reason: authorized ? "structural ratchet: SLOC growth authorized " + violations[0].baseline + " → " + measured.sloc +
+    reason: authorized ? "structural ratchet: SLOC growth authorized " + failing[0].baseline + " → " + measured.sloc +
       " (ratchet " + ratchetDigest + ")" :
       violations.slice(0,5).map(v=>v.name+" "+(v.reason ?? v.baseline+" → "+v.value)).join(", ") +
       (violations.length ? " (ratchet " + ratchetDigest + ")" : ""),
     data:{violations,sloc:measured.sloc,projects:measured.projects,functions,lizardVersion:measured.lizardVersion,
       ratchet:ratchetDigest,
-      ...(authorized && {growthAuthorized: measured.sloc - violations[0].baseline}),
+      ...(authorized && {growthAuthorized: measured.sloc - failing[0].baseline}),
       recoveredBaseline:recovered.recoveredBaseline,measuredFiles:paths.filter(p=>measured.files[p] && !measured.files[p].issue)}};
 }
 
@@ -84,6 +85,12 @@ function ensureStructuralBudget(task, signal, now = Date.now()) {
   if (signal?.aborted) throw new Error("CANCELLED");
   const reason = exhausted(task, now);
   if (reason) throw new Error(reason);
+}
+
+export function authorizedSlocGrowth(task, violations, ratchetDigest) {
+  const failing = violations.filter(v => v.status === "FAIL");
+  return failing.length === 1 && failing[0].name === ". SLOC" &&
+    task.ratchetAuthorization === ratchetDigest;
 }
 
 function structuralOptions(task, signal, now = Date.now()) {

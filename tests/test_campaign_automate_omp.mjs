@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planCheckProposal, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
+import { planCheckProposal, scopedPytestArgv, standingPlanChecks } from '../plugins/deadlion/omp/plan-check-proposal.mjs';
 import { launchProposal } from '../plugins/deadlion/omp/campaign-bootstrap.mjs';
 
 const step = (id, verify, scope = ['src/lib.py']) => ({id, verify, scope, test:'Assert the public response.', checks:[]});
@@ -32,6 +32,14 @@ for (const verify of ['bash -c "echo ok"', 'python -m pytest -q ../outside.py',
     assert.deepEqual(proposal.catalog, []);
     assert.ok(proposal.unsupported[0].includes('T2'));
   });
+
+test('the executed scoped pytest command resets repository addopts exactly once', () => {
+  const argv = ['python','-m','pytest','-n0','-q','tests/test_api.py'];
+  const once = scopedPytestArgv(argv);
+  assert.deepEqual(once, ['python','-m','pytest','-o','addopts=','-n0','-q','tests/test_api.py']);
+  assert.deepEqual(scopedPytestArgv(once), once);
+  assert.deepEqual(scopedPytestArgv(['node','--test','x.js']), ['node','--test','x.js']);
+});
 
 test('standing consent binds the external policy, exact checkout, plan and script argv', () => {
   const spec = {path:'plan.md', steps:steps(step('T2','python scripts/check.py enforce'))};

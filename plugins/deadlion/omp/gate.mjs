@@ -19,6 +19,7 @@ import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
 import { analyzerOnlyChange, declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
+import { scopedPytestArgv } from "./plan-check-proposal.mjs";
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
@@ -667,10 +668,13 @@ export function bindTestEvidence(check, step, task) {
     passedNames:[...revision.original.nodes,...revision.green.nodes]} : testResult(step.argv, check.data.stdout + "\n" + check.data.stderr,
     count));
   delete check.execution; // Persist structured counts once, under coverage.execution.
-  if (step.type === "invariant") return bindInvariantEvidence(check, step, stats);
-  if (step.expectedSkipped) return bindExpectedSkipped(check, step, stats);
-  if (step.verifiesSkipped) return bindIgnoredAudit(check, step, stats);
-  bindFunctionalEvidence(check, step, stats, task);
+  if (step.type === "invariant") bindInvariantEvidence(check, step, stats);
+  else if (step.expectedSkipped) bindExpectedSkipped(check, step, stats);
+  else if (step.verifiesSkipped) bindIgnoredAudit(check, step, stats);
+  else bindFunctionalEvidence(check, step, stats, task);
+  // The pinned argv proves identity; the executed argv records the exact
+  // scoped command (which may add the addopts reset) without widening it.
+  if (check.executedArgv && check.coverage) check.coverage.executedArgv = check.executedArgv;
 }
 
 export function bindInvariantEvidence(check, step, stats) {
@@ -730,6 +734,7 @@ function bindComposedPolicyTests(policy, checks, composed) {
 
 async function record(checks, options, name, argv, json, env = process.env, cwd) {
   const execution = options();
+  argv = scopedPytestArgv(argv);
   let result;
   try { result = await execute(argv, { ...execution, env, cwd: cwd ?? execution.cwd }); }
   catch (error) {
@@ -743,6 +748,7 @@ async function record(checks, options, name, argv, json, env = process.env, cwd)
   }
   const check = commandEvidence(name, result, json);
   check.executed = true;
+  check.executedArgv = argv;
   checks.push(check);
   return check.status;
 }

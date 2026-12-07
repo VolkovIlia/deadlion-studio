@@ -106,6 +106,21 @@ export function planCheckProposal(steps, policy) {
 export const offlinePytest = argv => /^python(?:3(?:\.\d+)?)?$/.test(basename(argv[0])) &&
   argv[1] === '-m' && argv[2] === 'pytest';
 
+// A scoped check does not inherit the repository pytest.ini addopts: a duplicate
+// -q suppresses the summary the parser must read, and -n auto is not part of the
+// requested scope. The check identity stays the pinned argv; only the actual
+// command and its receipt carry the explicit reset.
+export function scopedPytestArgv(argv) {
+  if (!offlinePytest(argv)) return argv;
+  if (argv.includes('-o') && argv[argv.indexOf('-o') + 1] === 'addopts=') return argv;
+  return [...argv.slice(0, 3), '-o', 'addopts=', ...argv.slice(3)];
+}
+
+export function scopedPytestArgs(args) {
+  if (args.includes('-o') && args[args.indexOf('-o') + 1] === 'addopts=') return args;
+  return ['-o', 'addopts=', ...args];
+}
+
 // External standing consent is checkout/plan specific. Pytest goes through
 // the offline capsule; new host commands require their exact argv in the grant.
 export function standingPlanChecks(task, spec) {
