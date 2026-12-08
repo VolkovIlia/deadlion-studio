@@ -276,3 +276,22 @@ test('a named top-level rewrite is accepted only with a new definition and an id
   assert.throws(()=>run(base,'@pytest.fixture\ndef test_a():\n    return 1\n\ndef test_b():\n    assert True\n'),
     /add new test definitions/);
 });
+
+test('final evidence freshly passes every historical node without a historical red rerun',async()=>{
+  const {finalEvidence}=await import('../plugins/deadlion/omp/pytest-revision.mjs');
+  const node='tests/test_a.py::test_old', next='tests/test_a.py::test_new';
+  const row=definition=>({definition,phases:{setup:'passed',call:'passed',teardown:'passed'}});
+  const result={code:0,stdout:'',stderr:'',pytestReport:{version:1,exit:0,items:{[node]:row(node),[next]:row(next)},deselected:[]}};
+  const prior={added:[node],red:{nodes:[node]},green:{nodes:[node]},original:{nodes:[]}};
+  const step={argv:['python3','-m','pytest','tests/test_a.py']};
+  assert.equal(finalEvidence(result,step,prior).status,'PASS');
+  delete result.pytestReport.items[node];
+  assert.equal(finalEvidence(result,step,prior).status,'NOT VERIFIED');
+});
+
+test('final oracle permits formatting and append-only tests but not weakened assertions',async()=>{
+  const {preserveFinalOracle}=await import('../plugins/deadlion/omp/pytest-revision.mjs');
+  const before=Buffer.from('def test_old():\n    assert 1 == 1\n');
+  await preserveFinalOracle('tests/test_a.py',before,Buffer.from('def test_old():\n    assert 1==1\n\ndef test_new():\n    assert 2 == 2\n'));
+  await assert.rejects(preserveFinalOracle('tests/test_a.py',before,Buffer.from('def test_old():\n    assert True\n')));
+});

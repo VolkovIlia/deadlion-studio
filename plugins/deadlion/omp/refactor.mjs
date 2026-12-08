@@ -185,14 +185,36 @@ async function prepareFinal(ctx, { directory, root }, expected) {
 
 async function checkMilestoneReceipts(current,final) {
   const revisions = new Map();
-  for (const result of Object.values(current.results)) {
+  revisions.latest = new Map();
+  revisions.history = new Map();
+  revisions.executions = new Map();
+  for (const [id,result] of Object.entries(current.results)) {
     const evidence = await read(result.receipt);
     if (evidence.status !== "PASS" || evidence.task !== result.task || evidence.source !== result.source ||
         digest(JSON.stringify(evidence)) !== result.receiptHash)
       throw new Error("A milestone receipt changed");
+    if(final){
+      const scope=evidence.receiptScope;
+      if(evidence.stableInputs!==true || scope?.kind!=="CHANGED_SCOPE" || scope.mission!==current.id ||
+         scope.task!==result.task || scope.baselineHash!==evidence.baselineHash ||
+         JSON.stringify(evidence.paths)!==JSON.stringify(result.paths) || JSON.stringify(scope.changedPaths)!==JSON.stringify(result.paths))
+        throw new Error("Invalid accepted milestone scope: "+id);
+      const tree=await read(join(final.refactorFinal,"checkpoint-"+id+".json"));
+      if(tree.root!==current.root || digest(JSON.stringify(tree))!==result.source)throw new Error("Accepted checkpoint changed: "+id);
+      const coverage=new Map((evidence.coverage??[]).filter(c=>c.status==="VERIFIED").map(c=>[c.path,c]));
+      const successful=new Set((evidence.checks??[]).filter(c=>c.status==="PASS" && c.executed && !c.reusedEvidence).map(c=>c.name));
+      for(const path of result.paths){
+        const names=(coverage.get(path)?.evidence??[]).filter(c=>c.applicability==="APPLICABLE" && successful.has(c.check)).map(c=>c.check);
+        const row={id,task:result.task,checkpoint:evidence.baselineHash,source:result.source,identity:tree.files[path]?.[1],checks:names};
+        if(!revisions.history.has(path))revisions.history.set(path,[]);
+        revisions.history.get(path).push(row);revisions.latest.set(path,row);
+      }
+      for(const check of evidence.checks??[])if(successful.has(check.name) && check.coverage?.execution?.source==="pytest phase report")
+        revisions.executions.set(check.name,{nodes:check.coverage.execution.passedNames??[],source:result.source});
+    }
     for (const check of evidence.checks ?? []) {
       if (check.status === "PASS" && check.testRevision)
-        revisions.set(check.name,{...check.testRevision, task:result.task,checkpoint:evidence.baselineHash});
+        revisions.set(check.name,{...check.testRevision, task:result.task,checkpoint:evidence.baselineHash,source:result.source});
       if (final && check.pyrightQualification && (check.status==="PASS" || check.status==="WARNING")) {
         const p=check.coverage.paths[0], previous=final.semantic?.[p];
         (final.semantic ??= {})[p]={...previous,required:true,sourceHash:undefined,

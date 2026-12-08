@@ -160,3 +160,25 @@ export async function withPytestTrials(spec,prove){
     return await prove({before,after,run});
   });
 }
+
+export async function runFinalPytest(spec,paths,args){
+  // Authenticate the historical frozen inputs, without replaying red on a
+  // different production tree.
+  if(spec.prior){
+    const frozen=await loadCheckpointBytes(spec.directory,spec.checkpoint);
+    for(const path of [...spec.prior.production,...Object.keys(spec.prior.files)]){
+      const old=frozen.tree.files[path]?.[1];
+      if(Object.hasOwn(frozen.tree.files,path) && (!regular(old) || !frozen.blobs.has(old[1])))
+        throw new Error('Checkpoint bytes unavailable for historical pytest proof: '+path);
+    }
+  }
+  const staged=new Set(paths);
+  for(const path of explicitPytestFiles(args)??[]){
+    if(!regular(identityAt(spec.current,path)))throw new Error('Final pytest target is missing: '+path);
+    if(!spec.current.files[path][0] && !staged.has(path))throw new Error('Final pytest target has no accepted input: '+path);
+  }
+  return withWorkspace(spec,[...staged],async(work,run)=>{
+    for(const [path,bytes] of spec.restore??[])await writeFile(join(work,path),bytes);
+    return run(args);
+  });
+}

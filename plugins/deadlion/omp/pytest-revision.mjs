@@ -54,10 +54,10 @@ function originalSelectors(args,absent) {
 }
 
 // Never launch the project's interpreter or import project modules to compare ASTs.
-function parseRows(rows) {
+function parseRows(rows,mode) {
   const options = {env:{PATH:'/usr/bin:/bin'},timeout:5000,maxBuffer:1024 * 1024};
   return new Promise((resolve,reject)=>{
-    const child = execFile('python3',['-I','-S',parser],options,(error,stdout,stderr)=>{
+    const child = execFile('python3',['-I','-S',parser,...(mode?[mode]:[])],options,(error,stdout,stderr)=>{
       if (error) reject(new Error(stderr.trim() || error.message));
       else resolve(stdout);
     });
@@ -227,5 +227,27 @@ export async function provePytestRevision({step,tests,before,after,run}) {
   } catch (error) {
     const data=last && {code:last.code,stdout:last.stdout,stderr:last.stderr};
     return {status:error.status === 'FAIL' ? 'FAIL' : 'NOT VERIFIED',reason:error.message,failureKind:error.failureKind,phase,data,...evidence};
+  }
+}
+
+export async function preserveFinalOracle(path,before,after){
+  if(!Buffer.isBuffer(before) || !Buffer.isBuffer(after) || before.length+after.length>(8<<20))
+    throw new Error('Missing or oversized historical oracle bytes: '+path);
+  await parseRows([[path,before.toString('base64'),after.toString('base64')]],'--preserve');
+}
+
+export function finalEvidence(result,step,prior,required=[]){
+  const verdict=candidateEvidence(result,step);
+  if(verdict.status!=='PASS')return verdict;
+  try{
+    const definitions=new Set([...(prior?.added??[]),...(prior?.replaced??[])]);
+    const items=reportItems(result,'final candidate',definitions);
+    const nodes=new Set([...required,...(prior?.original?.nodes??[]),...(prior?.red?.nodes??[]),...(prior?.green?.nodes??[])]);
+    for(const node of nodes)if(!items.has(node))throw new Error('Final comparison lost a previously verified test: '+node);
+    const selected=new Set([...items.values()].map(row=>row.definition));
+    for(const definition of definitions)if(!selected.has(definition))throw new Error('Final comparison lost a regression definition: '+definition);
+    return verdict;
+  }catch(error){
+    return {...verdict,status:'NOT VERIFIED',reason:error.message,execution:{...verdict.execution,incomplete:true}};
   }
 }

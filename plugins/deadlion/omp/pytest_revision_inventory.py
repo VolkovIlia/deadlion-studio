@@ -162,7 +162,16 @@ def main():
     found = {'added': {}, 'replaced': {}}
     for path, before, after in json.load(sys.stdin):
         original = None if before is None else base64.b64decode(before)
-        added, replaced = inventory(path, original, base64.b64decode(after))
+        candidate = base64.b64decode(after)
+        if sys.argv[1:] == ['--preserve']:
+            if original is None:
+                raise ValueError(f'missing historical oracle: {path}')
+            if ast.dump(ast.parse(original, path)) != ast.dump(ast.parse(candidate, path)):
+                _, replaced = inventory(path, original, candidate)
+                if replaced:
+                    raise ValueError(f'final oracle rewrites historical test definitions: {path}')
+            continue
+        added, replaced = inventory(path, original, candidate)
         found['added'].update(added)
         found['replaced'].update(replaced)
     json.dump(found, sys.stdout)
