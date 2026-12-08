@@ -3,6 +3,7 @@ import {digest,read} from './evidence.mjs';
 import {execute} from './process.mjs';
 import {campaignWorkspace} from './refactor-state.mjs';
 import {contractsGate} from './prerequisite-contracts.mjs';
+import {explicitPytestFiles} from './plan-check-proposal.mjs';
 
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const oneMilestone = check => check.milestones?.length === 1;
@@ -71,4 +72,30 @@ export async function qualifyCodegenGroups(checks,revision) {
     for (const entry of denied) checks.splice(checks.indexOf(entry),1);
     return [...denied].map(entry=>({entry,reason:`${entry.name}: ${error.message}`}));
   }
+}
+
+
+// Runtime-only derivation: do not mutate the approved catalog or existing
+// serialized task policy. A narrower selector may reuse the exact approved
+// interpreter and tools of a reviewed original contracts suite.
+export function relatedCodegenPin(step,revision) {
+  if(!step.campaignCatalog || step.type!=='functional' || (step.cwd??'.')!=='.' ||
+     !same(step.argv.slice(1,3),['-m','pytest']))return;
+  const index=revision.catalog.findIndex(c=>c.name===step.name && same(c.argv,step.argv) &&
+    same(c.milestones,step.milestones) && same(c.scope,step.scope));
+  if(index<0)return;
+  const targets=explicitPytestFiles(step.argv.slice(3));
+  const pin=revision.pins[index]?.executable;
+  if(!targets || !pin || [pin.real,pin.path].some(p=>!p || p===revision.root || p.startsWith(revision.root+'/')))return;
+  for(const parent of new Set(revision.catalog.flatMap(c=>c.milestones??[]))){
+    const group=originalGroup(revision,parent);
+    if(!group || !same(revision.pins[revision.catalog.indexOf(group.test)]?.executable,pin))continue;
+    const approved=explicitPytestFiles(group.test.argv.slice(3));
+    if(approved && [...targets].every(p=>approved.has(p) && group.gate.scope.includes(p)))return pin;
+  }
+}
+
+export async function relatedCodegenRuntime(step,revision) {
+  const pin=relatedCodegenPin(step,revision);
+  if(pin && await declaresTools(revision))return pin;
 }

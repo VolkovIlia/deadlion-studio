@@ -5,8 +5,8 @@ import {mkdir,mkdtemp,symlink,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import test from 'node:test';
-import {codegenPairs} from '../plugins/deadlion/omp/pytest-codegen-group.mjs';
-import {codegenMounts} from '../plugins/deadlion/omp/pytest-codegen-tools.mjs';
+import {codegenPairs,relatedCodegenPin} from '../plugins/deadlion/omp/pytest-codegen-group.mjs';
+import {codegenMounts,approvedGeneratorLauncher} from '../plugins/deadlion/omp/pytest-codegen-tools.mjs';
 import {pythonRuntime} from '../plugins/deadlion/omp/pytest-runtime.mjs';
 
 const pin = {path:'/external/bin/python',real:'/runtime/bin/python3.12',identity:['1','2','3','4']};
@@ -78,4 +78,33 @@ test('a copies venv prefix is mounted read-only and its bin is on PATH',async t=
   const bind=runtime.prefixMounts.indexOf(prefix);
   assert.ok(bind>0);assert.equal(runtime.prefixMounts[bind-1],'--ro-bind');
   assert.ok(runtime.env.PATH.startsWith(join(prefix,'bin')));
+});
+
+test('related catalog suites use only the same reviewed codegen targets and executable',()=>{
+  const narrow={...suite,name:'narrow',milestones:['N'],scope:['tests/test_example.py'],
+    argv:[pin.path,'-m','pytest','tests/test_example.py::test_one']};
+  const grant={...revision,catalog:[...revision.catalog,narrow],pins:[...revision.pins,{executable:pin}]};
+  assert.deepEqual(relatedCodegenPin({...narrow,campaignCatalog:true},grant),pin);
+  assert.equal(relatedCodegenPin({...narrow,campaignCatalog:false},grant),undefined);
+  assert.equal(relatedCodegenPin({...narrow,campaignCatalog:true,argv:[...narrow.argv,'-k','other']},grant),undefined);
+  const unrelated={...narrow,argv:[pin.path,'-m','pytest','tests/test_other.py']};
+  assert.equal(relatedCodegenPin({...unrelated,campaignCatalog:true},{...grant,catalog:[suite,gate,unrelated]}),undefined);
+  assert.equal(relatedCodegenPin({...narrow,campaignCatalog:true},{...grant,pins:[...revision.pins,{executable:{...pin,identity:['different']}}]}),undefined);
+});
+
+test('canonical pip and uv launchers accept only aliases of the approved interpreter',async t=>{
+  const bin=await mkdtemp(join(tmpdir(),'dl-launcher-'));
+  t.after(()=>rm(bin,{recursive:true,force:true}));
+  const python=join(bin,'python'),alias=join(bin,'python3.12');
+  await writeFile(python,'interpreter');
+  await symlink(python,alias);
+  const pipBodies=["# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom datamodel_code_generator.__main__ import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n","# -*- coding: utf-8 -*-\nimport sys\nfrom datamodel_code_generator.__main__ import main\nif __name__ == '__main__':\n    if sys.argv[0].endswith('.exe'):\n        sys.argv[0] = sys.argv[0][:-4]\n    sys.exit(main())\n"];
+  for(const entry of [body,...pipBodies]){
+    assert.equal(await approvedGeneratorLauncher('#!'+alias+'\n'+entry,python),true);
+    assert.equal(await approvedGeneratorLauncher('#!/usr/bin/python3\n'+entry,python),false);
+    assert.equal(await approvedGeneratorLauncher('#!'+alias+'\n'+entry+'import replacement\n',python),false);
+  }
+  await rm(alias);
+  await writeFile(alias,'other interpreter');
+  assert.equal(await approvedGeneratorLauncher('#!'+alias+'\n'+pipBodies[0],python),false);
 });

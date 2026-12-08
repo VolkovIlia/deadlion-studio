@@ -1,6 +1,9 @@
 import {basename,isAbsolute,join} from 'node:path';
 import {contains,documentation} from './coverage.mjs';
-import {stateHome} from './evidence.mjs';
+import {stateHome,read} from './evidence.mjs';
+import {state} from './refactor-state.mjs';
+import {catalogRevision} from './campaign-check-catalog.mjs';
+import {relatedCodegenRuntime} from './pytest-codegen-group.mjs';
 import {runCandidatePytest,withPytestTrials} from './pytest-workspace.mjs';
 import {candidateEvidence,provePytestRevision} from './pytest-revision.mjs';
 import {budgetPath,checkerPath,frozenBoundary} from './boundary-grant.mjs';
@@ -104,6 +107,17 @@ export async function campaignPytestCheck(task,step,current,ctx,options){
   try {
     const python=task.tools.approvedCommands.find(c=>c.command===step.argv[0] && c.cwd===task.root)?.path;
     if(!python || !isAbsolute(python))throw new Error('Missing pinned pytest executable');
+    if(!step.codegenPython && (task.refactor || task.refactorFinal)){
+      const campaign=await read(state(task.refactor?.directory??task.refactorFinal));
+      if(campaign.root!==task.root || campaign.checkCatalog?.challenge!==task.catalogRevision)
+        throw new Error('Campaign changed before deriving codegen runtime');
+      const revision=catalogRevision(campaign);
+      const codegenPython=await relatedCodegenRuntime(step,revision);
+      if(codegenPython){
+        if(codegenPython.path!==python)throw new Error('Codegen interpreter differs from approved pytest executable');
+        step={...step,codegenPython};
+      }
+    }
     const spec=trial(task,step,ctx);
     checkWitnessPins(step,current,spec);
     if(spec)return await regressionCheck(task,step,ctx,spec,python,options);
