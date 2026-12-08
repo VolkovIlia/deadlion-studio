@@ -24,6 +24,7 @@ import { planSource, revisePlan } from "./refactor-plan.mjs";
 import { synchronizeCampaignPolicy } from "./campaign-policy.mjs";
 import { scheduledChecks, validateCheckSchedule, eligibleScheduledNames } from "./check-schedule.mjs";
 import { campaignPreflight } from "./mission-preflight.mjs";
+import { explicitPytestFiles } from "./plan-check-proposal.mjs";
 import { installStandingGrant } from "./campaign-automation.mjs";
 import { launchProposal } from "./campaign-bootstrap.mjs";
 export { parsePlan } from "./refactor-plan.mjs";
@@ -189,6 +190,7 @@ async function checkMilestoneReceipts(current,final) {
   revisions.latest = new Map();
   revisions.history = new Map();
   revisions.executions = new Map();
+  revisions.order = new Map();
   for (const [id,result] of Object.entries(current.results)) {
     const evidence = await read(result.receipt);
     if (evidence.status !== "PASS" || evidence.task !== result.task || evidence.source !== result.source ||
@@ -202,6 +204,7 @@ async function checkMilestoneReceipts(current,final) {
         throw new Error("Invalid accepted milestone scope: "+id);
       const tree=await read(join(final.refactorFinal,"checkpoint-"+id+".json"));
       if(tree.root!==current.root || digest(JSON.stringify(tree))!==result.source)throw new Error("Accepted checkpoint changed: "+id);
+      revisions.order.set(result.source,revisions.order.size);
       const coverage=new Map((evidence.coverage??[]).filter(c=>c.status==="VERIFIED").map(c=>[c.path,c]));
       const successful=new Set((evidence.checks??[]).filter(c=>c.status==="PASS" && c.executed && !c.reusedEvidence).map(c=>c.name));
       for(const path of result.paths){
@@ -210,8 +213,14 @@ async function checkMilestoneReceipts(current,final) {
         if(!revisions.history.has(path))revisions.history.set(path,[]);
         revisions.history.get(path).push(row);revisions.latest.set(path,row);
       }
-      for(const check of evidence.checks??[])if(successful.has(check.name) && check.coverage?.execution?.source==="pytest phase report")
-        revisions.executions.set(check.name,{nodes:check.coverage.execution.passedNames??[],source:result.source});
+      for(const check of evidence.checks??[])if(successful.has(check.name) && check.coverage?.execution?.source==="pytest phase report"){
+        const args=check.coverage.argv??[];
+        const targets=args[1]==="-m" && args[2]==="pytest"?explicitPytestFiles(args.slice(3)):undefined;
+        const pins=Object.fromEntries([...(targets??[])].map(path=>[path,tree.files[path]?.[1]]));
+        const previous=revisions.executions.get(check.name);
+        revisions.executions.set(check.name,{nodes:[...new Set([...(previous?.nodes??[]),...(check.coverage.execution.passedNames??[])])],
+          source:result.source,pins});
+      }
     }
     for (const check of evidence.checks ?? []) {
       if (check.status === "PASS" && check.testRevision)

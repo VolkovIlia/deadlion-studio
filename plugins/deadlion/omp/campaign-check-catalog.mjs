@@ -333,8 +333,8 @@ async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts)
     ...(entry.type==='functional' && {requireTestCount:'catalog'})};
 }
 
-async function scopedWitnesses(current,steps,tree,missing){
-  try {return await witnessProjections(current,steps,tree);}
+async function scopedWitnesses(current,steps,tree,missing,final){
+  try {return await witnessProjections(current,steps,tree,final);}
   catch(error){
     if(!steps.length)throw error;
     if(steps.length===1){
@@ -344,21 +344,21 @@ async function scopedWitnesses(current,steps,tree,missing){
     }
     // A stale consumer test must not strand independent prerequisite work.
     const rows=[];
-    for(const step of steps)rows.push(...await scopedWitnesses(current,[step],tree,missing));
+    for(const step of steps)rows.push(...await scopedWitnesses(current,[step],tree,missing,final));
     return rows;
   }
 }
 
-async function selectWitnesses(current,steps,tree,checks,missing,select) {
+async function selectWitnesses(current,steps,tree,checks,missing,select,final) {
   if(!current.interfaceApprovalHash && !current.interfaceApprovals)return;
-  const projections=await scopedWitnesses(current,steps,tree,missing);
+  const projections=await scopedWitnesses(current,steps,tree,missing,final);
   for(const {index,entry,path,component,challenge,milestone,fixturePins} of projections){
     try {
       const selected=await select(entry,current.checkCatalog.revision.pins[index]);
       const existing=checks.findIndex(c=>c.name===entry.name);
       if(existing!==-1 && (!same(checks[existing],selected) || current.checkCatalog.revision.catalog[index].name!==entry.name))
         throw new Error('Conflicting interface check name: '+entry.name);
-      selected.witnessTestPins=Object.fromEntries(fixturePins.filter(f=>f.mutable).map(f=>[f.path,f.file]));
+      selected.witnessTestPins=Object.fromEntries(fixturePins.filter(f=>f.mutable || final && f.finalRecheck).map(f=>[f.path,f.file]));
       selected.interfaceWitness={path,component,challenge};
       if(existing===-1)checks.push(selected);
       else checks[existing]=selected;
@@ -391,7 +391,7 @@ async function refusedChecks(current,steps,{checks,missing},select){
   }
 }
 
-export async function catalogForSteps(current,steps,tree,requireArtifacts=false){
+export async function catalogForSteps(current,steps,tree,requireArtifacts=false,final=false){
   const revision=catalogRevision(current);
   const checks=[],missing=[],cache=new Map();
   const entries=revision ? [...revision.catalog,...current.checkCatalog.bindings??[]] : [];
@@ -430,7 +430,7 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false)
     const select=(entry,pin)=>selectedCheck(current,entry,pin,tree,cache,requireArtifacts);
     await refusedChecks(current,steps,{checks,missing},select);
     await selectPrerequisites(current,revision,steps,{checks,missing},select);
-    await selectWitnesses(current,steps,tree,checks,missing,select);
+    await selectWitnesses(current,steps,tree,checks,missing,select,final);
     missing.push(...await qualifyCodegenGroups(checks,revision));
   }
   return {checks,missing};

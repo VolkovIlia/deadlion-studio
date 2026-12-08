@@ -4,7 +4,9 @@ import {validateArtifactTargets} from './catalog-artifacts.mjs';
 import {catalogRevision} from './campaign-check-catalog.mjs';
 import {declaration} from './catalog-prerequisites.mjs';
 import {areaClassifier,componentManifest,interfaceWitnessPath,scopeList} from './coverage.mjs';
-import {digest} from './evidence.mjs';
+import {digest,read} from './evidence.mjs';
+import {campaignWorkspace} from './refactor-state.mjs';
+import {executedInterfaceWitness} from './coverage.mjs';
 import {supportedPytestArgs} from './plan-check-proposal.mjs';
 
 const hash=value=>digest(JSON.stringify(value));
@@ -270,20 +272,50 @@ function rebasedMember(actual,expected){
   });
 }
 
-export async function witnessProjections(current,steps,tree){
+async function acceptedWitness(current,r,challenge,rows){
+  const result=current.results?.[r.milestone];
+  if(!result)refuse('final witness has no accepted milestone');
+  const receipt=await read(result.receipt), scope=receipt.receiptScope;
+  if(receipt.status!=='PASS' || receipt.stableInputs!==true || receipt.task!==result.task ||
+      receipt.source!==result.source || hash(receipt)!==result.receiptHash || scope?.kind!=='CHANGED_SCOPE' ||
+      scope.mission!==current.id || scope.task!==result.task)refuse('final witness receipt changed');
+  const {directory}=await campaignWorkspace(current.root);
+  const checkpoint=await read(join(directory,'checkpoint-'+r.milestone+'.json'));
+  if(hash(checkpoint)!==result.source)refuse('final witness checkpoint changed');
+  // Only immutable Python fixtures whose original bytes were actually used
+  // in the accepted witness may be deferred to final oracle validation.
+  return rows.map((row,i)=>{
+    const expected=r.members[i], proof=receipt.checks?.find(c=>c.name==='plan: '+row.member.executionName);
+    const python=pytestFiles(row.projection.entry);
+    if(!python || !expected || proof?.status!=='PASS' || !executedInterfaceWitness(proof,{path:r.path,component:expected.component,challenge}))return row;
+    const recheck=new Set();
+    const fixtures=row.member.fixtures.map((fixture,j)=>{
+      const pin=expected.fixtures[j];
+      if(!fixture.mutable && pin?.path===fixture.path && !same(pin.file,fixture.file) &&
+          same(checkpoint.files[fixture.path]?.[1],pin.file)){
+        recheck.add(fixture.path);return {...fixture,file:pin.file};
+      }
+      return fixture;
+    });
+    return {...row,member:{...row.member,fixtures},finalRecheck:recheck};
+  });
+}
+
+export async function witnessProjections(current,steps,tree,final=false){
   const approvals=records(current), selected=new Map(steps.map(s=>[s.id,s])), projections=[];
   if(!approvals.length)return projections;
   const grant=authority(current), currentChallenge=current.checkCatalog?.challenge;
   for(const {revision:r,challenge} of approvals){
     if(!selected.has(r.milestone))continue;
     if(!same(current.steps[r.milestone],selected.get(r.milestone)))refuse('selected milestone declaration changed');
-    const rows=await derive(current,tree,grant,r);
+    let rows=await derive(current,tree,grant,r);
+    if(final && rows.some((row,i)=>!(r.grant!==currentChallenge?rebasedMember:approvedMember)(row.member,r.members[i])))rows=await acceptedWitness(current,r,challenge,rows);
     const rebased=r.grant!==currentChallenge;
     if(rows.length!==r.members.length ||
         rows.some((row,i)=>!(rebased?rebasedMember:approvedMember)(row.member,r.members[i])))
       refuse('approved fixture, selector or component changed');
     for(const [i,{projection}] of rows.entries())
-      projections.push({...projection,challenge,fixturePins:rebased?rows[i].member.fixtures:r.members[i].fixtures});
+      projections.push({...projection,challenge,fixturePins:(rebased?rows[i].member.fixtures:r.members[i].fixtures).map(f=>rows[i].finalRecheck?.has(f.path)?{...f,finalRecheck:true}:f)});
   }
   return projections;
 }

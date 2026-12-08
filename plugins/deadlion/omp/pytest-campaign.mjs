@@ -25,7 +25,7 @@ export function revisionContext(task,baseline,current,paths,testInput,final){
     task.policy.checks?.some(delegatedPytest);
   const newTests = new Set(mixedPython ? paths.filter(p=>pytestModule.test(p) && !Object.hasOwn(baseline.files,p)) : []);
   if(!production.length && !newTests.size && !final)return;
-  const tests=paths.filter(p=>testInput.test(p) && (baseline.files[p] || newTests.has(p) || /(?:conftest\.py|pytest\.ini)$/.test(p)));
+  const tests=paths.filter(p=>testInput.test(p) && (baseline.files[p] || newTests.has(p) || final?.latest.has(p) || /(?:conftest\.py|pytest\.ini)$/.test(p)));
   return tests.length || final ? {tests,newTests,production,current,final} : undefined;
 }
 
@@ -97,8 +97,9 @@ async function acceptedOracle(task,ctx,path,identity,source){
   const next=ctx.current.files[path]?.[1];
   if(same(identity,next))return;
   const history=ctx.final?.history.get(path)??[];
-  const index=history.findIndex(row=>row.source===source);
-  const later=history.slice(index+1);
+  const order=ctx.final?.order.get(source);
+  if(order===undefined)throw new Error('Missing historical oracle checkpoint: '+path);
+  const later=history.filter(row=>ctx.final.order.get(row.source)>order);
   const latest=later.at(-1);
   if(!latest?.checks.length || !same(latest.identity,next) || !Number.isInteger(next?.[0]))
     throw new Error('Final oracle differs from its accepted checkpoint: '+path);
@@ -117,11 +118,14 @@ async function finalPytest(task,step,current,ctx,spec,python,options){
   if(prior)for(const [path,pin] of Object.entries(prior.files))await acceptedOracle(task,ctx,path,pin,prior.source);
   for(const [path,pin] of Object.entries(step.witnessTestPins??{})){
     if(same(current.files[path]?.[1],pin) || prior?.files[path])continue;
-    const history=ctx.final?.history.get(path)??[];
-    const accepted=history.find(row=>row.source===historical?.source);
-    if(!accepted)throw new Error('Changed interface test requires accepted differential proof: '+path);
-    await acceptedOracle(task,ctx,path,accepted.identity,accepted.source);
+    const accepted=historical?.pins[path];
+    if(!accepted || !same(pin,accepted))throw new Error('Changed interface test requires accepted differential proof: '+path);
+    await acceptedOracle(task,ctx,path,accepted,historical.source);
   }
+  // Ordinary and invariant selectors are also oracles. Later test-only
+  // milestones may extend them, but cannot silently remove or weaken them.
+  for(const [path,pin] of Object.entries(historical?.pins??{}))
+    if(pin && !prior?.files[path])await acceptedOracle(task,ctx,path,pin,historical.source);
   const paths=[...(ctx.final?.latest??[])].filter(([path,row])=>same(current.files[path]?.[1],row.identity)).map(([path])=>path);
   const args=step.argv.slice(3), serialNode=boundInvariantNode(step,args);
   let restore;
