@@ -1,5 +1,5 @@
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { checkExecutable } from './contracts-command.mjs';
 import { codegenMounts } from './pytest-codegen-tools.mjs';
 
@@ -73,6 +73,7 @@ export async function pythonRuntime(python, scratch, codegenPython) {
   const config = await optional(readFile(cfg, 'utf8'));
   if (codegenPython) await checkCodegenVenv(codegenPython,python,prefix,config);
   const pinned = codegenPython?.real ?? await realpath(python);
+  const venvPrefix = Boolean(config) && (Boolean(codegenPython) || dirname(pinned) === join(prefix, 'bin'));
   let base = pinned;
   // A venv created with --copies contains a real binary; its stdlib still
   // belongs to the installation named in pyvenv.cfg, not the venv itself.
@@ -86,6 +87,21 @@ export async function pythonRuntime(python, scratch, codegenPython) {
   const runtime = await baseRuntime(base);
   const mounts = [...await systemMounts(codegenPython, runtime.executable), ...runtime.mounts];
   if (config === undefined) return { executable: runtime.executable, mounts };
+  const prefixMounts = [], env = {};
+  if (venvPrefix) {
+    // A codegen venv launches its own bin/* scripts (including shebangs that
+    // name the original prefix) and the generator/interpreter. Mount the whole
+    // approved prefix read-only and put its bin first for subprocesses.
+    if (prefix.startsWith('/tmp/')) {
+      let current = '/tmp';
+      for (const part of relative('/tmp', dirname(prefix)).split('/').filter(Boolean)) {
+        current = join(current, part);
+        prefixMounts.push('--dir', current);
+      }
+    }
+    prefixMounts.push(...ro(prefix, prefix));
+    env.PATH = join(prefix, 'bin') + ':/runtime/bin:/usr/bin:/bin';
+  }
   const stdlib = join(prefix, 'lib', runtime.name, 'site-packages');
   mounts.push(...await runtimeDirectory(stdlib, `/venv/lib/${runtime.name}/site-packages`));
   const cfgPath = join(scratch, 'pyvenv.cfg');
@@ -96,5 +112,5 @@ export async function pythonRuntime(python, scratch, codegenPython) {
   else mounts.push(...ro(pinned, '/venv/bin/python'));
   for (const name of ['python3', runtime.name]) mounts.push('--symlink', 'python', '/venv/bin/' + name);
   if (codegenPython) mounts.push(...await codegenMounts(python,stdlib,`/venv/lib/${runtime.name}/site-packages`,scratch));
-  return { executable: '/venv/bin/python', mounts };
+  return { executable: '/venv/bin/python', mounts, prefixMounts, env };
 }

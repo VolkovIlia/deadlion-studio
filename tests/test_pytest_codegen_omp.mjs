@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,symlink,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -6,6 +7,7 @@ import {dirname,join} from 'node:path';
 import test from 'node:test';
 import {codegenPairs} from '../plugins/deadlion/omp/pytest-codegen-group.mjs';
 import {codegenMounts} from '../plugins/deadlion/omp/pytest-codegen-tools.mjs';
+import {pythonRuntime} from '../plugins/deadlion/omp/pytest-runtime.mjs';
 
 const pin = {path:'/external/bin/python',real:'/runtime/bin/python3.12',identity:['1','2','3','4']};
 const scope = ['scripts/codegen.sh','tests/test_example.py'];
@@ -66,4 +68,14 @@ test('a matching mutable installation RECORD cannot authorize substituted tools'
   await rm(join(bin,generator));
   await symlink('/usr/bin/true',join(bin,generator));
   await assert.rejects(mount,/symlink/);
+});
+
+test('a copies venv prefix is mounted read-only and its bin is on PATH',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'dl-runtime-prefix-'));t.after(()=>rm(base,{recursive:true,force:true}));
+  const prefix=join(base,'venv'),scratch=join(base,'scratch');await mkdir(scratch);
+  execFileSync('python3',['-m','venv','--copies',prefix]);
+  const runtime=await pythonRuntime(join(prefix,'bin','python'),scratch);
+  const bind=runtime.prefixMounts.indexOf(prefix);
+  assert.ok(bind>0);assert.equal(runtime.prefixMounts[bind-1],'--ro-bind');
+  assert.ok(runtime.env.PATH.startsWith(join(prefix,'bin')));
 });

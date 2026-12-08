@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.87] - 2026-12-07
+
+- A codegen venv's approved prefix is mounted read-only at its original path inside the capsule, so `bin/*` shebangs and generator/interpreter paths resolve. Its `bin` is prepended to `PATH` for subprocesses; the capsule no longer leaves only `/usr/bin`.
+- The mount is ordered after the private `/tmp` tmpfs, with parent directories created for prefixes under `/tmp`. Non-codegen symlink venvs keep the previous isolation; only the approved codegen prefix is exposed.
+
 ## [4.6.86] - 2026-12-07
 
 - A null artifact pin recorded at grant creation is re-pinned when the entry's files now match the campaign checkpoint. The grant challenge is unchanged; the same approved entry is reused. Dirty inputs that differ from the checkpoint, and absent inputs outside the entry scope, stay unverified.

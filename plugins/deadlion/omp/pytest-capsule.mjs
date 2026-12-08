@@ -67,12 +67,14 @@ async function serviceMount(services) {
 }
 
 function command(root, runtime, args, report, timeout, sockets, serialNode) {
-  const environment = Object.entries(offline).flatMap(([k, v]) => ['--setenv', k, v]);
+  const environment = Object.entries({ ...offline, ...(runtime.env ?? {}) })
+    .flatMap(([k, v]) => ['--setenv', k, v]);
   if (serialNode) environment.push('--setenv', 'DL_PYTEST_SERIAL_NODE', serialNode);
   return ['/usr/bin/bwrap', '--unshare-all', '--unshare-user', '--disable-userns',
     '--die-with-parent', '--new-session', '--cap-drop', 'ALL', '--clearenv', ...environment, ...sockets,
     ...runtime.mounts, '--proc', '/proc', '--dev', '/dev', '--size', '16777216', '--tmpfs', '/dev/shm',
     '--remount-ro', '/dev', '--size', '134217728', '--tmpfs', '/tmp', '--dir', '/tmp/home',
+    ...(runtime.prefixMounts ?? []),
     '--ro-bind', root, '/work', '--ro-bind', reportPlugin, '/verifier/pytest_revision_report.py',
     '--bind', report, reportPath, '--remount-ro', '/', '--chdir', '/work', '--',
     '/usr/bin/prlimit', `--cpu=${Math.ceil(timeout / 1000)}`, '--as=2147483648', '--nofile=256',
