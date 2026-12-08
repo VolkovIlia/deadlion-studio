@@ -89,7 +89,7 @@ export async function matchesBoundPolicy(task,current,signal) {
 
 async function taskChecks(task,current,id,tree,requireArtifacts) {
   const steps=id ? [current.steps[id]] : task.refactorFinal ? Object.values(current.steps) : [];
-  return catalogForSteps(current,steps,tree??await snapshot(task.root),requireArtifacts);
+  return catalogForSteps(current,steps,tree??await snapshot(task.root),requireArtifacts,Boolean(task.refactorFinal));
 }
 
 export async function observeCampaignPolicy(task,current,observed) {

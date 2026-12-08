@@ -65,7 +65,7 @@ function compareFiles(before, after, paths, issues, tree) {
     const file = after.files[path];
     if (!file) {
       const current = tree?.current.files[path]?.[1];
-      if (current && (before.files[path] || removedBytes.has(current[1]) || !documentation(path) && removed.length))
+      if (current && (before.files[path] || removedBytes.has(current[1]) || !documentation(path) && removed.some(old=>!tree?.relocationScopes || tree.relocationScopes.some(scope=>scope.includes(old) && scope.includes(path)))))
         issues.push({ name: path, reason: "changed or relocated source is outside structural measurement", status: "INCONCLUSIVE" });
       continue;
     }

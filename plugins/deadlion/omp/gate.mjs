@@ -1,7 +1,7 @@
 import { invariantRisk } from "./invariant-risk.mjs";
 import { join, basename, dirname, relative, resolve } from "node:path";
 import { receiptFor } from "./gate-receipt.mjs";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { activeForFile, mergeDiagnostic, requiredPythonProbe } from "./lsp.mjs";
 import { qualifyPyrightChecks } from "./qualified-pyright.mjs";
 import { boundRustReport } from "./rust-diagnostics.mjs";
@@ -212,19 +212,68 @@ export function strictSymbolicCoverage(task, sources, data) {
     missing, reason:missing.length ? "Required symbolic model or bounded context incomplete" : undefined};
 }
 
+export async function analyzerBatches(sources,size=async path=>(await stat(path)).size){
+  const python=sources.filter(p=>p.endsWith(".py")), others=sources.filter(p=>!p.endsWith(".py"));
+  const sizes=[];
+  for(const path of python)sizes.push(await size(path));
+  if(python.length<=128 && sizes.reduce((n,v)=>n+v,0)<=4*1024*1024)return [sources];
+  const batches=[], maxBytes=4*1024*1024;
+  let batch=[],bytes=0;
+  for(const [i,path] of python.entries()){
+    const n=sizes[i];
+    if(n>maxBytes)throw new Error("Python complexity input exceeds resource limit: "+path);
+    if(batch.length===128 || bytes+n>maxBytes){batches.push(batch);batch=[];bytes=0;}
+    batch.push(path);bytes+=n;
+  }
+  if(batch.length)batches.push(batch);
+  if(others.length)batches.push(others);
+  return batches;
+}
+
+function missingAnalyzers(task,sources,data,partitioned=false){
+  const required=(task.policy.requiredAnalyzers??[]).filter(name=>name!=="semgrep");
+  const languageTools={"ruff":/\.py$/,"python-symbolic":/\.py$/,"python-complexity-graph":/\.py$/,"infer":/\.java$/,"pmd":/\.java$/,"clippy":/\.rs$/,"cargo":/\.rs$/,"eslint":/\.[jt]s$/,"detekt":/\.kt$/,"staticcheck":/\.go$/};
+  const missing=required.filter(name=>(!partitioned || !languageTools[name] || sources.some(p=>languageTools[name].test(p))) &&
+    !data.checked_tools.includes(name) && data.native_tools?.[name==="clippy"?"cargo":name]!=="selected");
+  if(sources.some(p=>/\.(rs|c|cc|cpp|cxx|js|ts|java|go|kt)$/.test(p)) && !data.checked_tools.includes("ast-grep"))missing.push("ast-grep");
+  if(sources.some(p=>p.endsWith(".py")))for(const name of ["python-symbolic","python-complexity-graph"])
+    if(!data.checked_tools.includes(name))missing.push(name);
+  return [...new Set(missing)];
+}
+
+async function campaignAnalyzerReview(task,sources,options){
+  const batches=task.refactorFinal?await analyzerBatches(sources):[sources];
+  const reports=[], missing=new Set();
+  for(const batch of batches){
+    const report=await nativeReview(task,batch,options());
+    if(report.files!==batch.length)throw new Error("Analyzer did not account for every requested source");
+    for(const name of missingAnalyzers(task,batch,report,batches.length>1))missing.add(name);
+    reports.push(report);
+  }
+  if(reports.length===1)return {data:reports[0],missing:[...missing]};
+  const unique=rows=>[...new Map(rows.map(row=>[JSON.stringify(row),row])).values()];
+  const data={...reports[0],files:sources.length,
+    diagnostics:unique(reports.flatMap(r=>r.diagnostics)),
+    complexity_models:unique(reports.flatMap(r=>r.complexity_models??[])),
+    symbolic_files:[...new Set(reports.flatMap(r=>r.symbolic_files??[]))],
+    checked_tools:[...new Set(reports.flatMap(r=>r.checked_tools))],
+    unavailable_tools:[...new Set(reports.flatMap(r=>r.unavailable_tools??[]))],
+    native_tools:Object.assign({},...reports.map(r=>r.native_tools??{})),
+    python_complexity_context_truncated:reports.some(r=>r.python_complexity_context_truncated),
+    call_paths_truncated:reports.some(r=>r.call_paths_truncated),
+    python_complexity_graph_coverage:undefined,
+    batches:reports.map((r,i)=>({paths:batches[i].map(path=>relative(task.root,path)),checked_tools:r.checked_tools,
+      native_tools:r.native_tools,python_complexity_graph_coverage:r.python_complexity_graph_coverage}))};
+  // Keep the global policy requirement as well: splitting must not remove a
+  // required tool simply because none of the batches use its language.
+  for(const name of missingAnalyzers(task,sources,data))missing.add(name);
+  return {data,missing:[...missing]};
+}
+
 async function checkAnalyzers(task, sources, options, checks) {
   if (sources.length) {
     try {
-      const data = await nativeReview(task, sources, options());
-      const missing = (task.policy.requiredAnalyzers || []).filter(name => name !== "semgrep" && !data.checked_tools.includes(name) &&
-        data.native_tools?.[name === "clippy" ? "cargo" : name] !== "selected");
-      // Covered non-Python complexity witnesses depend on the trusted structural parser.
-      if (sources.some(path => /\.(rs|c|cc|cpp|cxx|js|ts|java|go|kt)$/.test(path)) &&
-          !data.checked_tools.includes("ast-grep") &&
-          !missing.includes("ast-grep")) missing.push("ast-grep");
-      if (sources.some(path => path.endsWith(".py")))
-        for (const analyzer of ["python-symbolic", "python-complexity-graph"])
-          if (!data.checked_tools.includes(analyzer) && !missing.includes(analyzer)) missing.push(analyzer);
+      const {data,missing} = await campaignAnalyzerReview(task,sources,options);
       checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
         data.diagnostics.length || data.unavailable_tools?.length || data.python_complexity_context_truncated ? "WARNING" : "PASS", missing, data,
         coverage: { type: "static", paths: sources.map(path => relative(task.root, path)) },

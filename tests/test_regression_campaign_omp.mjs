@@ -26,7 +26,7 @@ const fixed='def transition(state, requested):\n    return state if state == "do
 const suite='from replies import transition\n\ndef test_open_transition():\n    assert transition("open", "done") == "done"\n';
 const regression='\n\ndef test_final_transition():\n    assert transition("done", "open") == "done"\n';
 const newModule='def test_final_transition():\n    from replies import transition\n    assert transition("done", "open") == "done"\n';
-async function setup(t,target=existing,withWitness=false){
+async function setup(t,target=existing,withWitness=false,withLater=false){
   const temp=await mkdtemp(join(tmpdir(),'regression-proof-')),cwd=join(temp,'repo');
   const env={XDG_STATE_HOME:join(temp,'state'),DL_ENGINEERING_POLICY:join(temp,'policy.json')};
   const old=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
@@ -36,9 +36,10 @@ async function setup(t,target=existing,withWitness=false){
   await writeFile(join(cwd,'pytest.ini'),'[pytest]\naddopts = -q\n');
   const witnessNode=witness+'::test_witness';
   const prerequisite=`\n### T20: Establish the independent witness\nFiles: ${witness}\nChange: Add witness\nTest: Check the private test workspace\nVerify: python3 -m pytest -q ${witnessNode}\nDepends: —\n`;
-  const planText=withWitness ? plan(target)
+  let planText=withWitness ? plan(target)
     .replace('Depends: —', 'Depends: T20')
     .replace(`-q ${target}`,`-q ${target} ${witnessNode}`)+prerequisite : plan(target);
+  if(withLater)planText+=`\n### T4: Extend accepted oracle\nFiles: ${target}\nChange: Add another test\nTest: Preserve all accepted regressions\nVerify: python3 -m pytest -q ${target}\nDepends: T3\n`;
   for(const [name,text] of [['replies.py',original],[existing,suite],['plan.md',planText],['.gitignore','__pycache__/\n.pytest_cache/\n']])await writeFile(join(cwd,name),text);
   const git=(...args)=>execFileSync('git',['-C',cwd,'-c','user.name=Fixture','-c','user.email=t@example.invalid',...args]);
   git('init','-q');git('add','.');git('commit','-qm','original');
@@ -49,6 +50,7 @@ async function setup(t,target=existing,withWitness=false){
   const step={name:'T3 Verify 1',type:'functional',scope:current.steps.T3.scope,milestones:['T3'],cwd:'.',argv:['python3','-m','pytest','-q',target]};
   if(withWitness)step.argv.push(witnessNode);
   const steps=[step];
+  if(withLater)steps.push({...step,name:'T4 Verify 1',milestones:['T4'],scope:[target]});
   if(withWitness)steps.unshift({name:'T20 Verify 1',type:'functional',scope:[witness],milestones:['T20'],
     cwd:'.',argv:['python3','-m','pytest','-q',witnessNode]});
   attachCatalogGrant(current,await prepareCatalogGrant(origin,current,steps));await save(state(directory),current);
@@ -242,4 +244,35 @@ test('a null witness pin accepts a fixture created by the milestone',async t=>{
     const candidate=await run('candidate',[added]);
     assert.equal(candidate.code,0,candidate.stderr);
   });
+});
+
+test('large final analyzer scope batches requested Python bytes without losing files',async()=>{
+  const {analyzerBatches}=await import('../plugins/deadlion/omp/gate.mjs');
+  const sources=Array.from({length:257},(_,i)=>'/repo/file'+i+'.py').concat('/repo/main.rs');
+  const batches=await analyzerBatches(sources,async()=>65536);
+  assert.deepEqual(batches.flat(),sources);
+  assert.ok(batches.every(batch=>batch.length<=128));
+  assert.ok(batches.filter(batch=>batch[0].endsWith('.py')).every(batch=>batch.length*65536<=4*1024*1024));
+  await assert.rejects(analyzerBatches(['/repo/large.py'],async()=>5*1024*1024),/resource limit/);
+});
+
+test('final comparison accepts a later test-only append without replaying the historical red leg',async t=>{
+  const {task,ctx,cwd}=await setup(t,existing,false,true);
+  const path=join(cwd,existing);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(path,suite+regression);
+  const first=await verify(task,undefined,Infinity);
+  assert.equal(first.status,'PASS',JSON.stringify(first.failures));
+  await completeMilestone(task,first);
+  const later=await openTask(ctx,'Extend accepted oracle');await bindMilestone(ctx,'T4',later);await activateMilestone(ctx,later);
+  await writeFile(path,suite+regression+'\ndef test_open_stays_open():\n    assert transition("open", "open") == "open"\n');
+  const second=await verify(later,undefined,Infinity);
+  assert.equal(second.status,'PASS',JSON.stringify(second.failures));
+  await completeMilestone(later,second);
+  const result=await verify(await finalRefactorTask(ctx),undefined,Infinity);
+  assert.equal(result.status,'PASS',JSON.stringify(result.failures));
+  const proof=(await read(result.receipt)).checks.find(c=>c.name==='plan: T3 Verify 1');
+  assert.equal(proof.testRevision.historical.source,first.source);
+  assert.equal(proof.coverage.execution.passed,3);
+  assert.ok(proof.coverage.execution.passedNames.includes(existing+'::test_open_stays_open'));
 });
