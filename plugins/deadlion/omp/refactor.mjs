@@ -128,8 +128,9 @@ export async function verifyMilestone(task, paths, checks, options, tree) {
   if (!milestone && !task.refactorFinal) return;
   if (task.refactorFinal) {
     const baseline = await read(join(task.refactorFinal, "global.json"));
-    checks.push(await structuralCheck(baseline.structure,task,paths,options,tree));
     const current = await read(state(task.refactorFinal));
+    const relocationScopes=Object.values(current.results).map(result=>result.paths);
+    checks.push(await structuralCheck(baseline.structure,task,paths,options,{...tree,relocationScopes}));
     await synchronizeCampaignPolicy(task,current,undefined,tree.current,true);
     for (const step of Object.values(current.steps)) verifyConstraints(step, task, paths, checks);
     return;

@@ -243,3 +243,13 @@ test('a null witness pin accepts a fixture created by the milestone',async t=>{
     assert.equal(candidate.code,0,candidate.stderr);
   });
 });
+
+test('large final analyzer scope batches requested Python bytes without losing files',async()=>{
+  const {analyzerBatches}=await import('../plugins/deadlion/omp/gate.mjs');
+  const sources=Array.from({length:257},(_,i)=>'/repo/file'+i+'.py').concat('/repo/main.rs');
+  const batches=await analyzerBatches(sources,async()=>65536);
+  assert.deepEqual(batches.flat(),sources);
+  assert.ok(batches.every(batch=>batch.length<=128));
+  assert.ok(batches.filter(batch=>batch[0].endsWith('.py')).every(batch=>batch.length*65536<=4*1024*1024));
+  await assert.rejects(analyzerBatches(['/repo/large.py'],async()=>5*1024*1024),/resource limit/);
+});
