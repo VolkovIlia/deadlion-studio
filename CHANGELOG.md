@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.89] - 2026-12-08
+
+- Final campaign pytest verifies the accepted checkpoint chain and runs the actual final candidate, retaining explicitly historical differential evidence and requiring all prior test nodes to pass. Later accepted append-only or formatting-only oracle changes retain their proof; weakened definitions and tampered checkpoint blobs are rejected.
+- Bind final test coverage and interface witnesses to authenticated accepted bytes and fresh checks, including test-only milestones and accepted untracked inputs.
+- Batch large Python analyzer requests within existing file and byte limits, preserving per-batch context and tool coverage, the shared operation deadline, and native non-Python grouping.
+- Scope structural relocation suspicion to the accepting milestone while retaining exact relocation detection across the campaign. Recover valid original measurements independently of unsupported files and record unresolved measurements separately from authorized growth.
+
 ## [4.6.88] - 2026-12-08
 
 - Reuse the reviewed codegen capsule profile at execution for independently approved pytest selectors of the same original contracts test files and pinned interpreter, without changing existing catalog grants or mounting ordinary venv bin directories.

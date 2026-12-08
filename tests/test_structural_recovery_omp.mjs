@@ -84,3 +84,14 @@ test('authorized structural growth is not a blocking failure',async t=>{
   assert.equal(report.status,'PASS',JSON.stringify(report.failures));
   assert.deepEqual(report.failures,[]);
 });
+
+test('final relocation suspicion is scoped to accepted milestones, but byte-identical moves remain visible',()=>{
+  const old='old.py', next='config.yml';
+  const before={files:{[old]:{lines:1,functions:[],fingerprint:'source'}},projects:{},maxFile:500,maxFunction:50};
+  const after={...before,files:{}};
+  const tree={baseline:{files:{[old]:[null,[33188,'old-hash']]}},current:{files:{[next]:[null,[33188,'new-hash']]}},relocationScopes:[[old],[next]]};
+  assert.equal(ratchet(before,after,[old,next],tree).length,0);
+  assert.ok(ratchet(before,after,[old,next],{...tree,relocationScopes:[[old,next]]}).some(v=>v.name===next));
+  tree.current.files[next][1][1]='old-hash';
+  assert.ok(ratchet(before,after,[old,next],tree).some(v=>v.name===next));
+});

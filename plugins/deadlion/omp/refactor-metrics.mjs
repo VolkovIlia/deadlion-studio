@@ -26,16 +26,18 @@ async function restoreMeasurements(task, original, measured, paths, tree, remain
     measure(task.root, ["--frozen",manifest,...args], remaining()));
   // ratchet reads only touched file records. Keep full historical project totals and limits.
   const files = Object.fromEntries(paths.filter(p => Object.hasOwn(original.files,p)).map(p => [p,original.files[p]]));
-  const evidence = Object.create(null);
+  const evidence = Object.create(null), unresolved=[];
   for (const path of missing) {
     const row = records[path], old = files[path];
     if (!row || row.issue || !Array.isArray(row.functions) || row.fingerprint !== old.fingerprint ||
-        row.lines !== old.lines || row.language !== old.language)
-      throw new Error("Cannot remeasure original " + path + ": " + (row?.issue || "baseline record differs"));
+        row.lines !== old.lines || row.language !== old.language){
+      unresolved.push({name:path,reason:"Cannot remeasure original " + path + ": " + (row?.issue || "baseline record differs"),status:"INCONCLUSIVE"});
+      continue;
+    }
     files[path] = row;
     evidence[path] = {sha256:tree.baseline.files[path][1][1],functions:row.functions.length};
   }
-  return {before:{...original,files},recoveredBaseline:{lizardVersion:measured.lizardVersion,files:evidence}};
+  return {before:{...original,files},unresolved,recoveredBaseline:{lizardVersion:measured.lizardVersion,files:evidence}};
 }
 
 function functionSummary(file) {
@@ -59,6 +61,7 @@ export async function structuralCheck(original, task, paths, options, tree) {
     detail = error.message;
   }
   const violations = ratchet(recovered.before,measured,paths,tree);
+  if(recovered.unresolved?.length)violations.unshift(...recovered.unresolved);
   if (detail) violations.unshift({name:"checkpoint function measurements",reason:detail,status:"INCONCLUSIVE"});
   const ratchetDigest = digest(JSON.stringify({violations, sloc: measured.sloc}));
   // Only a project-total SLOC rise may be authorized; per-file, function and
@@ -78,6 +81,7 @@ export async function structuralCheck(original, task, paths, options, tree) {
     data:{violations,sloc:measured.sloc,projects:measured.projects,functions,lizardVersion:measured.lizardVersion,
       ratchet:ratchetDigest,
       ...(authorized && {growthAuthorized: measured.sloc - failing[0].baseline}),
+      unresolvedMeasurements:violations.filter(v=>v.status==='INCONCLUSIVE'),
       recoveredBaseline:recovered.recoveredBaseline,measuredFiles:paths.filter(p=>measured.files[p] && !measured.files[p].issue)}};
 }
 

@@ -119,7 +119,8 @@ async function finalPytest(task,step,current,ctx,spec,python,options){
   for(const [path,pin] of Object.entries(step.witnessTestPins??{})){
     if(same(current.files[path]?.[1],pin) || prior?.files[path])continue;
     const accepted=historical?.pins[path];
-    if(!accepted || !same(pin,accepted))throw new Error('Changed interface test requires accepted differential proof: '+path);
+    const created=pin===null && ctx.final.history.get(path)?.some(row=>row.source===historical?.source && same(row.identity,accepted) && row.checks.includes(name));
+    if(!accepted || !same(pin,accepted) && !created)throw new Error('Changed interface test requires accepted differential proof: '+path);
     await acceptedOracle(task,ctx,path,accepted,historical.source);
   }
   // Ordinary and invariant selectors are also oracles. Later test-only

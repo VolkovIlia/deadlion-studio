@@ -309,7 +309,7 @@ export async function witnessProjections(current,steps,tree,final=false){
     if(!selected.has(r.milestone))continue;
     if(!same(current.steps[r.milestone],selected.get(r.milestone)))refuse('selected milestone declaration changed');
     let rows=await derive(current,tree,grant,r);
-    if(final && rows.some((row,i)=>!(r.grant!==currentChallenge?rebasedMember:approvedMember)(row.member,r.members[i])))rows=await acceptedWitness(current,r,challenge,rows);
+    if(final && rows.length===r.members.length && rows.some((row,i)=>!(r.grant!==currentChallenge?rebasedMember:approvedMember)(row.member,r.members[i])))rows=await acceptedWitness(current,r,challenge,rows);
     const rebased=r.grant!==currentChallenge;
     if(rows.length!==r.members.length ||
         rows.some((row,i)=>!(rebased?rebasedMember:approvedMember)(row.member,r.members[i])))
