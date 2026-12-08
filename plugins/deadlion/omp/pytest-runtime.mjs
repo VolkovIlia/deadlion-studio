@@ -100,7 +100,7 @@ export async function pythonRuntime(python, scratch, codegenPython) {
       }
     }
     prefixMounts.push(...ro(prefix, prefix));
-    env.PATH = join(prefix, 'bin') + ':/runtime/bin:/usr/bin:/bin';
+    env.PATH = (codegenPython ? '/venv/bin:' : '') + join(prefix, 'bin') + ':/runtime/bin:/usr/bin:/bin';
   }
   const stdlib = join(prefix, 'lib', runtime.name, 'site-packages');
   mounts.push(...await runtimeDirectory(stdlib, `/venv/lib/${runtime.name}/site-packages`));

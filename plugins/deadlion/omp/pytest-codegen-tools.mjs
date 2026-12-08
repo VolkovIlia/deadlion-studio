@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
 import {mkdir,open,realpath,writeFile} from 'node:fs/promises';
-import {dirname,join} from 'node:path';
+import {basename,dirname,join} from 'node:path';
 
 // Reproduce from official PyPI wheels (wheel SHA256, not the mutable local RECORD):
 // datamodel_code_generator-0.56.0-py3-none-any.whl: a0559683fbe90cdf2ce9b6637e3adae3e3a8056a8d0516df581d486e2834ead2
@@ -24,6 +24,17 @@ if __name__ == "__main__":
         sys.argv[0] = sys.argv[0][:-4]
     sys.exit(main())
 `;
+// Exact wrappers emitted by pip/distlib, not arbitrary host code.
+const pipBodies = ["# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom datamodel_code_generator.__main__ import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n","# -*- coding: utf-8 -*-\nimport sys\nfrom datamodel_code_generator.__main__ import main\nif __name__ == '__main__':\n    if sys.argv[0].endswith('.exe'):\n        sys.argv[0] = sys.argv[0][:-4]\n    sys.exit(main())\n"];
+// Only a versioned alias in the same approved bin resolving to the same binary is valid.
+export async function approvedGeneratorLauncher(installed,python) {
+  const newline=installed.indexOf('\n');
+  const interpreter=installed.slice(2,newline);
+  if(!installed.startsWith('#!') || newline<0 || ![uvBody,...pipBodies].includes(installed.slice(newline+1)))return false;
+  if(interpreter===python)return true;
+  if(dirname(interpreter)!==dirname(python) || !/^python3(?:\.\d+t?)?$/.test(basename(interpreter)))return false;
+  try{return await realpath(interpreter)===await realpath(python);}catch{return false;}
+}
 const ruffHash = 'fc7c04958b31455b53dc9daf2ff2394e722a0abc07562b5a10414c34403f3a2d';
 const packageHash = 'eb823c96d2fe8c8ae398431fc0e2253aa7269a163e4a06804aea62fbfffe6f02';
 const packageName = 'datamodel_code_generator';
@@ -69,7 +80,7 @@ export async function codegenMounts(python,site,destination,scratch) {
   const prefix = dirname(dirname(python));
   const records = await record(site,packageName+'-0.56.0');
   const installed = await executable(prefix,'datamodel-codegen',records,4096);
-  if (installed.toString() !== `#!${python}\n${uvBody}`)
+  if (!await approvedGeneratorLauncher(installed.toString(),python))
     throw new Error('Unapproved generator entry point or interpreter');
   const ruff = await executable(prefix,'ruff',await record(site,'ruff-0.16.2'),32<<20);
   if (hash(ruff) !== ruffHash) throw new Error('Unapproved Ruff executable');

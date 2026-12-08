@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.88] - 2026-12-08
+
+- Reuse the reviewed codegen capsule profile at execution for independently approved pytest selectors of the same original contracts test files and pinned interpreter, without changing existing catalog grants or mounting ordinary venv bin directories.
+- Accept exact canonical pip/distlib and uv generator launchers with same-interpreter aliases; retain wheel inventory, RECORD and executable hash checks. Prefer verified guest tools on PATH.
+
 ## [4.6.87] - 2026-12-07
 
 - A codegen venv's approved prefix is mounted read-only at its original path inside the capsule, so `bin/*` shebangs and generator/interpreter paths resolve. Its `bin` is prepended to `PATH` for subprocesses; the capsule no longer leaves only `/usr/bin`.
