@@ -18,7 +18,7 @@ def installed(root, server):
     # Retain the runtime bus for systemd-run --user benchmark isolation, never host profile paths.
     env = {k: v for k, v in os.environ.items() if k == 'XDG_RUNTIME_DIR' or not k.startswith(('DL_', 'PI_', 'OMP_', 'XDG_'))}
     env.update(HOME=str(root), PI_CONFIG_DIR='.omp', PI_CODING_AGENT_DIR=str(profile),
-               XDG_STATE_HOME=str(root / 'state'), FIXTURE_API_KEY='unused')
+               XDG_STATE_HOME=str(root / 'state'), FIXTURE_API_KEY='unused', DL_OMP_MANAGED_SESSION='1')
     catalog = root / 'catalog'
     shutil.copytree(PLUGIN, catalog / 'plugins/deadlion', ignore=shutil.ignore_patterns('__pycache__'))
     version = load(PLUGIN / '.claude-plugin/plugin.json')['version']

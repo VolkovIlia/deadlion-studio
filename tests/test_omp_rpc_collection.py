@@ -32,7 +32,8 @@ def test_legacy_collect_keeps_its_notification_when_there_is_no_result_file(tmp_
     assert RUNNER["collect_response"](tmp_path / "operation.json", "operation", notice) is notice
 
 
-def test_supervisor_collects_without_rpc_ui_events(tmp_path):
+@pytest.mark.parametrize("notifications", [False, True])
+def test_supervisor_collects_without_relying_on_rpc_ui_events(tmp_path, notifications):
     mock = """
 import json
 from pathlib import Path
@@ -45,6 +46,7 @@ path = Path(sys.argv[1])
 operation = "00000000-0000-0000-0000-000000000001"
 pending = {"state": "PENDING", "task": "task", "report": {"operation": {"state": "PENDING", "id": operation}}}
 collects = 0
+notifications = sys.argv[2] == "True"
 send(type="ready")
 for line in sys.stdin:
     request = json.loads(line)
@@ -64,10 +66,13 @@ for line in sys.stdin:
     else:
         path.write_text(json.dumps({"state": "INCOMPLETE", "task": "task", "reason": "collected refusal"}))
     path.with_name("operation.json").write_text(json.dumps({"id": operation, "result": result}))
+    if notifications:
+        for _ in range(2):
+            send(type="extension_ui_request", method="notify", message=json.dumps(result))
     send(type="prompt_result", id=identifier, status="completed", agentInvoked=False)
 """
     verdict_path = tmp_path / "verdict.json"
-    with subprocess.Popen([sys.executable, "-c", mock, str(verdict_path)],
+    with subprocess.Popen([sys.executable, "-c", mock, str(verdict_path), str(notifications)],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as omp:
         try:
             assert RUNNER["supervise"](omp, verdict_path, "Verify", time.monotonic() + 5) == {

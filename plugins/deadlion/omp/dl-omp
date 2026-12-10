@@ -16,6 +16,9 @@ import threading
 import time
 
 
+AMBIGUOUS_NOTICE = object()
+
+
 def feed(stream, events):
     try:
         for line in stream:
@@ -77,13 +80,11 @@ def prompt_result(process, events, request, message, operator, text_notice=False
             try:
                 data = json.loads(event.get("message", ""))
             except ValueError:
-                if text_notice:
+                if text_notice and notice is None:
                     notice = event.get("message")
                 continue
             if isinstance(data, dict) and "status" in data:
-                if notice is not None:
-                    raise ValueError("ambiguous operation result")
-                notice = data
+                notice = data if notice is None else AMBIGUOUS_NOTICE
         if event.get("id") == request:
             if kind == "response" and not event.get("success"):
                 raise ValueError(event.get("error") or "OMP request failed")
@@ -110,6 +111,8 @@ def pending_id(verdict):
 
 
 def collected(notice, verdict, pending, operation):
+    if notice is AMBIGUOUS_NOTICE:
+        raise ValueError("ambiguous operation result")
     if isinstance(notice, str):
         raise ValueError("OMP collect command returned: " + notice)
     if not isinstance(notice, dict) or notice.get("status") not in {"PASS", "FAIL", "NOT VERIFIED"}:
