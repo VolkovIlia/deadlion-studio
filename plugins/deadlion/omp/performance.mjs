@@ -978,5 +978,7 @@ export function registerPerformance(pi, { toolDriven }) {
 }
 
 export default function performance(pi) {
-  registerPerformance(pi, { toolDriven: process.env.DL_OPERATION_COLLECTOR !== "supervisor" });
+  registerPerformance(pi, {
+    toolDriven: process.env.DL_OPERATION_COLLECTOR !== "supervisor" && process.env.DL_OMP_MANAGED_SESSION !== "1",
+  });
 }

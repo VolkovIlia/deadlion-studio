@@ -205,6 +205,7 @@ jobs:
         if: steps.isolation.outputs.available == 'true'
         env:
           SCENARIO: ${{ matrix.scenario }}
+          DL_OMP_MANAGED_SESSION: "1" # Exercise the managed lifecycle in the legacy scripted scenarios.
           DL_TEST_EXTENDED_OMP: ${{ matrix.extended && '1' || '0' }}
         run: |
           set -euo pipefail
