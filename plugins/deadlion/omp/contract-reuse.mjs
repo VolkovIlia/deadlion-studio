@@ -30,6 +30,7 @@ export function reviewedExclusions(contract, candidateRoot, contractPath) {
 export function contractEnvironment(task, name, source = process.env) {
   const env = { ...source };
   delete env.DL_VERDICT_FILE;
+  delete env.DL_OPERATION_RESULT_FILE;
   delete env.DL_RESUME_TASK;
   if (name === "approved contracts") {
     env.DL_PERF_BASE = task.base;

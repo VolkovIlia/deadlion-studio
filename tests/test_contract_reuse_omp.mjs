@@ -32,8 +32,8 @@ test("only explicit nondependencies can change without invalidating the performa
 });
 
 test("RPC restart preserves the measured environment; workload inputs still invalidate reuse", () => {
-  const original = {PATH:"/bin", LANG:"C", DL_VERDICT_FILE:"/first/verdict", DL_RESUME_TASK:"0"};
-  const resumed = {...original, DL_VERDICT_FILE:"/second/verdict", DL_RESUME_TASK:"1"};
+  const original = {PATH:"/bin", LANG:"C", DL_VERDICT_FILE:"/first/verdict", DL_OPERATION_RESULT_FILE:"/first/operation.json", DL_RESUME_TASK:"0"};
+  const resumed = {...original, DL_VERDICT_FILE:"/second/verdict", DL_OPERATION_RESULT_FILE:"/second/operation.json", DL_RESUME_TASK:"1"};
   const prepared = source => contractEnvironment(task, "approved contracts", source);
   const id = source => scopedContractIdentity(task, tree, tools, "approved contracts", argv, prepared(source), []);
   assert.deepEqual(prepared(resumed), {PATH:"/bin", LANG:"C", DL_PERF_BASE:"base", DL_PERF_PROJECT_SCOPE:"conservative"});
