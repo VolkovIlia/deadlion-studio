@@ -18,13 +18,14 @@ import { checkEligible } from "./check-schedule.mjs";
 import { chargeAnalysis, operationTimeout, timeLeft } from "./execution.mjs";
 import { importEvidence } from "./import-evidence.mjs";
 import { borrowedFunctionalChecks } from "./functional-receipts.mjs";
-import { analyzerOnlyChange, declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
+import { analyzerOnlyChange, coreOnlyChange, declaredInputs, inputDifferences, pinnedInputs, protectedInputChanges } from "./input-diff.mjs";
 import { scopedPytestArgv } from "./plan-check-proposal.mjs";
 import { checkoutBytes } from "./task-input.mjs";
 import { contractEnvironment, contractIdentity, loadContractEvidence } from "./contract-reuse.mjs";
 import { campaignPytestCheck, revisionContext, revisionDeficit } from "./pytest-campaign.mjs";
 import { adoptCampaignPython, boundRefusal, observeInputs, repinApprovedCommand, requalificationDigest } from "./requalify.mjs";
-import { runProjectedContracts } from "./contracts-command.mjs";
+import { runContainedContracts, runProjectedContracts } from "./contracts-command.mjs";
+import { contractsGate } from "./prerequisite-contracts.mjs";
 import { runBoundaryGate } from "./boundary-command.mjs";
 
 const semanticSource = p => supported(p) || /\.(h|hpp|tsx|jsx|mjs|cjs)$/.test(p);
@@ -559,6 +560,7 @@ async function approvedCommands(task, checks, run, area, current, revisions, opt
       checks.push({...commandEvidence("plan: "+step.name,result,false),executed:true,boundaryBudget});
     }
     else if (step.campaignCatalog && step.contractRuntime) await runProjectedContracts(step,cwd,run);
+    else if (step.campaignCatalog && contractsGate(step)) await runContainedContracts(step,cwd,run);
     else await run("plan: " + step.name, step.argv, false, process.env, cwd);
     const result = checks.at(-1);
     if (step.type === "functional" || step.type === "invariant") bindTestEvidence(result, step, task);
@@ -829,8 +831,10 @@ export function declaredProtectedInputs(task, protectedInputs) {
   return declaredInputs(task.refactor?.step?.scope ?? [], task.root, protectedInputs);
 }
 
-export async function verifyToolInputs(task, options) {
+export async function verifyToolInputs(task, options, { coreOnly = false } = {}) {
   const tools = await observeInputs(task, options);
+  const coreUpgrade = (task.autonomous || task.nativeGoal) && coreOnlyChange(task.tools, tools);
+  if (coreOnly && !coreUpgrade) return tools;
   if (JSON.stringify(pinnedInputs(task.tools)) !== JSON.stringify(pinnedInputs(tools))) {
     const differences = inputDifferences(task.tools, tools);
     const beforeInputs = task.tools.inputs ?? {};
@@ -903,7 +907,7 @@ export async function verifyToolInputs(task, options) {
     // re-pinned in place and the checks rerun; the fresh receipt is the evidence.
     const analyzerOnly = analyzer.analyzerOnly && protectedInputs.length === 0;
     const benign = changedInputs.every(path => configs.has(path)) && sameTools || analyzerOnly;
-    if (tools.core !== task.tools.core || !benign) {
+    if (!coreUpgrade && (tools.core !== task.tools.core || !benign)) {
       if (task.state !== "AWAITING_APPROVAL" && task.state !== "AWAITING_RESTART" &&
           await adoptCampaignPython(task, tools, options)) return tools;
       const challenge = requalificationDigest(task, tools, changedInputs);
@@ -917,13 +921,18 @@ export async function verifyToolInputs(task, options) {
       after: tools,
       differences,
       changedInputs,
-      cause: appeared.length ? "newly available analyzer: " + appeared.join(", ") :
+      cause: coreUpgrade ? "loaded Deadlion Core changed; fresh verification required" :
+        appeared.length ? "newly available analyzer: " + appeared.join(", ") :
         analyzerOnly ? "analyzer identity re-pinned automatically: " + analyzer.changed.join(", ") :
         "verifier toolchain or LSP configuration repair",
       baselineHash: task.baselineHash,
     }];
-    task.tools = { ...tools, integration: task.tools.integration };
-    if (analyzerOnly && (task.state === "AWAITING_APPROVAL" || task.state === "AWAITING_RESTART")) {
+    task.tools = coreUpgrade ? tools : { ...tools, integration: task.tools.integration };
+    if (coreUpgrade) {
+      delete task.fullGate;
+      delete task.contractEvidence;
+    }
+    if ((coreUpgrade || analyzerOnly) && (task.state === "AWAITING_APPROVAL" || task.state === "AWAITING_RESTART")) {
       task.state = "IMPLEMENTATION";
       delete task.last;
       delete task.blocker;

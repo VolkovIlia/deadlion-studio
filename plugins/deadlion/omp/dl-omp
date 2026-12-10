@@ -66,7 +66,7 @@ def rpc_events(events, deadline):
     raise ValueError("supervisor deadline reached")
 
 
-def prompt_result(process, events, request, message, operator):
+def prompt_result(process, events, request, message, operator, text_notice=False):
     process.stdin.write(json.dumps(dict(type="prompt", id=request, message=message)) + "\n")
     process.stdin.flush()
     result = None
@@ -77,6 +77,8 @@ def prompt_result(process, events, request, message, operator):
             try:
                 data = json.loads(event.get("message", ""))
             except ValueError:
+                if text_notice:
+                    notice = event.get("message")
                 continue
             if isinstance(data, dict) and "status" in data:
                 if notice is not None:
@@ -108,7 +110,9 @@ def pending_id(verdict):
 
 
 def collected(notice, verdict, pending, operation):
-    if not notice or notice.get("status") not in {"PASS", "FAIL", "NOT VERIFIED"}:
+    if isinstance(notice, str):
+        raise ValueError("OMP collect command returned: " + notice)
+    if not isinstance(notice, dict) or notice.get("status") not in {"PASS", "FAIL", "NOT VERIFIED"}:
         raise ValueError("missing or invalid collect result")
     job = notice.get("operation")
     if job is not None:
@@ -132,7 +136,17 @@ def collected(notice, verdict, pending, operation):
     return None, None
 
 
-def supervise(process, path, prompt, deadline):
+def collect_response(path, operation, notice):
+    if not path.exists():
+        return notice
+    response = json.loads(path.read_bytes())
+    if (not isinstance(response, dict) or response.get("id") != operation or
+            not isinstance(response.get("result"), dict)):
+        raise ValueError("collect response belongs to a different operation")
+    return response["result"]
+
+
+def supervise(process, path, prompt, deadline, campaign_run=False):
     inbox = queue.Queue()
     threading.Thread(target=feed, args=(process.stdout, inbox), daemon=True).start()
     events = rpc_events(inbox, deadline)
@@ -145,13 +159,20 @@ def supervise(process, path, prompt, deadline):
             if sum(c["name"].lstrip("/") == "deadlion" for c in commands) != 1:
                 raise ValueError("Deadlion command missing or duplicated")
             break
+    if campaign_run:
+        status, notice = prompt_result(process, events, "campaign-run", "/deadlion refactor run", True, text_notice=True)
+        if status != "completed" or not isinstance(notice, str) or not notice.startswith("Next prompt will run the campaign from "):
+            raise ValueError(notice if isinstance(notice, str) else f"Campaign authorization did not complete ({status})")
     operation = pending = None
+    operation_path = path.with_name("operation.json")
     for sequence in range(sys.maxsize):
         if time.monotonic() >= deadline:
             raise ValueError("supervisor deadline reached")
         if not operation:
             path.unlink(missing_ok=True)
-        status, notice = prompt_result(process, events, str(sequence), prompt, bool(operation))
+        else:
+            operation_path.unlink(missing_ok=True)
+        status, notice = prompt_result(process, events, str(sequence), prompt, bool(operation), text_notice=bool(operation))
         verdict = json.loads(path.read_bytes()) if path.exists() else {}
         if status != "completed":
             # Budget enforcement writes the task-bound refusal before aborting OMP.
@@ -162,6 +183,7 @@ def supervise(process, path, prompt, deadline):
                 return verdict
             return {"state": "CANCELLED" if status == "aborted" else "INCOMPLETE", "reason": f"OMP prompt {status}"}
         if operation:
+            notice = collect_response(operation_path, operation, notice)
             prompt, operation = collected(notice, verdict, pending, operation)
             if prompt:
                 continue
@@ -176,6 +198,8 @@ def main():
     parser.add_argument("prompt")
     parser.add_argument("--seconds", type=int, required=True, help="approved elapsed-time limit for this RPC run")
     parser.add_argument("--resume", help="OMP session id or path for unfinished work")
+    parser.add_argument("--extension", type=Path, help="explicit Deadlion OMP extension entry point")
+    parser.add_argument("--campaign-run", action="store_true", help="authorize the existing campaign in this OMP session before prompting")
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
     if args.seconds <= 0:
@@ -183,17 +207,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix="deadlion-rpc-") as tmp:
         path = Path(tmp) / "verdict.json"
         cmd = ["omp", "--mode", "rpc", "--no-judge", "--no-spotlight"]
+        if args.extension:
+            cmd.extend(["--extension", str(args.extension.resolve())])
         if args.resume:
             cmd.extend(["--resume", args.resume])
         if args.offline:
             cmd.append("--offline")
         proc = subprocess.Popen(cmd, env={**os.environ, "DL_VERDICT_FILE": str(path),
                                          "DL_OPERATION_COLLECTOR": "supervisor",
+                                         "DL_OPERATION_RESULT_FILE": str(path.with_name("operation.json")),
                                          "DL_RESUME_TASK": "1" if args.resume else "0"},
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
         deadline = time.monotonic() + args.seconds
         try:
-            verdict = supervise(proc, path, args.prompt, deadline)
+            verdict = supervise(proc, path, args.prompt, deadline, args.campaign_run)
         except KeyboardInterrupt:
             verdict = {"state": "CANCELLED"}
         except (OSError, ValueError) as error:

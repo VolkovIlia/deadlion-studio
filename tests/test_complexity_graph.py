@@ -105,6 +105,22 @@ def test_context_truncation_is_reported(tmp_path, monkeypatch):
         project_findings(tmp_path, [a,b])
 
 
+def test_wide_explicit_scope_includes_cross_file_witness(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    inputs = [tmp_path / f"module_{index:03}.py" for index in range(165)]
+    for path in inputs:
+        path.write_text("def f(n): return n\n")
+    entry, helper = inputs[-2:]
+    entry.write_text(f"from {helper.stem} import hop\ndef f(n): return hop(n-1)+hop(n-2) if n>1 else n\n")
+    helper.write_text(f"from {entry.stem} import f\ndef hop(n): return f(n)\n")
+
+    rows, partial = project_findings(tmp_path, inputs)
+
+    assert not partial
+    assert {row["file"] for row in rows} == {str(entry)}
+    assert set(rows[0]["related_files"]) == {str(entry), str(helper)}
+
+
 # Independently labeled project cases; the original holdout stays frozen.
 PROJECT_CASES = [
     ("attribute-alias", "again = remote.forward\n return again(depth-1)+again(depth-2)",

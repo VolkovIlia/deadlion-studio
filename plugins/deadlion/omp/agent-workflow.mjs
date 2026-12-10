@@ -12,23 +12,7 @@ import {currentApproval,operatorWait} from './approval-wait.mjs';
 import {boundRefusal,observeInputs,repinApprovedCommand,requalificationDigest,requalify} from './requalify.mjs';
 
 const negative = reason => ({status:'NOT VERIFIED',reason});
-const safe = 'Keep existing permissions';
-const allow = 'Authorize these checks';
 const busy = task => activeOperation(task) || task?.lastOperation && !task.lastOperation.collected;
-
-// A tool argument, timeout default, chat reply or headless fallback is not consent.
-async function consent(ctx,question,signal){
-  signal?.throwIfAborted();
-  const host=ctx.toolContext?.hasUI ? ctx.toolContext : ctx;
-  if(!host.hasUI || !host.ui)return false;
-  if(host.ui.askDialog){
-    const answer=await host.ui.askDialog([{id:'checks',header:'Verifier permissions',question,
-      options:[{label:safe},{label:allow}],recommended:0}],{signal});
-    const row=answer?.kind==='submit' && answer.results?.find(r=>r.id==='checks');
-    return !signal?.aborted && row && !row.timedOut && row.selectedOptions?.length===1 && row.selectedOptions[0]===allow;
-  }
-  return !!host.ui.confirm && await host.ui.confirm('Verifier permissions',question,{signal})===true && !signal?.aborted;
-}
 
 function selection(project,components){
   const scopes=components ? JSON.parse(components) : Object.fromEntries(project.suites.filter(s=>s.proposedScope.length).map(s=>[s.id,s.proposedScope]));
@@ -64,8 +48,9 @@ export async function setupAction(ctx,args,signal,task){
     }
     return {status:'ALREADY AUTHORIZED',next:'Use action=campaign; no additional approval is needed.'};
   }
-  if(!await consent(ctx,`Authorize host execution of these project commands and native analyzers for ${JSON.stringify(root)}? Existing setup checks will be replaced.\n${JSON.stringify(proposed)}`,signal))
-    return negative('No new host permissions granted. Use isolated checks or continue independent work.');
+  const challenge=digest(JSON.stringify({fingerprint,checks:proposed}));
+  if(args.approval!==challenge)return {status:'PROPOSAL',challenge,checks:proposed,
+    next:'Call approve_setup with approval set to this challenge and the same components.'};
   await authorizeSetup(ctx,fingerprint,scopes,signal,save,stateHome());
   if(task?.refactor){
     try {
@@ -87,14 +72,8 @@ export async function reviewChecks(ctx,args,signal){
   if(preview.status!=='PROPOSAL')return preview;
   const token=preview.challenge??preview.next?.match(/^\/deadlion refactor automate ([a-f0-9]{64})$/)?.[1];
   if(!token)throw new Error('Cannot identify the exact check proposal');
-  if(args.action==='plan_checks')return {...preview,challenge:token,next:'Use action=approve_checks for this exact proposed grant; prefer already authorized work.'};
-  // A witness that only maps already granted checks to consumers adds no host
-  // permission: attach it without asking the operator.
-  if(preview.selfAuthorized===true)return automateCampaign(ctx,{approval:token},signal);
-  const shown={campaign:preview.campaign,revision:preview.revision,replacement:preview.replacement,
-    checks:preview.checks?.map(({argv,cwd,scope,milestones,type,requirement})=>({argv,cwd,scope,milestones,type,requirement})),
-    invariantSuites:preview.invariantSuites,witnesses:preview.witnesses};
-  if(!await consent(ctx,`Authorize these campaign verification commands and scopes?\n${JSON.stringify(shown)}`,signal))return negative('No new checks granted. Continue existing authorized work.');
+  if(args.action==='plan_checks' || !preview.selfAuthorized && args.approval!==token)
+    return {...preview,challenge:token,next:'Call approve_checks with approval set to this challenge and the same request.'};
   return automateCampaign(ctx,{approval:token},signal);
 }
 
@@ -128,7 +107,7 @@ export async function refreshPreflight(controller,ctx,task,plan,signal){
   });
 }
 
-export async function reviewTools(controller,ctx,task,signal){
+export async function reviewTools(controller,ctx,task,args,signal){
   const key=controller.session(ctx), wait=operatorWait(task), report=task?.last;
   if(!wait?.requalification || task.state!=='AWAITING_APPROVAL' || busy(task) || task.cwd!==ctx.cwd)
     return negative('No eligible verifier requalification for this task.');
@@ -151,14 +130,15 @@ export async function reviewTools(controller,ctx,task,signal){
   const changedInputs=[...new Set([...Object.keys(task.tools.inputs??{}),...Object.keys(observed.inputs??{})])]
     .filter(path=>JSON.stringify(task.tools.inputs?.[path])!==JSON.stringify(observed.inputs?.[path]));
   // A changed linter or language server is a tool identity, not an oracle.
-  // Re-pin it and rerun; only protected/oracle/policy changes need the native question.
+  // A new oracle still requires a fresh proposal and the protected-input checks.
   const analyzerOnly=!protectedInputChanges(task.tools,observed,changedInputs).length &&
     analyzerOnlyChange(task.tools,observed).analyzerOnly;
   // The question authorizes the inputs observed now, not the digest of an older
   // refusal: an updated verifier or environment legitimately changes them.
   const challenge=requalificationDigest(task,observed,changedInputs);
-  if(!analyzerOnly && !await consent(ctx,`Use these changed verifier inputs for ${task.id}? The existing refusal is retained.\n${reason}`,signal))
-    return negative('Existing verifier pins retained. No verification result was accepted.');
+  if(!analyzerOnly && args.approval!==challenge)
+    return {status:'PROPOSAL',task:task.id,reason,challenge,
+      next:'Call requalify with approval set to this challenge to rerun with the observed inputs.'};
   const apply=()=>requalify(controller,task,key,challenge,guard);
   const note=task.refactor ? await withCampaignLock(task.refactor.directory,apply) : await apply();
   return {status:'NOT VERIFIED',task:task.id,next:note+'. Run fresh verification.'};

@@ -241,8 +241,19 @@ def discover_tests(root, paths, manifests):
     return suites
 
 
-def integration_digest():
+def core_digest():
+    core = Path(__file__).resolve().parents[1] / "skills"
     digest = hashlib.sha256()
+    for parent in ("performance", "suckless-code"):
+        for path in sorted((core / parent).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(str(path.relative_to(core)).encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
+def integration_digest(core):
+    digest = hashlib.sha256()
+    digest.update(bytes.fromhex(core))
     for path in sorted(Path(__file__).resolve().parent.iterdir()):
         if path.is_file():
             digest.update(path.name.encode() + b"\0" + path.read_bytes())
@@ -275,17 +286,12 @@ if __name__ == "__main__":
         print(json.dumps(discover()))
         sys.exit(0)
     if sys.argv[1:] == ["--integration"]:
-        print(integration_digest())
+        print(integration_digest(core_digest()))
         sys.exit(0)
-    core = Path(__file__).resolve().parents[1] / "skills"
-    h = hashlib.sha256()
-    for parent in ("performance", "suckless-code"):
-        for path in sorted((core / parent).rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
-                h.update(str(path.relative_to(core)).encode() + b"\0" + path.read_bytes())
+    core = core_digest()
     policy = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
     runtime = runtime_version(json.loads(sys.argv[2]) if len(sys.argv) > 2 else None)
-    print(json.dumps(dict(core=h.hexdigest(), integration=integration_digest(), inputs=approval_inputs(policy),
+    print(json.dumps(dict(core=core, integration=integration_digest(core), inputs=approval_inputs(policy),
                           configs=sorted(config_inputs()), protected=sorted(protected_inputs(policy)),
                           approvedCommands=approved_commands(policy, Path.cwd()),
                           protectedArtifacts=sorted(protected_inputs(policy, include_executable=False)),

@@ -41,7 +41,11 @@ const engineeringControls = new Set(["deadlion.policy", "deadlion.preparing", "d
   "deadlion.waiting", "deadlion.campaign", "deadlion.operation", "deadlion.current-milestone"]);
 const controlMessage = m => m.role === "custom" && engineeringControls.has(m.customType);
 export class EngineeringSession {
-  constructor(pi, startupSlice) { this.pi = pi; this.startup = new Startup(startupSlice); }
+  constructor(pi, startupSlice, { toolDriven = false } = {}) {
+    this.pi = pi;
+    this.startup = new Startup(startupSlice);
+    this.toolDriven = toolDriven;
+  }
   tasks = new Map();
   campaigns = new Map();
   unavailable = new Set();
@@ -214,6 +218,8 @@ export class EngineeringSession {
         pending.collectSession = key;
         await persist(task);
       }
+      if (op === "collect" && process.env.DL_OPERATION_RESULT_FILE)
+        await save(process.env.DL_OPERATION_RESULT_FILE, {id, result:response});
       return response;
     }
     if (activeOperation(task ?? {}) && command !== "stop") throw new Error("Collect or cancel the pending verification operation first");
@@ -414,6 +420,9 @@ export class EngineeringSession {
       task = await this.taskFor(ctx, nativeGoal?.objective ?? event.prompt, true);
       job.abort.signal.throwIfAborted();
       if (!task && this.campaigns.has(key)) return await showCampaign(ctx, this.campaigns.get(key));
+      if (operatorWait(task)?.requalification && (task.autonomous || task.nativeGoal))
+        await verifyToolInputs(task, { signal: job.abort.signal }, { coreOnly: true }).catch(() => {});
+      job.abort.signal.throwIfAborted();
       const reason = waitReason(task);
       if (reason) {
         showTaskStatus(ctx, reason);
@@ -470,7 +479,7 @@ export class EngineeringSession {
     owners.set(key, { controller:this, cwd:ctx.cwd, agent:ctx.agent?.id, task, ctx });
     clearTimeout(this.timers.get(key));
     const remaining = limit(task.deadline) - Date.now();
-    if (remaining <= 2 ** 31 - 1) {
+    if (!this.toolDriven && remaining <= 2 ** 31 - 1) {
       const timer = setTimeout(async () => {
         if (this.active.get(key) !== generation || terminal.has(task.state)) return;
         generation.abort();
@@ -479,7 +488,7 @@ export class EngineeringSession {
       timer.unref();
       this.timers.set(key, timer);
     }
-    await restoreCompletedOperation(task, this.signal(ctx), ctx.sessionManager?.getSessionId(), {
+    await restoreCompletedOperation(task, this.signal(ctx), ctx.sessionManager?.getSessionId(), this.toolDriven ? undefined : {
       run: signal => this.fullCheck(task, signal, ctx, true), inputs: verifyToolInputs,
     });
     if (activeOperation(task)) {
@@ -914,9 +923,9 @@ export class EngineeringSession {
   }
   async correction(task, event, ctx) { return correction(this, task, event, ctx); }
   async context(event, ctx) {
-    if (event.messages?.some(controlMessage) && await this.nativePlan(ctx))
+    if (event.messages?.some(controlMessage) && (this.toolDriven || await this.nativePlan(ctx)))
       return {messages:event.messages.filter(m => !controlMessage(m))};
-    return recoveryContext(this, event, ctx);
+    if (!this.toolDriven) return recoveryContext(this, event, ctx);
   }
 }
 
@@ -933,10 +942,27 @@ async function planAmendment(event, view) {
   return resolve(current.root, current.path) === resolve(current.root, paths[0]);
 }
 
-export default function performance(pi) {
-  const controller = new EngineeringSession(pi);
+export function registerPerformance(pi, { toolDriven }) {
+  const controller = new EngineeringSession(pi, undefined, { toolDriven });
   registerVerifier(pi, controller);
   pi.on("context", controller.context.bind(controller));
+  pi.on("session_shutdown", controller.session_shutdown.bind(controller));
+  if (toolDriven) {
+    // Observe only the exact command returned by characterize_imports.
+    pi.on("tool_call", async (event, ctx) => {
+      const task = controller.tasks.get(controller.session(ctx));
+      if (task?.importCheck && event.toolName === "bash" && event.input?.command === task.importCheck.command)
+        await startImportCheck(task, event, ctx).catch(() => {});
+    });
+    pi.on("tool_result", async (event, ctx) => {
+      const task = controller.tasks.get(controller.session(ctx));
+      if (task?.importCheck?.call && ctx.agent?.kind !== "sub")
+        await captureImportCheck(task, event).catch(() => {});
+    });
+    commands(pi, controller.taskFor.bind(controller), controller.fullCheck.bind(controller), controller.transition.bind(controller),
+      ctx => controller.campaigns.get(controller.session(ctx))?.text);
+    return;
+  }
   pi.on("before_agent_start", controller.before_agent_start.bind(controller));
   pi.on("goal_updated", controller.goal_updated.bind(controller));
   pi.on("tool_call", controller.tool_call.bind(controller));
@@ -946,8 +972,11 @@ export default function performance(pi) {
   pi.on("tool_result", controller.tool_result.bind(controller));
   pi.on("turn_end", controller.turn_end.bind(controller));
   pi.on("agent_end", controller.agent_end.bind(controller));
-  pi.on("session_shutdown", controller.session_shutdown.bind(controller));
   pi.on("session_stop", controller.session_stop.bind(controller));
   commands(pi, controller.taskFor.bind(controller), controller.fullCheck.bind(controller), controller.transition.bind(controller),
     ctx => controller.campaigns.get(controller.session(ctx))?.text, ctx => controller.preparing(ctx) && preparing);
+}
+
+export default function performance(pi) {
+  registerPerformance(pi, { toolDriven: process.env.DL_OPERATION_COLLECTOR !== "supervisor" });
 }

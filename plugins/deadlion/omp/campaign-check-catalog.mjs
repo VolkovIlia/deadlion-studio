@@ -21,7 +21,7 @@ export function changedOriginalProtectedInput(origin,current){
 }
 import {campaignWorkspace,checkpoint} from './refactor-state.mjs';
 import {observeCampaignPolicy} from './campaign-policy.mjs';
-import {projectedScriptInputs} from './prerequisite-contracts.mjs';
+import {contractsGate,projectedScriptInputs} from './prerequisite-contracts.mjs';
 import {boundaryInputs} from './boundary-projection.mjs';
 import {qualifyCodegenGroups} from './pytest-codegen-group.mjs';
 import {replacementRecords,reviewReplacement} from './catalog-replacements.mjs';
@@ -330,6 +330,7 @@ async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts)
   const inputs=entry.projectedScript ? await projectedScriptInputs(current,entry,tree,requireArtifacts,expected.executable) :
     {catalogInputs:Object.keys(expected.files)};
   return {...spec,campaignCatalog:true,...inputs,
+    ...(contractsGate(entry) && !entry.projectedScript && {contractsCapsule:{shell:observed.executable}}),
     ...(entry.type==='functional' && {requireTestCount:'catalog'})};
 }
 
@@ -431,7 +432,9 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false,
     await refusedChecks(current,steps,{checks,missing},select);
     await selectPrerequisites(current,revision,steps,{checks,missing},select);
     await selectWitnesses(current,steps,tree,checks,missing,select,final);
-    missing.push(...await qualifyCodegenGroups(checks,revision));
+    const finalSteps=steps.length===Object.keys(current.steps).length &&
+      steps.every(step=>Object.hasOwn(current.results,step.id)) ? current.steps : undefined;
+    missing.push(...await qualifyCodegenGroups(checks,revision,finalSteps));
   }
   return {checks,missing};
 }

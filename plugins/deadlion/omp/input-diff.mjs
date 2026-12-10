@@ -41,6 +41,14 @@ export function pinnedInputs(spec = {}) {
   return { core: spec.core, inputs: spec.inputs, tools: analyzers(spec.tools) };
 }
 
+export function coreOnlyChange(before, after) {
+  return Boolean(before.core && after.core && before.core !== after.core &&
+    !changedKeys(before.inputs, after.inputs).length &&
+    !changedKeys(analyzers(before.tools), analyzers(after.tools)).length &&
+    ["protected", "approvedCommands", "protectedArtifacts"].every(key =>
+      JSON.stringify(before[key]) === JSON.stringify(after[key])));
+}
+
 export function inputDifferences(before = {}, after = {}) {
   return [
     before.core !== after.core && "Deadlion Core",

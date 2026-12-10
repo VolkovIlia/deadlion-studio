@@ -24,15 +24,21 @@ if __name__ == "__main__":
         sys.argv[0] = sys.argv[0][:-4]
     sys.exit(main())
 `;
+const pipBody = `import sys
+${entryPoint}
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(main())
+`;
 // Exact wrappers emitted by pip/distlib, not arbitrary host code.
 const pipBodies = ["# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom datamodel_code_generator.__main__ import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n","# -*- coding: utf-8 -*-\nimport sys\nfrom datamodel_code_generator.__main__ import main\nif __name__ == '__main__':\n    if sys.argv[0].endswith('.exe'):\n        sys.argv[0] = sys.argv[0][:-4]\n    sys.exit(main())\n"];
 // Only a versioned alias in the same approved bin resolving to the same binary is valid.
 export async function approvedGeneratorLauncher(installed,python) {
   const newline=installed.indexOf('\n');
   const interpreter=installed.slice(2,newline);
-  if(!installed.startsWith('#!') || newline<0 || ![uvBody,...pipBodies].includes(installed.slice(newline+1)))return false;
+  if(!installed.startsWith('#!') || newline<0 || ![uvBody,pipBody,...pipBodies].includes(installed.slice(newline+1)))return false;
   if(interpreter===python)return true;
-  if(dirname(interpreter)!==dirname(python) || !/^python3(?:\.\d+t?)?$/.test(basename(interpreter)))return false;
+  if(dirname(interpreter)!==dirname(python) || !/^python(?:3(?:\.\d+t?)?)?$/.test(basename(interpreter)))return false;
   try{return await realpath(interpreter)===await realpath(python);}catch{return false;}
 }
 const ruffHash = 'fc7c04958b31455b53dc9daf2ff2394e722a0abc07562b5a10414c34403f3a2d';
@@ -63,7 +69,9 @@ async function executable(prefix,name,rows,max) {
 }
 
 async function freezePackage(rows,site,scratch) {
-  const files = rows.filter(row=>row.startsWith(packageName+'/')).sort();
+  // pip adds unhashed local bytecode rows. The capsule mounts only the frozen
+  // wheel files and never copies those generated caches.
+  const files = rows.filter(row=>row.startsWith(packageName+'/') && !/\/__pycache__\/[^/,]+\.pyc,,$/.test(row)).sort();
   if (hash(files.join('\n')+'\n') !== packageHash) throw new Error('Unreviewed generator package inventory');
   for (const row of files) {
     const [path,digest,size] = row.split(',');

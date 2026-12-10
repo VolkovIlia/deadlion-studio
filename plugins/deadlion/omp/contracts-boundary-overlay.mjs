@@ -1,4 +1,4 @@
-import {lstat,readlink,realpath,writeFile} from 'node:fs/promises';
+import {cp,lstat,readlink,realpath,writeFile} from 'node:fs/promises';
 import {basename,dirname,join,resolve} from 'node:path';
 import {boundaryParents} from './catalog-prerequisites.mjs';
 import {acceptedSubjectTree} from './deferred-prerequisite.mjs';
@@ -47,7 +47,7 @@ async function prefixAliases(python){
 async function mounts(python,cwd,scratch){
   const args=[], add=(from,to=from)=>args.push('--ro-bind',from,to);
   for(const path of ['/usr','/lib','/lib64','/bin'])if(await exists(path))add(await realpath(path),path);
-  for(const prefix of new Set([python.real,python.path].map(p=>dirname(dirname(p))))){
+  for(const prefix of new Set(python ? [python.real,python.path].map(p=>dirname(dirname(p))) : [])){
     if(prefix==='/usr')continue;
     if(prefix==='/' || await realpath(prefix)!==prefix)throw new Error('Unsafe contracts interpreter prefix');
     for(const tail of ['bin','lib','pyvenv.cfg']){
@@ -55,24 +55,29 @@ async function mounts(python,cwd,scratch){
       if(await exists(path)){if(await realpath(path)!==path)throw new Error('Unsafe contracts runtime: '+path);add(path);}
     }
   }
-  args.push(...await prefixAliases(python));
+  if(python)args.push(...await prefixAliases(python));
   add(cwd);args.push('--bind',scratch,scratch);
   const generated=join(cwd,'src/generated');
   if(await exists(generated)){
     if(await realpath(generated)!==generated || !(await lstat(generated)).isDirectory())throw new Error('Unsafe generated output directory');
-    args.push('--bind',generated,generated);
+    const privateOutput=join(scratch,'generated');
+    await cp(generated,privateOutput,{recursive:true,verbatimSymlinks:true});
+    args.push('--bind',privateOutput,generated);
   }
   return args;
 }
 
 export async function contractsInvocation(step,cwd,scratch){
-  const {overlay,python}=step.contractRuntime;
-  if(!overlay)return step.argv;
-  const frozen=await frozenBoundary(overlay), original=frozen.tree.files[checkerPath][1];
-  if(!same(original,overlay.original))throw new Error('Original contracts checker checkpoint changed');
-  const restored=join(scratch,'original-checker.py');
-  await writeFile(restored,frozen.blobs.get(original[1]),{mode:original[0]&0o777,flag:'wx'});
+  const {overlay,python,shell}=step.contractRuntime??step.contractsCapsule??{};
+  const checker=[];
+  if(overlay){
+    const frozen=await frozenBoundary(overlay), original=frozen.tree.files[checkerPath][1];
+    if(!same(original,overlay.original))throw new Error('Original contracts checker checkpoint changed');
+    const restored=join(scratch,'original-checker.py');
+    await writeFile(restored,frozen.blobs.get(original[1]),{mode:original[0]&0o777,flag:'wx'});
+    checker.push('--ro-bind',restored,join(cwd,checkerPath));
+  }
   return ['/usr/bin/bwrap','--unshare-all','--unshare-user','--disable-userns','--die-with-parent','--new-session','--cap-drop','ALL',
     ...await mounts(python,cwd,scratch),'--proc','/proc','--dev','/dev','--remount-ro','/dev',
-    '--ro-bind',restored,join(cwd,checkerPath),'--remount-ro','/','--chdir',cwd,'--',...step.argv];
+    ...checker,'--remount-ro','/','--chdir',cwd,'--',shell?.real??'/usr/bin/bash',...step.argv.slice(1)];
 }

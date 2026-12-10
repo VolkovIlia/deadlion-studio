@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Evidence before claims: before saying work is done, fixed or passing, run the proving command fresh, read its output and the git diff, and report VERIFIED and NOT VERIFIED items separately. Use before declaring any task complete and after any subagent reports success."
+description: "Evidence before claims: before saying work is done, fixed or passing, run the proving command fresh, read its output and the git diff, and report VERIFIED and NOT VERIFIED items separately. Use when the user requests Deadlion verification or during a Deadlion campaign."
 ---
 
 # Verify

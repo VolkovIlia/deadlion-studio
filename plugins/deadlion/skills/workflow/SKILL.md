@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: "Runs the deadlion pipeline (product → design → decompose → architecture → plan → build → review → verify) through plain-text artifacts in .dev-docs/. Use when the user starts a new product, system, feature or multi-step change, or asks what to do next."
+description: "Runs the deadlion pipeline (product → design → decompose → architecture → plan → build → review → verify) through plain-text artifacts in .dev-docs/. Use when the user requests the Deadlion workflow for a product, system, feature, or campaign."
 argument-hint: "<idea or feature>"
 ---
 

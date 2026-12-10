@@ -10,6 +10,24 @@ import {contractsInvocation} from '../plugins/deadlion/omp/contracts-boundary-ov
 import {digest,stateHome} from '../plugins/deadlion/omp/evidence.mjs';
 import {execute} from '../plugins/deadlion/omp/process.mjs';
 
+test('contracts regeneration writes only to the private generated directory',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'dl-contracts-')),cwd=join(root,'project'),scratch=join(root,'scratch');
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(join(cwd,'scripts'),{recursive:true});
+  await mkdir(join(cwd,'src/generated'),{recursive:true});
+  await mkdir(scratch);
+  await writeFile(join(cwd,'src/generated/model.py'),'original');
+  await writeFile(join(cwd,'scripts/gate.sh'),`set -eu
+printf regenerated > src/generated/model.py
+if touch outside-generated; then exit 1; fi
+`);
+  const step={argv:['bash','scripts/gate.sh','contracts']};
+  const result=await execute(await contractsInvocation(step,cwd,scratch),{cwd,env:{PATH:'/usr/bin:/bin'},timeout:5000});
+  assert.equal(result.code,0,result.stderr);
+  assert.equal(await readFile(join(cwd,'src/generated/model.py'),'utf8'),'original');
+  assert.equal(await readFile(join(scratch,'generated/model.py'),'utf8'),'regenerated');
+});
+
 test('original contracts replay follows the pinned venv through a runtime prefix alias without exposing its parent',async t=>{
   const home=await mkdtemp(join(tmpdir(),'dl-prefix-')),cwd=join(home,'project'),scratch=join(home,'scratch');
   const prior=process.env.XDG_STATE_HOME;process.env.XDG_STATE_HOME=join(home,'state');

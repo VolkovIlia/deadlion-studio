@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import performance, { EngineeringSession } from '../plugins/deadlion/omp/performance.mjs';
+import performance, { EngineeringSession, registerPerformance } from '../plugins/deadlion/omp/performance.mjs';
 import { digest, read, save, stateHome } from '../plugins/deadlion/omp/evidence.mjs';
 import { activeRefactor } from '../plugins/deadlion/omp/refactor.mjs';
 import { deferMilestone, optional, reservation, state } from '../plugins/deadlion/omp/refactor-state.mjs';
@@ -152,7 +152,7 @@ function adapter(f) {
   // Only host registration and presentation are stand-ins; the actual
   // extension owns verification, receipt creation and every lifecycle hook.
   const ctx = { ...f.ctx, ui: { notify(text) { messages.push(text); } } };
-  const call = (name, event = {}) => hooks[name](event, ctx);
+  const call = (name, event = {}) => hooks[name]?.(event, ctx);
   async function command(name) { messages.length = 0; await slash(name, ctx); return messages.join('\n'); }
   async function verify(action, args) {
     const result = await verifier.execute('call', { action, ...args }, undefined, undefined, ctx);
@@ -161,8 +161,9 @@ function adapter(f) {
   return { pi, call, command, verify };
 }
 
-export function connected(f) {
+export function connected(f, { native = false } = {}) {
   const transport = adapter(f);
-  performance(transport.pi);
+  if (native) performance(transport.pi);
+  else registerPerformance(transport.pi, { toolDriven:false });
   return transport;
 }

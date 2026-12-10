@@ -29,6 +29,30 @@ function challenge(report) {
   return value;
 }
 
+test('an autonomous task resumes a loaded Core update with the same baseline and fresh checks', async t => {
+  const task = await fixture(t);
+  const refused = await gate.verify(task);
+  challenge(refused);
+  const originalReceipt = await read(refused.receipt);
+  const baseline = task.baselineHash;
+  task.autonomous = true;
+  task.state = 'AWAITING_APPROVAL';
+  task.receipts.push(refused.receipt);
+  task.last = refused;
+  task.fullGate = refused;
+
+  const tools = await gate.verifyToolInputs(task, {}, {coreOnly: true});
+
+  assert.equal(task.state, 'IMPLEMENTATION');
+  assert.equal(task.baselineHash, baseline);
+  assert.equal(task.tools.core, tools.core);
+  assert.equal(task.inputRevisions.at(-1).before.core, 'pinned earlier core');
+  assert.equal(task.last, undefined);
+  assert.equal(task.fullGate, undefined);
+  assert.ok(task.receipts.includes(refused.receipt));
+  assert.deepEqual(await read(refused.receipt), originalReceipt);
+});
+
 test('baseline and verification operations collect a sealed input refusal, not a measurement', async t => {
   const task = await fixture(t);
   const baseline = task.baselineHash;
@@ -121,5 +145,5 @@ test('an input revision during a failing project check invalidates its verdict',
   const report = await clonedGate.verify(task);
   assert.ok(report.failures.some(f => f.name === 'functional tests' && f.status === 'FAIL'));
   assert.equal(report.status, 'NOT VERIFIED');
-  assert.match(report.failures.find(f => f.name === 'verification').requalification, /^[a-f0-9]{64}$/);
+  assert.equal(report.failures.find(f => f.name === 'verification').restartRequired, true);
 });

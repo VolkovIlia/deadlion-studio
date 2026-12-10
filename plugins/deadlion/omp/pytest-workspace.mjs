@@ -1,11 +1,11 @@
-import {mkdir,readFile,unlink,writeFile} from 'node:fs/promises';
-import {join,resolve,relative,sep} from 'node:path';
+import {mkdir,mkdtemp,readFile,unlink,writeFile} from 'node:fs/promises';
+import {dirname,join,resolve,relative,sep} from 'node:path';
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {loadCheckpointBytes,readBundle} from './candidate-bundle.mjs';
 import {execute} from './process.mjs';
 import {contains,scopeList} from './coverage.mjs';
-import {changes,digest,read} from './evidence.mjs';
+import {changes,digest,read,stateHome} from './evidence.mjs';
 import {state} from './refactor-state.mjs';
 import {explicitPytestFiles} from './plan-check-proposal.mjs';
 import {runPytestCapsule} from './pytest-capsule.mjs';
@@ -16,6 +16,7 @@ const copier=fileURLToPath(new URL('./pytest_workspace.py',import.meta.url));
 const regular=identity=>Number.isInteger(identity?.[0]) && identity[0]>=0o100000 && identity[0]<=0o100777;
 const identityAt=(tree,path)=>tree.files[path]?.[1];
 const sameIdentity=(a,b)=>regular(a) && regular(b) && a[0]===b[0] && a[1]===b[1];
+const finalContexts = new WeakMap();
 
 function prerequisites(steps,id){
   const pending=[...(steps[id]?.depends??[])], seen=new Set();
@@ -28,16 +29,16 @@ function prerequisites(steps,id){
   return seen;
 }
 
-async function acceptedTree(directory,campaign,id,result,path){
+async function acceptedTree(directory,campaign,id,result,paths){
   const receipt=await read(result.receipt), scope=receipt.receiptScope;
   if(receipt.status!=='PASS' || receipt.stableInputs!==true || receipt.task!==result.task ||
      receipt.source!==result.source || digest(JSON.stringify(receipt))!==result.receiptHash ||
      scope?.kind!=='CHANGED_SCOPE' || scope.mission!==campaign.id || scope.task!==result.task ||
-     scope.baselineHash!==receipt.baselineHash || !scope.changedPaths.includes(path) || !receipt.paths.includes(path))
+     scope.baselineHash!==receipt.baselineHash || paths.some(path=>!scope.changedPaths.includes(path) || !receipt.paths.includes(path)))
     throw new Error('Invalid accepted pytest prerequisite receipt: '+id);
   const tree=await read(join(directory,`checkpoint-${id}.json`));
   if(digest(JSON.stringify(tree))!==result.source)throw new Error('Invalid accepted pytest prerequisite checkpoint: '+id);
-  return tree;
+  return {tree,receipt};
 }
 
 async function prerequisiteInputs({task,current,step},paths,args,frozen){
@@ -57,12 +58,100 @@ async function prerequisiteInputs({task,current,step},paths,args,frozen){
     const source=accepted.find(([,result])=>result.paths.includes(path));
     if(!source)throw new Error('No accepted prerequisite for explicit pytest test: '+path);
     const [id,result]=source;
-    const tree=await acceptedTree(directory,campaign,id,result,path);
+    const {tree}=await acceptedTree(directory,campaign,id,result,[path]);
     const pin=identityAt(tree,path);
     if(!sameIdentity(pin,identityAt(current,path)) || frozen && !sameIdentity(pin,identityAt(frozen.tree,path)))
       throw new Error('Explicit pytest test differs from its accepted prerequisite: '+path);
   }
   return external;
+}
+
+// A final trial runs on the integrated campaign. Later accepted milestones
+// can supply files that were absent when an earlier suite was first accepted.
+async function acceptedFinalInputs(task, current) {
+  const directory = task.refactorFinal;
+  const campaign = await read(state(directory));
+  if (campaign.id !== task.missionId || campaign.root !== task.root ||
+      campaign.checkpoint !== task.finalCheckpoint || digest(JSON.stringify(current)) !== campaign.checkpoint)
+    throw new Error('The final pytest workspace differs from the accepted campaign checkpoint');
+  const inputs = new Set();
+  const seen = new Set();
+  for (const [id, result] of Object.entries(campaign.results).reverse()) {
+    const paths = result.paths.filter(path => {
+      const entry = current.files[path];
+      return entry && !entry[0] && regular(entry[1]) && !seen.has(path);
+    });
+    if (!paths.length) continue;
+    const {tree} = await acceptedTree(directory,campaign,id,result,paths);
+    for (const path of paths) {
+      seen.add(path);
+      if (sameIdentity(identityAt(tree,path),identityAt(current,path))) inputs.add(path);
+    }
+  }
+  return inputs;
+}
+
+async function finalInputs(task, current) {
+  if (!task.refactorFinal) return [];
+  let cached = finalContexts.get(current);
+  if (cached?.task !== task) {
+    cached = {task, paths:acceptedFinalInputs(task,current)};
+    finalContexts.set(current,cached);
+  }
+  return cached.paths;
+}
+
+function testedWholeModule(receipt,path) {
+  return receipt.receiptScope.changedPaths.length===1 && receipt.checks.some(check=>
+    check.status==='PASS' && check.executed && check.coverage?.type==='functional' &&
+    check.coverage.execution?.source==='pytest phase report' && check.coverage.execution.passed>0 &&
+    check.coverage.execution.incomplete===false && check.coverage.argv?.includes(path) && !check.coverage.argv.includes('-k'));
+}
+
+async function mergeAcceptedTest(spec,path,campaign,before,after,work) {
+  const {task,current,step,acceptedTestPins,options}=spec, directory=task.refactorFinal;
+  const parent=step.milestones[0];
+  const later=Object.entries(campaign.results).filter(([id,result])=>
+    result.paths.includes(path) && prerequisites(campaign.steps,id).has(parent));
+  if(later.length!==1)return;
+  const [[id,result]]=later;
+  if(result.paths.length!==1 || campaign.steps[id].scope.length!==1 || campaign.steps[id].scope[0]!==path)return;
+  const {tree,receipt}=await acceptedTree(directory,campaign,id,result,[path]);
+  if(!sameIdentity(identityAt(tree,path),identityAt(current,path)) || !testedWholeModule(receipt,path))return;
+  const accepted=await loadCheckpointBytes(join(stateHome(),result.task),receipt.baselineHash);
+  const pin=acceptedTestPins[path];
+  if(!sameIdentity(identityAt(accepted.tree,path),pin))return;
+  const originalGreen=accepted.blobs.get(pin[1]);
+  if(!originalGreen || before.length+originalGreen.length+after.length>(8<<20))return;
+  const decode=new TextDecoder('utf-8',{fatal:true});
+  try { for(const bytes of [before,originalGreen,after])decode.decode(bytes); }
+  catch { return; }
+  const scratch=await mkdtemp(join(dirname(work),'test-amendment-'));
+  const files=['original-tests','approved-tests','current-tests'].map(name=>join(scratch,name));
+  await Promise.all(files.map((file,index)=>writeFile(file,[before,originalGreen,after][index],{mode:0o600})));
+  const execution=options();
+  const merged=await execute(['git','merge-file','-p','--',...files],{...execution,cwd:scratch,
+    env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'},
+    timeout:Math.min(execution.timeout??5000,5000),maxBytes:8<<20});
+  if(merged.code!==0)return;
+  return {bytes:Buffer.from(merged.stdout),evidence:{milestone:id,receiptHash:result.receiptHash,
+    baselineHash:receipt.baselineHash}};
+}
+
+async function acceptedTestAmendments(spec,before,after,work) {
+  const amendments={};
+  if(!spec.task.refactorFinal || spec.step?.milestones?.length!==1 || !spec.acceptedTestPins)return amendments;
+  const candidates=spec.tests.filter(path=>before.get(path) && regular(spec.acceptedTestPins[path]) &&
+    !sameIdentity(spec.acceptedTestPins[path],identityAt(spec.current,path)));
+  if(!candidates.length)return amendments;
+  const campaign=await read(state(spec.task.refactorFinal));
+  for(const path of candidates){
+    const amended=await mergeAcceptedTest(spec,path,campaign,before.get(path),after.get(path),work);
+    if(!amended)continue;
+    before.set(path,amended.bytes);
+    amendments[path]=amended.evidence;
+  }
+  return amendments;
 }
 
 async function inputs(frozen,{current,newTests,production},work,paths){
@@ -98,7 +187,8 @@ async function withWorkspace({task,current,python,options,codegenPython,serialNo
   return withScratch(async scratch=>{
     const work=join(scratch.directory,'project'), spec=join(scratch.directory,'snapshot.json');
     await mkdir(work,{mode:0o700});
-    await writeFile(spec,JSON.stringify([current.files,paths]),{mode:0o600});
+    const scoped = [...new Set([...paths, ...await finalInputs(task,current)])];
+    await writeFile(spec,JSON.stringify([current.files,scoped]),{mode:0o600});
     const copied=await execute(['python3','-I',copier,task.root,spec,work],{...options(),scratch});
     if(copied.code!==0)throw new Error('Cannot freeze regression workspace: '+copied.stderr.slice(-1000));
     const images=await testImages(work);
@@ -134,14 +224,22 @@ async function checkpointBytes(spec,directory,checkpoint){
 export async function withPytestTrials(spec,prove){
   const {current,directory,checkpoint,tests,production}=spec;
   const frozen=await checkpointBytes(spec,directory,checkpoint);
-  for(const [path,pin] of Object.entries(spec.witnessTestPins??{}))
-    if(tests.includes(path) && pin !== null &&
-        JSON.stringify(frozen.tree.files[path]?.[1])!==JSON.stringify(pin))
+  for(const [path,pin] of Object.entries(spec.witnessTestPins??{})){
+    if(!tests.includes(path) || pin===null)continue;
+    // A witness reviewed after milestone acceptance may pin the approved green
+    // bytes. The older baseline still comes from the verified frozen bundle.
+    const reviewedCandidate=spec.task.refactorFinal &&
+      sameIdentity(spec.acceptedTestPins?.[path],pin) && sameIdentity(identityAt(current,path),pin);
+    if(!reviewedCandidate && !sameIdentity(identityAt(frozen.tree,path),pin))
       throw new Error('Interface test checkpoint differs from its reviewed bytes: '+path);
+  }
   const paths=[...tests,...production];
   const external=await prerequisiteInputs(spec,paths,spec.step?.argv.slice(3)??[],frozen);
   return withWorkspace(spec,[...paths,...external],async(work,executePytest)=>{
     const {before,after}=await inputs(frozen,spec,work,paths);
+    // Replay only authenticated test-only amendments. The historical
+    // production bytes and the original failing nodes still have to prove out.
+    const amendments=await acceptedTestAmendments(spec,before,after,work);
     const oldPaths=new Set();
     const run=async(variant,args)=>{
       if(!['candidate','baseline','original-tests'].includes(variant))throw new Error('Unknown pytest trial');
@@ -157,7 +255,7 @@ export async function withPytestTrials(spec,prove){
       }
       return executePytest(args);
     };
-    return await prove({before,after,run});
+    return await prove({before,after,run,amendments});
   });
 }
 

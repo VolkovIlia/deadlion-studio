@@ -15,7 +15,7 @@ import tokenize
 from complexity import (FUNCTIONS, MAX_NODES, PreferredPath, aliases, best, integer, name, owned,
                         parameters, report, step, suite)
 
-MAX_FILES = 128
+MAX_FILES = 256
 MAX_BYTES = 4 << 20
 MAX_VERTICES = 8192
 MAX_EDGES = 32768

@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import performance from "../plugins/deadlion/omp/performance.mjs";
+import { registerPerformance } from "../plugins/deadlion/omp/performance.mjs";
+const performance = pi => registerPerformance(pi, { toolDriven:false });
 import evolution from "../plugins/deadlion/omp/evolution.mjs";
 import { verificationKind } from "../plugins/deadlion/omp/gate-receipt.mjs";
 import { algorithmicDisposition, bindInvariantEvidence, escalateAlgorithmic, invariantRequirement, invariantRisk }

@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,symlink,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import test from 'node:test';
-import {codegenPairs,relatedCodegenPin} from '../plugins/deadlion/omp/pytest-codegen-group.mjs';
+import {codegenPairs,finalCodegenPairs,relatedCodegenPin} from '../plugins/deadlion/omp/pytest-codegen-group.mjs';
 import {codegenMounts,approvedGeneratorLauncher} from '../plugins/deadlion/omp/pytest-codegen-tools.mjs';
 import {pythonRuntime} from '../plugins/deadlion/omp/pytest-runtime.mjs';
 
@@ -34,6 +34,23 @@ test('only the validated whole contracts pair lends its pinned interpreter to it
   }
 });
 
+test('the final integrated suite can reuse the exact approved pair from a dependent milestone',()=>{
+  const checks = group();
+  const common = {milestones:['A'],scope:['tests/test_example.py'],campaignCatalog:true};
+  const ancestor = {...suite,...common,name:'earlier suite'};
+  const artifact = {...gate,...common,name:'earlier artifact'};
+  const catalog = { ...revision,catalog:[...revision.catalog,ancestor,artifact],
+    pins:[...revision.pins,{executable:pin},{}] };
+  const steps = {P:{depends:['B']},B:{depends:['A']},A:{depends:[]}};
+  const all = [...checks,ancestor,artifact];
+  const pairs = codegenPairs(all,catalog);
+  assert.deepEqual(pairs,[[checks[0],pin,checks[1]]]);
+  assert.deepEqual(finalCodegenPairs(all,catalog,pairs,steps),[[ancestor,pin,artifact]]);
+  assert.deepEqual(finalCodegenPairs(all,catalog,pairs,{...steps,B:{depends:[]}}),[]);
+  assert.deepEqual(finalCodegenPairs(all.slice(0,-1),catalog,pairs,steps),[]);
+  assert.deepEqual(finalCodegenPairs(all,{...catalog,pins:[...revision.pins,{executable:{...pin,identity:['other']}},{}]},pairs,steps),[]);
+});
+
 const body = `# -*- coding: utf-8 -*-
 import sys
 from datamodel_code_generator.__main__ import main
@@ -54,11 +71,22 @@ test('a matching mutable installation RECORD cannot authorize substituted tools'
   const generatorRecord=join(site,'datamodel_code_generator-0.56.0.dist-info','RECORD');
   const ruffRecord=join(site,'ruff-0.16.2.dist-info','RECORD');
   for(const dir of [bin,scratch,dirname(generatorRecord),dirname(ruffRecord)])await mkdir(dir,{recursive:true});
+  const alias=join(bin,'python3.12'), foreign=join(bin,'python3.13');
+  await writeFile(python,'pinned interpreter');
+  await symlink(python,alias);
+  await writeFile(foreign,'different interpreter');
+  const pip = `import sys
+from datamodel_code_generator.__main__ import main
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(main())
+`;
   const mount=()=>codegenMounts(python,site,'/venv/site',scratch);
   const fakeRuff='#!/bin/sh\nexit 0\n';
   await writeFile(join(bin,'ruff'),fakeRuff,{mode:0o700});
   await writeFile(ruffRecord,record('ruff',fakeRuff));
   for (const [shebang,entry,error] of [[python,body,/Unapproved Ruff/],['/usr/bin/python',body,/entry point or interpreter/],
+    [alias,pip,/Unapproved Ruff/],[foreign,pip,/entry point or interpreter/],
     [python,'import replacement\n',/entry point or interpreter/]]) {
     const launcher=`#!${shebang}\n${entry}`;
     await writeFile(join(bin,generator),launcher,{mode:0o700});

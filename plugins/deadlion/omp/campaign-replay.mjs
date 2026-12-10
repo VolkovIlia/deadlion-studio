@@ -369,7 +369,7 @@ export async function retryDeferredMilestone(ctx, ref, {milestone}, signal) {
   });
 }
 
-export async function authorizeCampaignRun(ctx, signal) {
+export async function authorizeCampaignRun(ctx, signal, reference) {
   const { directory, root } = await campaignWorkspace(ctx.cwd);
   const session = ctx.sessionManager?.getSessionId();
   if (!session) throw new Error("Running a campaign requires an identified OMP session");
@@ -377,6 +377,8 @@ export async function authorizeCampaignRun(ctx, signal) {
     const current = await optional(state(directory));
     if (!current || current.root !== root || await optional(reservation(directory)))
       throw new Error("Resolve the current reservation or select an active campaign first");
+    if (reference && (reference.directory !== directory || reference.campaign !== current.id))
+      throw new Error("The selected campaign belongs to a different checkout or has been replaced");
     const next = await released(ctx, current, directory, undefined, true, signal, true);
     if (!["ready", "final"].includes(next.kind)) throw new Error(next.reason + " Next: " + next.action);
     current.selection = { kind: "run", session };

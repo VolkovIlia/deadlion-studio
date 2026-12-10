@@ -65,11 +65,22 @@ export async function runProjectedContracts(step,cwd,run){
   const identities=[];
   for(const p of step.catalogInputs)identities.push(await currentIdentity(cwd,p));
   if(scriptFingerprint(identities)!==files)throw new Error('Verifier scripts/ changed before execution');
+  return runContainedContracts(step,cwd,run);
+}
+
+export async function runContainedContracts(step,cwd,run){
+  const runtime=step.contractRuntime??step.contractsCapsule;
+  if(runtime?.python && !step.contractRuntime)await contractsRuntime(cwd,runtime.python,runtime.shell);
+  else if(runtime?.shell && !step.contractRuntime){
+    await checkExecutable(runtime.shell);
+    if(runtime.shell.real!==await realpath('/usr/bin/bash'))throw new Error('Expected the approved system bash');
+  }
   // No caller hooks, cached project bytecode, shell functions, Git filters
   // from the user's home, inherited PYTHONPATH, or relative executable lookup.
   return withScratch(async({directory})=>run('plan: '+step.name,await contractsInvocation(step,cwd,directory),false,{
-    PATH:'/usr/bin:/bin',HOME:directory,TMPDIR:directory,LC_ALL:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',
+    PATH:(runtime?.python ? dirname(runtime.python.path)+':' : '')+'/usr/bin:/bin',
+    HOME:directory,TMPDIR:directory,LC_ALL:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',
     PYTHONNOUSERSITE:'1',PYTHONSAFEPATH:'1',PYTHONPYCACHEPREFIX:join(directory,'pycache'),
-    ...(step.contractRuntime.overlay && {GATE_REPORT_DIR:join(directory,'reports'),RUFF_CACHE_DIR:join(directory,'ruff-cache')}),
+    GATE_REPORT_DIR:join(directory,'reports'),RUFF_CACHE_DIR:join(directory,'ruff-cache'),
   },cwd));
 }

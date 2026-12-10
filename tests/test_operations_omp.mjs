@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { collectOperation, operationStatus, parkOperation, restoreCompletedOperation, startOperation } from "../plugins/deadlion/omp/operations.mjs";
 import { cancelOperation } from "../plugins/deadlion/omp/operations.mjs";
-import { registerVerifier } from "../plugins/deadlion/omp/task-verification.mjs";
+import { registerVerifier, verifierOperation } from "../plugins/deadlion/omp/task-verification.mjs";
 import { EngineeringSession } from "../plugins/deadlion/omp/performance.mjs";
 import { openTask } from "../plugins/deadlion/omp/evidence.mjs";
 import { verify } from "../plugins/deadlion/omp/gate.mjs";
@@ -42,6 +42,23 @@ test("a full gate job is collected only in its owning live session", async t => 
   assert.equal(collected.status, "PASS");
   assert.equal(task.baselineReceipt, undefined);
   await assert.rejects(collectOperation(task, started.id, async () => true), /not owned/);
+});
+
+test("a collected verification from another session does not block a fresh operation", async t => {
+  const { task } = await workspace(t);
+  const old = await startOperation(task, async () => ({status:"PASS", receipt:"gate.json"}),
+    undefined, "verification", "previous-session");
+  await settle(task,old.id);
+  const ctx = { sessionManager: { getSessionId: () => "current-session" } };
+  const controller = {fullCheck: async () => ({status:"NOT VERIFIED", receipt:"new-gate.json"})};
+  await assert.rejects(verifierOperation(controller,task,ctx,{op:"start"}),/owning session/);
+  await collectOperation(task,old.id,async()=>true);
+  const {operation} = await verifierOperation(controller,task,ctx,{op:"start"});
+  assert.equal(operation.session,"current-session");
+  assert.notEqual(operation.id,old.id);
+  await settle(task,operation.id);
+  await cancelOperation(task,operation.id);
+  assert.ok((await operationStatus(task,old.id)).collected);
 });
 
 test("cancel aborts the live verifier and cannot become a completed sample", async t => {

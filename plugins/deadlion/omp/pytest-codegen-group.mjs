@@ -38,7 +38,7 @@ function originalGroup(revision,parent) {
   const group = revision.catalog.filter(c=>c.milestones?.includes(parent));
   if (group.length !== 2 || !group.every(c=>oneMilestone(c) && (c.cwd ?? '.') === '.')) return;
   const gate = group.find(contractsGate), test = group.find(c=>c.type === 'functional');
-  if (gate?.scope.includes('scripts/codegen.sh') && test && same(test.scope,gate.scope) &&
+  if (gate && test && same(test.scope,gate.scope) &&
       same(test.argv.slice(1,3),['-m','pytest'])) return {gate,test};
 }
 
@@ -51,6 +51,7 @@ export function codegenPairs(checks, revision) {
     const group = originalGroup(revision,parent);
     if (!group) continue;
     const {gate,test} = group;
+    if (!gate.scope.includes('scripts/codegen.sh')) continue;
     const pin = revision.pins[revision.catalog.indexOf(test)]?.executable;
     if (!pin || [pin.real,pin.path].some(p=>!p || p === revision.root || p.startsWith(revision.root+'/')) ||
         (artifact.projectedScript ? !same(artifact.contractRuntime?.python,pin) : artifact.name !== gate.name)) continue;
@@ -61,11 +62,52 @@ export function codegenPairs(checks, revision) {
   return pairs;
 }
 
-export async function qualifyCodegenGroups(checks,revision) {
+function dependsOn(steps, id, ancestor) {
+  const pending = [...(steps[id]?.depends ?? [])], seen = new Set();
+  while (pending.length) {
+    const parent = pending.pop();
+    if (parent === ancestor) return true;
+    if (seen.has(parent)) continue;
+    seen.add(parent);
+    pending.push(...(steps[parent]?.depends ?? []));
+  }
+  return false;
+}
+
+// On the accepted final checkpoint, an ancestor can replay exactly the suite
+// and contracts gate already validated together for a dependent milestone.
+export function finalCodegenPairs(checks, revision, pairs, steps) {
+  const qualified = new Set(pairs.map(([suite]) => suite));
+  const inherited = [];
+  for (const suite of checks) {
+    if (!suite.campaignCatalog || suite.type !== 'functional' || !oneMilestone(suite) || qualified.has(suite)) continue;
+    const [id] = suite.milestones;
+    const group = originalGroup(revision,id);
+    if (!group || group.test.name !== suite.name || !same(group.test.argv,suite.argv) || !same(group.test.scope,suite.scope)) continue;
+    const pin = revision.pins[revision.catalog.indexOf(group.test)]?.executable;
+    const artifact = checks.find(check => check.campaignCatalog && contractsGate(check) && check.name === group.gate.name &&
+      same(check.milestones,suite.milestones) && same(check.scope,suite.scope) && same(check.argv,group.gate.argv));
+    if (artifact && pin && pairs.some(([donor,donorPin,gate]) =>
+      dependsOn(steps,donor.milestones[0],id) && same(donor.argv,suite.argv) &&
+      same(gate.argv,artifact.argv) && same(donorPin,pin) && suite.scope.every(path=>donor.scope.includes(path))))
+      inherited.push([suite,pin,artifact]);
+  }
+  return inherited;
+}
+
+export async function qualifyCodegenGroups(checks,revision,finalSteps) {
   const pairs = codegenPairs(checks,revision);
   if (!pairs.length) return [];
+  if (finalSteps) pairs.push(...finalCodegenPairs(checks,revision,pairs,finalSteps));
   try {
-    if (await declaresTools(revision)) for (const [suite,pin] of pairs) suite.codegenPython = pin;
+    if (await declaresTools(revision)) for (const [suite,python,artifact] of pairs) {
+      suite.codegenPython = python;
+      if (!artifact.contractRuntime) {
+        const shell = artifact.contractsCapsule?.shell;
+        if (!shell) throw new Error('Missing approved contracts shell: '+artifact.name);
+        artifact.contractsCapsule = {python,shell};
+      }
+    }
     return [];
   } catch (error) {
     const denied = new Set(pairs.flatMap(([suite,,artifact])=>[suite,artifact]));

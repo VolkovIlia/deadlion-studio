@@ -40,7 +40,7 @@ export function invalidatePolicyEvidence(task) {
   delete task.contractEvidence;
   // Do not change the original baseline or erase prior receipt files.
   delete task.baselineReceipt;
-  task.state="INCOMPLETE";
+  task.state=task.lastOperation?.status==="PENDING" ? "PENDING" : "INCOMPLETE";
   task.last={status:"NOT VERIFIED",reason:"The approved checks require fresh verification in this task"};
   for(const item of Object.values(task.semantic??{})){
     if(item.status==="FAIL")item.required=true;
@@ -108,12 +108,26 @@ function projectGrant(task,current,base,{checks,missing}) {
   if (missing.length) throw new Error(missing.map(row=>row.reason).join("; "));
   if (task.catalogRevision) {
     const previous=task.policy.checks?.filter(c=>c.campaignCatalog)??[];
-    if (task.catalogRevision!==current.checkCatalog.challenge || !same(previous,checks.slice(0,previous.length)) ||
+    if (task.catalogRevision!==current.checkCatalog.challenge || !sameCatalogSelection(task,previous,checks) ||
         digest(JSON.stringify(previous))!==task.catalogSelection)
       throw new Error("Bound campaign catalog selection changed");
   }
   return {...base,...(checks.length && {checks:[...base.checks??[],...checks]}),
     campaignGrant:current.checkCatalog.challenge,campaignBindings:current.checkCatalog.bindingHash};
+}
+
+function sameCatalogSelection(task,previous,checks) {
+  if (previous.length>checks.length) return false;
+  return previous.every((entry,index)=>{
+    const selected=checks[index];
+    if (same(entry,selected)) return true;
+    // The selector has verified the same declared check, scope and executable.
+    // A derived isolation profile can be attached to an older binding.
+    const compatible={...selected};
+    if (!Object.hasOwn(entry,"contractsCapsule")) delete compatible.contractsCapsule;
+    if (task.refactorFinal && !Object.hasOwn(entry,"codegenPython")) delete compatible.codegenPython;
+    return same(entry,compatible);
+  });
 }
 
 function promoteOwner(task,current) {

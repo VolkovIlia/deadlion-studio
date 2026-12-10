@@ -31,6 +31,26 @@ export function onOperationSettled(task, id, collect) {
   };
   return job.done.then(deliver, deliver);
 }
+// OMP's native job waits on the worker. Collection remains an explicit tool
+// call so that the agent sees the validated receipt and chooses what follows.
+export async function waitForOperation(task, id, {signal, isShutdown}) {
+  const job = jobs.get(key(task));
+  if (job?.record.id !== id) return operationStatus(task, id);
+  let cancellation;
+  const abort = () => {
+    if (!isShutdown() && jobs.get(key(task)) === job)
+      cancellation = cancelOperation(task, id);
+  };
+  signal.addEventListener("abort", abort, {once:true});
+  try {
+    if (signal.aborted) abort();
+    await job.done;
+    return cancellation ? await cancellation : job.record;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export function foreignOperation(task, session) {
   const job = activeOperation(task) ?? task?.lastOperation;
   return job?.session && job.session !== session && !job.collected &&
