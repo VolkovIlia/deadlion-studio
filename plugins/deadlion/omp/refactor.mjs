@@ -1,3 +1,4 @@
+import { finalOracleReviewHash } from "./final-oracle-review.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath, readdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -121,6 +122,7 @@ async function prepareFinalSchedule(task,tree) {
       plan.text!==current.text || plan.planHash!==current.planHash)
     throw new Error("Final comparison no longer matches the registered plan, campaign or checkpoint");
   if (current.checkCatalog || task.catalogRevision) await synchronizeCampaignPolicy(task,current,undefined,tree,true);
+  task.finalOracleReviewHash=finalOracleReviewHash(current);
   if (current.checkCatalog) return checkMilestoneReceipts(current,task);
 }
 
@@ -191,6 +193,8 @@ async function checkMilestoneReceipts(current,final) {
   revisions.history = new Map();
   revisions.executions = new Map();
   revisions.order = new Map();
+  revisions.reviews = (current.finalOracleReviews?.entries??[]).map(row=>row.proposal)
+    .filter(row=>row.checkpoint===current.checkpoint && row.revision===current.revision);
   for (const [id,result] of Object.entries(current.results)) {
     const evidence = await read(result.receipt);
     if (evidence.status !== "PASS" || evidence.task !== result.task || evidence.source !== result.source ||
@@ -209,7 +213,13 @@ async function checkMilestoneReceipts(current,final) {
       const successful=new Set((evidence.checks??[]).filter(c=>c.status==="PASS" && c.executed && !c.reusedEvidence).map(c=>c.name));
       for(const path of result.paths){
         const names=(coverage.get(path)?.evidence??[]).filter(c=>c.applicability==="APPLICABLE" && successful.has(c.check)).map(c=>c.check);
-        const row={id,task:result.task,checkpoint:evidence.baselineHash,source:result.source,identity:tree.files[path]?.[1],checks:names};
+        const identity=tree.files[path]?.[1];
+        const replacements=(evidence.checks??[]).flatMap(check=>{
+          const proof=check.testRevision;
+          if(!names.includes(check.name) || !proof || JSON.stringify(proof.files?.[path])!==JSON.stringify(identity))return [];
+          return (proof.replaced??[]).filter(node=>node.startsWith(path+"::") && proof.red?.nodes?.includes(node));
+        });
+        const row={id,task:result.task,checkpoint:evidence.baselineHash,source:result.source,identity,checks:names,replacements};
         if(!revisions.history.has(path))revisions.history.set(path,[]);
         revisions.history.get(path).push(row);revisions.latest.set(path,row);
       }
@@ -439,7 +449,11 @@ export async function saveCampaignFinal(task, report) {
       digest(JSON.stringify(tree)) !== current.checkpoint ||
       report.status === "PASS" && current.checkpoint !== report.source)
     throw new Error("Plan or checkpoint changed during final verification");
-  if (report.status==="PASS") await assertCatalogReceipt(current,task,report,tree);
+  if (report.status==="PASS") {
+    if(task.finalOracleReviewHash!==finalOracleReviewHash(current))
+      throw new Error("Oracle reviews changed during final verification");
+    await assertCatalogReceipt(current,task,report,tree);
+  }
   await save(join(directory, "final-receipt.json"), report);
   current.status = report.status === "PASS" ? "COMPLETED" : "ACTIVE";
   current.finalPlanHash = plan.planHash;

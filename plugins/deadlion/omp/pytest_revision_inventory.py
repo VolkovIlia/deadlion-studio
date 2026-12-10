@@ -52,9 +52,17 @@ def safe_definition(node):
     return all(literal(arg) for arg in [*node.args.defaults, *node.args.kw_defaults] if arg)
 
 
-def plain_class(node):
-    return (node.name.startswith('Test') and not node.decorator_list and not node.bases
-            and not node.keywords and not getattr(node, 'type_params', []))
+def test_class(node, prior):
+    if not node.name.startswith('Test') or node.bases or node.keywords or getattr(node, 'type_params', []):
+        return False
+    if not node.decorator_list:
+        return True
+    # An existing asyncio marker can stay in place when adding a test method.
+    # New classes and arbitrary class decorators have collection-time effects.
+    return (isinstance(prior, ast.ClassDef) and len(node.decorator_list) == 1
+            and len(prior.decorator_list) == 1 and isinstance(node.decorator_list[0], ast.Attribute)
+            and marker(node.decorator_list[0])
+            and ast.dump(node.decorator_list[0]) == ast.dump(prior.decorator_list[0]))
 
 
 def assertions(node):
@@ -94,7 +102,7 @@ def strip_added(old, new, prefix, table, added, replaced=None):
             # in the body and is compared separately from the rest of the file.
             replaced[prefix + '::' + part.name] = assertions(part)
             retained.append(part)
-        elif isinstance(part, ast.ClassDef) and plain_class(part):
+        elif isinstance(part, ast.ClassDef) and test_class(part, original.get(part.name)):
             key = prefix + '::' + part.name
             prior = original.get(part.name)
             if isinstance(prior, ast.ClassDef):
@@ -158,17 +166,37 @@ def inventory(path, before, after):
     return added, replaced
 
 
+
+def node_assertions(source, node):
+    body = ast.parse(source).body
+    for part in node.split("::")[1:]:
+        name = part.split("[", 1)[0]
+        definitions = [item for item in body if isinstance(item, (*FUNCTION, ast.ClassDef))
+                       and item.name == name]
+        if len(definitions) != 1:
+            return None
+        definition = definitions[0]
+        body = definition.body
+    return [ast.dump(item) for item in ast.walk(definition) if isinstance(item, ast.Assert)]
+
+
 def main():
     found = {'added': {}, 'replaced': {}}
-    for path, before, after in json.load(sys.stdin):
+    for path, before, after, *proof in json.load(sys.stdin):
         original = None if before is None else base64.b64decode(before)
         candidate = base64.b64decode(after)
+        if sys.argv[1:] == ['--assertions']:
+            for node in proof[0]:
+                prior = node_assertions(original, node)
+                if not prior or prior != node_assertions(candidate, node):
+                    raise ValueError(f'Accepted negative control assertions changed: {node}')
+            continue
         if sys.argv[1:] == ['--preserve']:
             if original is None:
                 raise ValueError(f'missing historical oracle: {path}')
             if ast.dump(ast.parse(original, path)) != ast.dump(ast.parse(candidate, path)):
                 _, replaced = inventory(path, original, candidate)
-                if replaced:
+                if not set(replaced).issubset(proof[0] if proof else []):
                     raise ValueError(f'final oracle rewrites historical test definitions: {path}')
             continue
         added, replaced = inventory(path, original, candidate)

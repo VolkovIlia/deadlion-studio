@@ -26,7 +26,7 @@ export function verificationContext(task) {
     mode:task.mode, baselineReceipt:task.baselineReceipt, designIssue:task.designIssue,
     plan:task.refactor?.planHash, eligibleChecks:task.refactor?.eligibleChecks,
     annotationRecovery:task.refactor?.annotationRecovery,
-    refactorFinal:task.refactorFinal, baselineCapture:task.baselineCapture,
+    refactorFinal:task.refactorFinal, finalOracleReviewHash:task.finalOracleReviewHash, baselineCapture:task.baselineCapture,
     mission: task.refactor?.campaign ?? task.missionId ?? task.id, milestone: task.refactor?.id }));
 }
 // A discovered project policy is data, never implicit executable authority.

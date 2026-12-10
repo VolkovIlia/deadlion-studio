@@ -598,6 +598,79 @@ def marketplace_installation(plugin, source, env, server):
     plugin("uninstall", "--scope", "user", plugin_id)
 
 
+def native_final_code_recovery(server):
+    with tempfile.TemporaryDirectory(prefix="deadlion-final-code-recovery-") as tmp:
+        directory = Path(tmp)
+        profile, source = fixture.setup(directory, server.server_port)
+        fault = directory / "integration-service"
+        policy = directory / "policy.json"
+        assertion = (
+            "from pathlib import Path; value = Path('candidate').read_text().strip(); "
+            "assert value in ('baseline', 'good', 'fixed'); "
+            f"assert not Path({str(fault)!r}).exists() or value in ('baseline', 'fixed')"
+        )
+        policy.write_text(json.dumps({"checks": [{
+            "name": "integration result", "type": "artifact", "scope": ["candidate"],
+            "requirement": "Read the integration result", "argv": ["python3", "-I", "-c", assertion],
+        }]}))
+        plan = (
+            "Status: active\n\n### T1: Verify the fixture\nFiles: candidate\nChange: Update candidate\n"
+            "Test: Read the approved result\nVerify: Check the result\nDepends: —\n"
+        )
+        follow_up = (
+            "\n### T2: Repair final integration failure\nFiles: candidate\nChange: Correct the result\n"
+            "Test: Read the approved result\nVerify: Check the result\nDepends: T1\n"
+        )
+        (source / "plan.md").write_text(plan)
+        fixture.git(source, "add", "plan.md")
+        fixture.git(source, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "campaign")
+        env = {**os.environ, "HOME": tmp, "PI_CONFIG_DIR": str(directory / ".omp"),
+               "XDG_STATE_HOME": str(directory / "state"), "PI_CODING_AGENT_DIR": str(profile),
+               "DL_ENGINEERING_POLICY": str(policy), "FIXTURE_API_KEY": "unused"}
+        env.pop("DL_OMP_MANAGED_SESSION", None)
+        env.pop("DL_OPERATION_COLLECTOR", None)
+
+        steps = {
+            0: ("deadlion_verify", {"action": "campaign", "path": "plan.md"}),
+            1: ("write", {"path": "candidate", "content": "good\n"}),
+            2: ("deadlion_verify", {"action": "verify"}),
+            3: ("deadlion_verify", {"action": "operation", "op": "start"}),
+            5: ("write", {"path": "plan.md", "content": plan + follow_up}),
+            6: ("deadlion_verify", {"action": "replan", "reason": "Repair the reproduced integration failure"}),
+            7: ("write", {"path": "candidate", "content": "fixed\n"}),
+            8: ("deadlion_verify", {"action": "verify"}),
+            9: ("deadlion_verify", {"action": "operation", "op": "start"}),
+        }
+
+        def scripted_agent(index, _request):
+            if index == 3:
+                fault.write_text("exercise the stricter final integration condition")
+            return steps.get(index)
+
+        server.calls, server.contracts, server.steps, server.context = 0, False, scripted_agent, []
+        proc = subprocess.run(
+            ["omp", "--no-extensions", "-e", str(PLUGIN / "omp/performance.mjs"), "--offline", "--no-judge",
+             "--no-spotlight", "--no-session", "--print", "--wait-async", "--max-time", "90s",
+             "Finish the test campaign"],
+            cwd=source, env=env, capture_output=True, text=True, timeout=100,
+        )
+        assert proc.returncode == 0 and server.calls == 12, (proc, server.calls)
+        assert "DEVELOPMENT" in server.context[5] and "action=replan" in server.context[5]
+        assert "VERIFIED" in server.context[11] and "PASS" in server.context[11]
+        assert fault.exists() and (source / "candidate").read_text() == "fixed\n"
+        plan_states = list((directory / "state/deadlion/refactoring").glob("*/plan-state.json"))
+        assert len(plan_states) == 1, plan_states
+        state = json.loads(plan_states[0].read_bytes())
+        assert state["status"] == "COMPLETED" and set(state["results"]) == {"T1", "T2"}, state
+        verdict = json.loads(plan_states[0].with_name("final-receipt.json").read_bytes())
+        final = json.loads(Path(verdict["receipt"]).read_bytes())
+        assert verdict["status"] == final["status"] == "PASS", verdict
+        assert final["baselineHash"] == state["baseline"] and final["stableInputs"] is True, final
+        integration = next(check for check in final["checks"] if check["name"] == "plan: integration result")
+        assert integration["status"] == "PASS" and integration["executedArgv"][-1] == assertion, integration
+        print("Native OMP recovered from final verification failure and verified the follow-up", flush=True)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Transport) as server:
         directory = Path(tmp)
@@ -632,6 +705,7 @@ def main():
         analyzer_failures(source, env, server, policy)
         design_scenario(source, env, server, policy)
         operation_scenario(source, env, server, policy)
+        native_final_code_recovery(server)
         if os.environ.get("DL_TEST_EXTENDED_OMP") == "1":
             long_contract_recovery(source,env,server,policy)
         required_and_simple(source, env, server, policy)

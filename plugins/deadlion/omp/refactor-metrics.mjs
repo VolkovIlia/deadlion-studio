@@ -1,4 +1,6 @@
 import { fileURLToPath } from "node:url";
+import { realpath, stat } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
 import { chargeAnalysis, exhausted, operationTimeout, timeLeft } from "./execution.mjs";
 import { execute } from "./process.mjs";
 import { withFrozenInputs } from "./structural-inputs.mjs";
@@ -11,6 +13,21 @@ export function structuralMetrics(root, options = {}) {
   return measure(root, [], options);
 }
 
+async function shellParser(task) {
+  const tool = task.tools?.tools?.["ast-grep"];
+  if (!tool?.path || !isAbsolute(tool.path) || !Array.isArray(tool.identity)) return [];
+  try {
+    const executable = await realpath(tool.path);
+    const rel = relative(await realpath(task.root), executable);
+    if (!rel || rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) return [];
+    const info = await stat(executable, {bigint:true});
+    const identity = [info.dev, info.ino, info.size, info.ctimeNs].map(Number);
+    if (info.isFile() && identity.every((value,index) => value === tool.identity[index]))
+      return ["--bash-parser",executable];
+  } catch { /* Continue with the syntax-only measurement. */ }
+  return [];
+}
+
 async function measure(root, args, options) {
   const result = await execute(["python3", "-I", "-S", metricsHelper, "--discover-lizard", ...args],
     {maxBytes:32 << 20, ...options, cwd:root});
@@ -18,12 +35,19 @@ async function measure(root, args, options) {
   return JSON.parse(result.stdout);
 }
 
-async function restoreMeasurements(task, original, measured, paths, tree, remaining) {
-  const missing = paths.filter(path => original.files[path]?.issue === "Lizard unavailable");
-  if (!missing.length || !measured.lizard) return {before:original};
+async function restoreMeasurements(task, original, measured, paths, tree, remaining, parserArgs) {
+  const lizard = paths.filter(path => original.files[path]?.issue === "Lizard unavailable" &&
+    measured.lizard && original.files[path].language !== ".sh");
+  const shell = paths.filter(path => {
+    const row = original.files[path];
+    return row?.issue === "Possible shell function declaration; function sizes unavailable" ||
+      row?.issue === "Lizard unavailable" && row.language === ".sh";
+  }).filter(path => parserArgs.length && measured.files[path] && !measured.files[path].issue);
+  const missing = [...lizard, ...shell];
+  if (!missing.length) return {before:original};
   const args = measured.lizardVersion ? [measured.lizardVersion] : [];
   const records = await withFrozenInputs(task, tree.baseline, missing, remaining(), manifest =>
-    measure(task.root, ["--frozen",manifest,...args], remaining()));
+    measure(task.root, [...parserArgs,"--frozen",manifest,...args], remaining()));
   // ratchet reads only touched file records. Keep full historical project totals and limits.
   const files = Object.fromEntries(paths.filter(p => Object.hasOwn(original.files,p)).map(p => [p,original.files[p]]));
   const evidence = Object.create(null), unresolved=[];
@@ -53,9 +77,10 @@ export async function structuralCheck(original, task, paths, options, tree) {
   // Project totals always cover all sources. Only changed paths enter the function ratchet.
   const scope = JSON.stringify(paths);
   const args = Buffer.byteLength(scope) <= 32768 ? ["--changed",scope] : [];
-  const measured = await measure(task.root,args,remaining());
+  const parserArgs = await shellParser(task);
+  const measured = await measure(task.root,[...parserArgs,...args],remaining());
   let recovered = {before:original}, detail;
-  try { recovered = await restoreMeasurements(task,original,measured,paths,tree,remaining); }
+  try { recovered = await restoreMeasurements(task,original,measured,paths,tree,remaining,parserArgs); }
   catch (error) {
     if (options.signal?.aborted) throw error;
     detail = error.message;
@@ -108,6 +133,6 @@ async function captureStructure(task, signal, scope) {
   // Outside-scope edits fail the milestone gate. Project totals still cover the entire checkout.
   const paths = scope && JSON.stringify(scope);
   const args = paths && Buffer.byteLength(paths) <= 32768 ? ["--scope", paths] : [];
-  try { return await measure(task.root, args, options); }
+  try { return await measure(task.root, [...await shellParser(task),...args], options); }
   finally { chargeAnalysis(task, started); }
 }

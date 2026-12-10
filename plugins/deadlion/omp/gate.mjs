@@ -330,7 +330,8 @@ function projectContracts(task, paths) {
 export async function verify(task, signal, budget = 20000, probe) {
   const started = Date.now();
   const until = started + Math.min(timeLeft(task, started), budget);
-  const options = () => ({ cwd: task.root, signal, timeout: Math.min(operationTimeout(task), until - Date.now()) });
+  const options = () => ({ cwd: task.root, signal, deadline: until,
+    timeout: Math.min(operationTimeout(task), until - Date.now()) });
   const checks = [];
   let source;
   let workspaceHash;
@@ -553,7 +554,7 @@ async function approvedCommands(task, checks, run, area, current, revisions, opt
     const cwd = resolve(task.root, step.cwd ?? ".");
     if (await realpath(cwd) !== cwd) throw new Error("Approved test directory changed");
     if (step.type === "algorithmic") continue;
-    const pytest = await campaignPytestCheck(task,step,current,revisions,options);
+    const pytest = await finalCapsuleCheck(task,step,current,revisions,options);
     if (pytest) checks.push(pytest);
     else if (step.campaignCatalog && step.boundaryRuntime) {
       const {result,boundaryBudget}=await runBoundaryGate(task,step,current,options);
@@ -573,6 +574,23 @@ async function approvedCommands(task, checks, run, area, current, revisions, opt
   const composed = composeTestEvidence(task.policy, checks);
   checks.push(...composed);
   bindComposedPolicyTests(task.policy, checks, composed);
+}
+
+// A final capsule runs the accepted suites against the integrated checkout.
+// Give its isolated startup and tests room without changing explicit limits.
+async function finalCapsuleCheck(task,step,current,revisions,options){
+  if (!task.refactorFinal || task.operationMs != null || task.policy.operationSeconds != null)
+    return campaignPytestCheck(task,step,current,revisions,options);
+  const capsuleOptions=()=>{
+    const scope=options();
+    return {...scope,timeout:Math.min(300000,scope.deadline-Date.now())};
+  };
+  const first=await campaignPytestCheck(task,step,current,revisions,capsuleOptions);
+  const scope=capsuleOptions();
+  if(first?.status!=="NOT VERIFIED" || first.reason!=="analysis timeout" || scope.signal?.aborted || scope.timeout<=0)
+    return first;
+  const second=await campaignPytestCheck(task,step,current,revisions,capsuleOptions);
+  return {...second,retriedAfter:"analysis timeout"};
 }
 
 // Native Cargo JSON distinguishes a completed compiler invocation from

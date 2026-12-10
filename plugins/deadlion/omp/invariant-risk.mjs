@@ -7,6 +7,15 @@ import { promisify } from "node:util";
 import { regular } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 
+// Python uses match as an ordinary identifier and as a regex/pytest method
+// or argument. Only a state-bearing match statement or a state mutation
+// establishes this signal. Neither needs an unrelated Rust enum to qualify.
+const pythonState = /^\s*match[\t ]+[^\n:]*(?:\b|_)(?:state|phase|stage|status)(?:\b|_)[^\n:]*:\s*$/m;
+const pythonStateMutation = /\bself\.(?:state|phase)\s*=(?!=)/;
+
+const pytestModule = /(?:^|\/)tests?\/(?:[^/]+\/)*test_[^/]+\.py$/;
+const pythonLossSignal = /\blost\b|\boverflow\b|(?:==|!=)\s*["']max_overflow["']/;
+
 const riskClasses = [
   { name: "state machine", obligations: ["terminal_state_absorption"],
     trigger: /\bmatch\b|\bloop\s*\{|\bwhile\s+let\b|\brecv\s*\(|\bself\.(?:state|phase)\s*=(?!=)/,
@@ -94,9 +103,21 @@ function scanInvariantText(entries, rows) {
   const supported = riskClasses.filter(item => item.parts.every(pattern => entries.some(file => pattern.test(file.text))));
   const pushes = new Set(rows.filter(row => row.pushes.length).map(row => row.file));
   for (const {path, text} of entries) {
-    const classes = supported.filter(item => triggered(item, path, text) || item.name === "queue occupancy" && pushes.has(path));
+    const python = path.endsWith(".py");
+    const classes = riskClasses.filter(item => {
+      if (python && item.name === "state machine")
+        return pythonState.test(text) || pythonStateMutation.test(text);
+      if (python && item.name === "persistence continuity")
+        return triggered(item,path,text) && item.parts.every(pattern=>pattern.test(text));
+      if (python && item.name === "loss handling" &&
+          !item.parts.every(pattern=>pattern.test(text)) && !pythonLossSignal.test(text))
+        return false;
+      return supported.includes(item) &&
+        (triggered(item, path, text) || item.name === "queue occupancy" && pushes.has(path));
+    });
     if (!classes.length) continue;
-    const local = classes.every(item => item.parts.every(pattern => pattern.test(text)));
+    const local = classes.every(item => python && item.name === "state machine" ||
+      item.parts.every(pattern => pattern.test(text)));
     risk.push({ path, classes: classes.map(item => item.name),
       obligations: [...new Set(classes.flatMap(item => item.obligations))],
       evidence: local ? "heuristic" : "cross-file" });
@@ -128,7 +149,10 @@ export async function invariantRisk(task, paths, options = {}, { declarationsOnl
   };
   remaining();
   const entries = [];
-  const files = await regular(task.root, paths.filter(p => /\.(rs|py|go|ts|js|kt|java)$/.test(p)));
+  // A pytest oracle exercises runtime behavior. Its own fixture words do not
+  // establish a runtime state obligation; executable test utilities still count.
+  const files = await regular(task.root, paths.filter(p =>
+    /\.(rs|py|go|ts|js|kt|java)$/.test(p) && !pytestModule.test(p)));
   for (const absolute of new Set(files)) {
     remaining();
     const path = relative(task.root, absolute);

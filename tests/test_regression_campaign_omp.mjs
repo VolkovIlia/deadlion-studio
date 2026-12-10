@@ -276,3 +276,43 @@ test('final comparison accepts a later test-only append without replaying the hi
   assert.equal(proof.coverage.execution.passed,3);
   assert.ok(proof.coverage.execution.passedNames.includes(existing+'::test_open_stays_open'));
 });
+
+test('final comparison replays a replaced oracle on final production before crediting the new test suite',async t=>{
+  const {task,ctx,cwd}=await setup(t,existing,false,true);
+  const path=join(cwd,existing);
+  await writeFile(join(cwd,'replies.py'),fixed);
+  await writeFile(path,suite+regression);
+  const first=await verify(task,undefined,Infinity);
+  assert.equal(first.status,'PASS',JSON.stringify(first.failures));
+  await completeMilestone(task,first);
+  const later=await openTask(ctx,'Rename an existing test without changing its assertions');
+  await bindMilestone(ctx,'T4',later);
+  await activateMilestone(ctx,later);
+  await writeFile(path,(suite+regression).replace('test_open_transition','test_open_transition_keeps_its_result'));
+  const second=await verify(later,undefined,Infinity);
+  assert.equal(second.status,'PASS',JSON.stringify(second.failures));
+  await completeMilestone(later,second);
+  const comparison=await verify(await finalRefactorTask(ctx),undefined,Infinity);
+  assert.equal(comparison.status,'PASS',JSON.stringify(comparison.failures));
+  const check=(await read(comparison.receipt)).checks.find(row=>row.name==='plan: T3 Verify 1');
+  assert.ok(check.testRevision.historicalReplay.execution.passedNames.includes(existing+'::test_open_transition'));
+  assert.ok(check.coverage.execution.passedNames.includes(existing+'::test_open_transition_keeps_its_result'));
+
+  const {authorizeCampaignRun}=await import('../plugins/deadlion/omp/campaign-replay.mjs');
+  const {reviewFinalOracle}=await import('../plugins/deadlion/omp/final-oracle-review.mjs');
+  await authorizeCampaignRun(ctx);
+  const final=await finalRefactorTask(ctx);
+  const request={milestone:'T3',id:'T4',path:existing,reason:'Rename only; the assertion is identical.'};
+  const retired=existing+'::test_open_transition';
+  const replacement=existing+'::test_open_transition_keeps_its_result';
+  const preview=await reviewFinalOracle(ctx,final,request);
+  assert.deepEqual(preview.removed,[retired]);
+  const args={...request,components:JSON.stringify({[retired]:[replacement]})};
+  const proposal=await reviewFinalOracle(ctx,final,{...args,approval:'stale'});
+  assert.equal(proposal.status,'PROPOSAL');
+  assert.equal((await reviewFinalOracle(ctx,final,{...args,approval:proposal.challenge})).status,'REGISTERED');
+  const checked=await verify(await finalRefactorTask(ctx),undefined,Infinity);
+  assert.equal(checked.status,'PASS',JSON.stringify(checked.failures));
+  const migration=(await read(checked.receipt)).checks.find(row=>row.name==='plan: T3 Verify 1');
+  assert.deepEqual(migration.oracleMigrations[0].replacements,{[retired]:[replacement]});
+});

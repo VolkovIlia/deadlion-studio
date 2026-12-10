@@ -7,7 +7,7 @@ import {state} from './refactor-state.mjs';
 import {catalogRevision} from './campaign-check-catalog.mjs';
 import {relatedCodegenRuntime} from './pytest-codegen-group.mjs';
 import {runCandidatePytest,runFinalPytest,withPytestTrials} from './pytest-workspace.mjs';
-import {candidateEvidence,finalEvidence,preserveFinalOracle,provePytestRevision} from './pytest-revision.mjs';
+import {candidateEvidence,finalEvidence,preserveFinalOracle,preserveNegativeAssertions,provePytestRevision} from './pytest-revision.mjs';
 import {budgetPath,checkerPath,frozenBoundary} from './boundary-grant.mjs';
 import {explicitPytestFiles} from './plan-check-proposal.mjs';
 
@@ -93,7 +93,7 @@ async function regressionCheck(task,step,ctx,spec,python,options){
 }
 
 
-async function acceptedOracle(task,ctx,path,identity,source){
+async function acceptedOracle(task,ctx,path,identity,source,name,reviewed){
   const next=ctx.current.files[path]?.[1];
   if(same(identity,next))return;
   const history=ctx.final?.history?.get(path)??[];
@@ -103,30 +103,76 @@ async function acceptedOracle(task,ctx,path,identity,source){
   const latest=later.at(-1);
   if(!latest?.checks.length || !same(latest.identity,next) || !Number.isInteger(next?.[0]))
     throw new Error('Final oracle differs from its accepted checkpoint: '+path);
-  const first=later[0];
-  const frozen=await loadCheckpointBytes(join(stateHome(),first.task),first.checkpoint);
-  if(!same(frozen.tree.files[path]?.[1],identity))throw new Error('Historical oracle lineage changed: '+path);
-  const before=frozen.blobs.get(identity?.[1]);
-  const after=await readFile(join(task.root,path));
-  if(digest(after)!==next[1])throw new Error('Final oracle bytes changed: '+path);
-  await preserveFinalOracle(path,before,after);
+  const readBefore=async(row,expected)=>{
+    const frozen=await loadCheckpointBytes(join(stateHome(),row.task),row.checkpoint);
+    if(!same(frozen.tree.files[path]?.[1],expected))throw new Error('Historical oracle lineage changed: '+path);
+    return frozen.blobs.get(expected?.[1]);
+  };
+  const candidate=await readFile(join(task.root,path));
+  if(digest(candidate)!==next[1])throw new Error('Final oracle bytes changed: '+path);
+  const original=await readBefore(later[0],identity);
+  let before=original, preceding=identity;
+  for(const [index,row] of later.entries()){
+    const successor=later[index+1];
+    const after=successor ? await readBefore(successor,row.identity) : candidate;
+    try { await preserveFinalOracle(path,before,after,row.replacements); }
+    catch (error) {
+      const review=ctx.final.reviews?.find(item=>item.check===name && item.path===path &&
+        item.descendantSource===row.source && same(item.before,preceding) && same(item.after,row.identity));
+      if(review){
+        const retained=review.priorNegativeNodes.filter(node=>node.startsWith(path+'::') && !review.removed.includes(node));
+        await preserveNegativeAssertions(path,before,after,retained);
+        reviewed.push(review);
+        before=after;
+        preceding=row.identity;
+        continue;
+      }
+      if (/revision must only add new test definitions|rewrites historical test definitions/.test(error.message))
+        return {path,original,identity,reason:error.message};
+      throw error;
+    }
+    before=after;
+    preceding=row.identity;
+  }
+}
+
+async function replayTestOnlyAmendments(task,step,ctx,spec,python,options,changed){
+  const prior=spec?.prior;
+  const targets=explicitPytestFiles(step.argv.slice(3));
+  if(!prior || changed.some(({path})=>!Object.hasOwn(prior.files,path)) ||
+      !spec.tests.every(path=>pytestModule.test(path) && targets?.has(path)) ||
+      !spec.production.length || !spec.production.every(path=>trialProduction(step,task,path)))return;
+  return withPytestTrials({...spec,acceptedTestPins:prior.files,witnessTestPins:step.witnessTestPins,
+    codegenPython:step.codegenPython,task,step,python,options},async ({amendments,...inputs})=>{
+    if(changed.some(({path})=>!Object.hasOwn(amendments,path)))return;
+    const proof=await provePytestRevision({step,tests:spec.tests,...inputs});
+    if(proof.status!=='PASS' || !prior.red.nodes.every(node=>proof.red.nodes.includes(node)) ||
+        !(prior.original?.nodes??[]).every(node=>proof.original.nodes.includes(node)))return;
+    return amendments;
+  });
 }
 
 async function finalPytest(task,step,current,ctx,spec,python,options){
   const prior=spec?.prior, name='plan: '+step.name;
   const historical=ctx.final?.executions?.get(name);
-  if(prior)for(const [path,pin] of Object.entries(prior.files))await acceptedOracle(task,ctx,path,pin,prior.source);
+  const changed=[], reviewed=[];
+  const observe=async(path,pin,source)=>{
+    const failure=await acceptedOracle(task,ctx,path,pin,source,name,reviewed);
+    if(failure)changed.push(failure);
+  };
+  if(prior)for(const [path,pin] of Object.entries(prior.files))await observe(path,pin,prior.source);
   for(const [path,pin] of Object.entries(step.witnessTestPins??{})){
     if(same(current.files[path]?.[1],pin) || prior?.files[path])continue;
     const accepted=historical?.pins[path];
     const created=pin===null && ctx.final.history.get(path)?.some(row=>row.source===historical?.source && same(row.identity,accepted) && row.checks.includes(name));
     if(!accepted || !same(pin,accepted) && !created)throw new Error('Changed interface test requires accepted differential proof: '+path);
-    await acceptedOracle(task,ctx,path,accepted,historical.source);
+    await observe(path,accepted,historical.source);
   }
   // Ordinary and invariant selectors are also oracles. Later test-only
   // milestones may extend them, but cannot silently remove or weaken them.
   for(const [path,pin] of Object.entries(historical?.pins??{}))
-    if(pin && !prior?.files[path])await acceptedOracle(task,ctx,path,pin,historical.source);
+    if(pin && !prior?.files[path])await observe(path,pin,historical.source);
+  const amendments=changed.length ? await replayTestOnlyAmendments(task,step,ctx,spec,python,options,changed) : undefined;
   const paths=[...(ctx.final?.latest??[])].filter(([path,row])=>same(current.files[path]?.[1],row.identity)).map(([path])=>path);
   const args=step.argv.slice(3), serialNode=boundInvariantNode(step,args);
   let restore;
@@ -136,16 +182,44 @@ async function finalPytest(task,step,current,ctx,spec,python,options){
   }
   if(step.boundary && step.milestones[0]===step.boundary.parent && !prior)
     throw new Error('Resumed boundary checker requires an accepted differential pytest regression');
-  const result=await runFinalPytest({...spec,task,step,current,python,options,codegenPython:step.codegenPython,serialNode,restore},paths,args);
-  const verdict=finalEvidence(result,step,prior,historical?.nodes);
+  const workspace={...spec,task,step,current,python,options,codegenPython:step.codegenPython,serialNode,restore};
+  let replay;
+  const replayed=new Set();
+  if(changed.length && !amendments){
+    const historic=new Map(restore);
+    for(const {path,original,identity,reason} of changed){
+      if(!Buffer.isBuffer(original) || digest(original)!==identity?.[1] || historic.has(path))throw new Error(reason);
+      historic.set(path,original);
+      replayed.add(path);
+    }
+    const outcome=await runFinalPytest({...workspace,restore:historic},paths,args);
+    replay=finalEvidence(outcome,step,prior,historical?.nodes);
+    if(replay.status!=='PASS')return {name,...replay,executed:true,
+      reason:"Historical oracle on final production: "+(replay.reason??replay.status)};
+  }
+  const retired=new Set(reviewed.flatMap(row=>row.removed));
+  const required=reviewed.flatMap(row=>Object.values(row.replacements).flat());
+  const isCurrent=node=>!retired.has(node) && !replayed.has(node.split('::',1)[0]);
+  const remaining=prior && Object.fromEntries(['added','replaced','original','red','green'].map(key=>{
+    const value=prior[key];
+    return [key,Array.isArray(value) ? value.filter(isCurrent) : value && {...value,nodes:value.nodes?.filter(isCurrent)}];
+  }));
+  const result=await runFinalPytest(workspace,paths,args);
+  const verdict=finalEvidence(result,step,remaining,[...(historical?.nodes??[]).filter(isCurrent),...required]);
   const testRevision=prior && verdict.status==='PASS' ? {
     files:Object.fromEntries(Object.keys(prior.files).map(path=>[path,current.files[path][1]])),
     production:prior.production,...(prior.newTests?.length && {newTests:prior.newTests}),
     added:prior.added,replaced:prior.replaced,original:prior.original,red:prior.red,
     historical:{source:prior.source,task:prior.task,checkpoint:prior.checkpoint,basis:'accepted milestone differential proof'},
-    green:{executed:verdict.execution.passed,nodes:prior.green.nodes}
+    green:{executed:verdict.execution.passed,nodes:prior.green.nodes},
+    ...(amendments && {testAmendments:amendments}),
+    ...(replay && {historicalReplay:{files:Object.fromEntries(changed.map(({path,identity})=>[path,identity])),
+      execution:replay.execution}})
   }:undefined;
-  return {name,executed:true,...verdict,testRevision};
+  return {name,executed:true,...verdict,testRevision,
+    ...(replay && {historicalReplay:{files:[...replayed], execution:replay.execution}}),
+    ...(reviewed.length && {oracleMigrations:reviewed.map(({path,successor,removed,replacements,originalReceipt,successorReceipt})=>
+      ({path,successor,removed,replacements,originalReceipt,successorReceipt}))})};
 }
 
 function checkWitnessPins(step,current,spec){

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -218,3 +219,17 @@ def test_shell_proof_budget_does_not_limit_fresh_changed_file_request(checkout):
     assert 'budget' in files['149.sh']['issue']
     selected = metrics(checkout, '--changed', '["149.sh"]')['files']['149.sh']
     assert selected['issue'] is None and selected['functions'] == []
+
+
+def test_bash_parser_measures_identical_live_and_frozen_function_ranges(tmp_path, checkout):
+    parser = shutil.which('ast-grep')
+    if parser is None:
+        pytest.skip('ast-grep unavailable')
+    source = b'#!/usr/bin/env bash\nrun() {\n    # explanation\n    echo hello\n}\nstatus() ( exit 0 )\n'
+    (checkout / 'gate.sh').write_bytes(source)
+    args = ('--bash-parser', str(Path(parser).resolve()))
+    live = metrics(checkout, *args, discover=False)['files']['gate.sh']
+    assert live['issue'] is None
+    assert [(row['name'], row['lines']) for row in live['functions']] == [('run', 3), ('status', 1)]
+    assert metrics(checkout, *args, '--frozen', manifest(tmp_path, {'gate.sh': source}),
+                   discover=False)['gate.sh'] == live

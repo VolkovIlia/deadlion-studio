@@ -1,3 +1,4 @@
+import { reviewFinalOracle } from "./final-oracle-review.mjs";
 import { authorizeCampaignRun } from "./campaign-replay.mjs";
 import { access, mkdtemp } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -16,7 +17,8 @@ import {retryDeferredMilestone} from "./campaign-replay.mjs";
 import { campaignWorkspace, optional, reservation, state } from "./refactor-state.mjs";
 import { reconcileCheckpoint } from "./refactor-candidates.mjs";
 import {setupAction,reviewChecks,reviewTools,refreshPreflight} from "./agent-workflow.mjs";
-import { completeMilestone, milestonePrompt } from "./refactor.mjs";
+import { completeMilestone, milestonePrompt, prepareMilestoneSchedule } from "./refactor.mjs";
+import { campaignPytestCheck } from "./pytest-campaign.mjs";
 import { implementationInstruction, recoveryDecision } from "./recovery.mjs";
 import { prepareImportCheck } from "./import-evidence.mjs";
 import { activeOperation, cancelOperation, collectOperation, foreignOperation, operationStatus, restoreCompletedOperation, startOperation, waitForOperation } from "./operations.mjs";
@@ -205,8 +207,8 @@ export function registerVerifier(pi, controller) {
     name: "deadlion_verify", label: "Deadlion verification",
     approval: "exec",
     loadMode: "essential", // Waiting campaigns allow the native tool, not a shell/eval wrapper.
-    description: "Use only when the user requests Deadlion verification or a Deadlion campaign. For ordinary OMP work use native tools. Verify the current bytes. campaign registers a scoped plan in the owning session; bind_invariant attaches its exact baseline pytest node. resume_campaign resumes the selected campaign; retry requests a bounded fresh attempt on a deferred milestone. setup inspects suites; new adopts an already approved setup before implementation. approve_setup, approve_checks and requalify use OMP tool approval and the precise proposal returned by the verifier. Never ask the user to type management commands. For long checks call operation with op=start, then collect using the returned ID. Inspect failures and choose what to repair, replan or defer. Use op=cancel to stop a check.",
-    parameters: pi.zod.object({ action: pi.zod.enum(["prepare","setup","approve_setup","new","approve_checks","requalify","retry","verify", "import_receipt", "campaign", "resume_campaign", "replan", "defer", "plan_checks", "bind_invariant", "characterize_imports", "operation", "reconcile"]).optional(),
+    description: "Use only when the user requests Deadlion verification or a Deadlion campaign. For ordinary OMP work use native tools. Verify the current bytes. campaign registers a scoped plan in the owning session; bind_invariant attaches an exact authorized pytest node; verify_invariant checks a registered final node on the current checkpoint. review_final_oracle reviews a test migration (milestone is the original stage, id is its accepted successor, path is the module, components maps exact retired test nodes to arrays of replacement nodes). resume_campaign resumes the selected campaign; retry requests a bounded fresh attempt on a deferred milestone. setup inspects suites; new adopts an already approved setup before implementation. approve_setup, approve_checks and requalify use OMP tool approval and the precise proposal returned by the verifier. Never ask the user to type management commands. For long checks call operation with op=start. A final autonomous OMP job delivers its collected verdict; otherwise collect using the returned ID. Continue development on a negative verdict: investigate the reported failures, repair code or supply missing independent evidence, then verify again. Use op=cancel to stop a check.",
+    parameters: pi.zod.object({ action: pi.zod.enum(["prepare","setup","approve_setup","new","approve_checks","requalify","retry","verify", "import_receipt", "campaign", "resume_campaign", "replan", "defer", "plan_checks", "bind_invariant", "verify_invariant", "review_final_oracle", "characterize_imports", "operation", "reconcile"]).optional(),
       op: pi.zod.enum(["start", "status", "collect", "cancel"]).optional(), id: pi.zod.string().optional(),
       plan: pi.zod.string().optional(), reason: pi.zod.string().optional(), path: pi.zod.string().optional(),
       milestone: pi.zod.string().optional(), obligation: pi.zod.string().optional(), node: pi.zod.string().optional(),
@@ -323,6 +325,15 @@ async function retryStage(controller,ctx,task,args,signal){
 async function bindTestNode(controller,ctx,task,args,signal,running){
   const key=controller.session(ctx);
   let view=controller.campaigns.get(key);
+  if(task?.refactorFinal){
+    if(activeOperation(task) || operatorWait(task) || running.has(task))
+      throw new Error("Finish the pending verification before binding a final invariant");
+    await verifyToolInputs(task,{signal},{coreOnly:true});
+    const bound=await bindInvariant(ctx,{campaign:task.missionId,directory:task.refactorFinal,
+      finalCheckpoint:task.finalCheckpoint,finalRevision:task.finalRevision},args,signal);
+    return result({status:"NOT VERIFIED",binding:"REGISTERED",...bound,
+      next:"Call verify_invariant with the same milestone, path and obligation for an addressable check, or run final verification."});
+  }
   if(!task?.refactor && !view && task && args.plan && !operatorWait(task) && !busyTask(task,running)){
     running.add(task);
     let next;
@@ -355,10 +366,23 @@ export async function unbindCachedGrant(task) {
   return false;
 }
 
+async function finalDevelopment(task, report) {
+  if (!task.autonomous || !task.refactorFinal || report.status === "PASS") return;
+  const {cause, reason} = recoveryDecision(task, report, {dispatch:false});
+  task.state = "RECOVERING";
+  await persist(task);
+  return {
+    recovery:{phase:"DEVELOPMENT", cause, reason},
+    next:"Continue the campaign now. Use the receipt and failed checks to reproduce the issue. For a code fix, append a scoped follow-up milestone to the existing plan and call deadlion_verify action=replan with a reason before editing production files. Implement and verify the follow-up, then rerun the full gate. If evidence is missing, establish it against the current checkpoint instead. Preserve every approved check and the original baseline. Keep the native Goal active until verification succeeds or a concrete external blocker requires user input.",
+  };
+}
+
 async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
   signal = controller.signal(ctx, signal);
   switch (args.action) {
     case "operation": return result(await verifierOperation(controller, task, ctx, args, signal, missionSignal));
+    case "verify_invariant": return result(await verifyFinalInvariant(task,args,signal));
+    case "review_final_oracle": return result(await reviewFinalOracle(ctx,task,args,signal));
     case "campaign": {
       const next = await startMission(controller, task, ctx, campaignPlanPath(args), signal);
       if (operatorWait(task)) return result(operatorWait(task));
@@ -396,11 +420,12 @@ async function runVerifier(controller, task, ctx, args, signal, missionSignal) {
       } else if (status === "PASS" && !task.refactor && controller.toolDriven) {
         await controller.acceptVerification(task, ctx, signal);
       }
+      const development = controller.toolDriven && await finalDevelopment(task, report);
       const repair = status === "FAIL" && failures?.some(f => f.failureKind === "TEST_ASSERTION") && implementationInstruction(task);
       const guidance = repair || (failures?.length ? "Resolve these checks and verify again, or continue independent work. " +
         "Use import_receipt for a passing scoped run in this checkout. Use characterize_imports for import test grouping." : undefined);
       return result({ status, receipt, receiptScope, executedRequiredChecks, coveredPaths, uncoveredPaths, scaling,
-        guidance, failures: failures?.slice(0, 5), receiptNotes, next });
+        guidance, failures: failures?.slice(0, 5), receiptNotes, next, ...development });
     }
   }
 }
@@ -426,26 +451,35 @@ export async function verifierOperation(controller, task, ctx, args, signal, mis
       task.approved && !task.baselineReceipt ? "baseline" : "verification", session);
     if (!controller.toolDriven) return {status:"NOT VERIFIED", operation:record};
     let job;
+    const autoCollect = task.autonomous && Boolean(task.refactorFinal);
     try {
       job = ctx.startAsyncJob?.("Deadlion verification", async context => {
         const settled = await waitForOperation(task, record.id, context);
-        return JSON.stringify({operation:record.id, state:settled.status, ...(settled.status === "COMPLETE" && {
-          next:"Call deadlion_verify with action=operation, op=collect and id=" + record.id,
-        })});
-      }, {intent:"Wait for the check requested by the agent"});
+        if (settled.status !== "COMPLETE" || context.signal.aborted)
+          return JSON.stringify({operation:record.id, state:settled.status, reason:settled.reason});
+        if (!autoCollect) return JSON.stringify({operation:record.id, state:settled.status,
+          next:"Call deadlion_verify with action=operation, op=collect and id=" + record.id});
+        const collected=await verifierOperation(controller, task, ctx, {op:"collect", id:record.id},
+          controller.signal(ctx,context.signal));
+        return JSON.stringify({operation:record.id,status:collected.status,receipt:collected.receipt,
+          failures:collected.failures?.slice(0,12),next:collected.next,recovery:collected.recovery});
+      }, {intent:autoCollect ? "Deliver the final verdict to the OMP agent" : "Wait for the check requested by the agent"});
     } catch {
       // If OMP has no free async slot, the operation can still be collected.
     }
-    return {status:"NOT VERIFIED", operation:record, job, next:(job ?
-      "Use native OMP wait for job " + job + ", then " : "") +
-      "use action=operation with op=collect and id=" + record.id + " to retrieve the result."};
+    const next=job && autoCollect ? "Wait for native OMP job " + job + ". It delivers the collected verdict and any recovery work." :
+      (job ? "Use native OMP wait for job " + job + ", then " : "") +
+      "use action=operation with op=collect and id=" + record.id + " to retrieve the result.";
+    return {status:"NOT VERIFIED", operation:record, job, next};
   }
   if (!args.id) throw new Error("Provide the operation identity");
   const saved = await operationStatus(task, args.id);
   if (saved.session && saved.session !== session) throw new Error("Open the owning session for this verification operation");
   if (op === "status") return {status:"NOT VERIFIED", operation:saved};
   if (op === "collect" && saved.collected)
-    return {status:"NOT VERIFIED", operation:{id:args.id, state:"ALREADY_COLLECTED"}, receipt:saved.report?.receipt};
+    return {status:controller.toolDriven && task.refactorFinal ? saved.report?.status ?? "NOT VERIFIED" : "NOT VERIFIED",
+      operation:{id:args.id, state:"ALREADY_COLLECTED"}, receipt:saved.report?.receipt,
+      failures:controller.toolDriven && task.refactorFinal ? saved.report?.failures : undefined};
   if (!activeOperation(task) && task.lastOperation?.id === args.id) await restoreCompletedOperation(task, signal, session);
   if (op === "cancel") {
     const cancelled = await cancelOperation(task, args.id);
@@ -469,6 +503,8 @@ export async function verifierOperation(controller, task, ctx, args, signal, mis
   task.last = report;
   if (!task.receipts.includes(report.receipt)) task.receipts.push(report.receipt);
   if (controller.toolDriven && report.status !== "PASS") {
+    const development = await finalDevelopment(task, report);
+    if (development) return {...report, ...development};
     await persist(task);
     return {...report, next:"Inspect the failed checks and receipts. Repair the affected scope, revise the plan or continue independent work. Start a fresh check when its inputs or evidence have changed."};
   }
@@ -533,6 +569,39 @@ async function replan(controller, task, ctx, args, signal) {
   await persist(task);
   const next = await advanceMission(controller, task, ctx, "Accepted technical plan revision", signal);
   return result({ next: next ?? "Recorded technical revision. Inspect campaign status." });
+}
+
+
+async function verifyFinalInvariant(task,{milestone,path,obligation},signal) {
+  if(!task.refactorFinal || !milestone || !path || !obligation)
+    throw new Error("Select the final campaign, milestone, path and named obligation");
+  const name=milestone+" "+obligation+" "+path;
+  const campaign=await read(state(task.refactorFinal));
+  const binding=campaign.checkCatalog?.finalBindings?.find(row=>row.name===name);
+  if(!binding)throw new Error("Bind this exact final invariant before checking it");
+  const timeout=Math.min(operationTimeout(task),timeLeft(task));
+  if(timeout<=0)throw new Error("Verification budget exhausted");
+  const deadline=Date.now()+timeout;
+  signal=signal ? AbortSignal.any([signal,AbortSignal.timeout(Math.floor(timeout))]) : AbortSignal.timeout(Math.floor(timeout));
+  const options=()=>({cwd:task.root,signal,timeout:Math.max(1,deadline-Date.now()),maxBytes:8<<20});
+  await verifyToolInputs(task,options());
+  const current=await snapshot(task.root,options());
+  const source=digest(JSON.stringify(current));
+  if(source!==task.finalCheckpoint)throw new Error("Final campaign checkout differs from its accepted checkpoint");
+  const final=await prepareMilestoneSchedule(task,current);
+  const selected=task.policy.checks.find(row=>row.campaignCatalog && row.name===name);
+  if(!selected)throw new Error("The exact final invariant is missing from the approved schedule");
+  const tools=toolIdentity(await verifyToolInputs(task,options()));
+  const check=await campaignPytestCheck(task,selected,current,{current,final},options);
+  const after=await read(state(task.refactorFinal));
+  if(await hashTree(task,options())!==source || tools!==toolIdentity(await verifyToolInputs(task,options())) ||
+      after.checkpoint!==source || after.checkCatalog?.finalBindingHash!==campaign.checkCatalog.finalBindingHash)
+    throw new Error("Final invariant inputs changed during execution");
+  const node=binding.invariants[0];
+  const passed=check?.status==="PASS" && check.execution?.passedNames?.filter(item=>item===node).length===1;
+  return {status:passed?"PASS":"NOT VERIFIED",name,node,source,scope:"registered final invariant",
+    reason:passed?undefined:check?.reason??"No successful execution of the exact bound node",
+    next:"The full campaign verdict still requires final verification."};
 }
 
 function result(data) {

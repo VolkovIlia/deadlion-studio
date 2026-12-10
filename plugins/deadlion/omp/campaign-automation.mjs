@@ -1,5 +1,5 @@
 import { basename, join } from 'node:path';
-import { digest, persist, read, snapshot, stateHome } from './evidence.mjs';
+import { changes, digest, persist, read, snapshot, stateHome } from './evidence.mjs';
 import { activeOperation } from './operations.mjs';
 import { attachCatalogGrant, backfillGrantLineage, baseCampaignPolicy, bindCatalogInvariant, catalogRevision, policyIdentityHash, prepareCatalogGrant, retireStaleGrant } from './campaign-check-catalog.mjs';
 import { pytestNodeFile } from './catalog-invariants.mjs';
@@ -164,13 +164,18 @@ export async function bindInvariant(ctx, reference, args, signal) {
     throw new Error('Select the owning campaign before binding a test');
   return withCampaignLock(directory, async () => {
     const current = await read(state(directory)), id = args.milestone;
+    const final = reference.finalCheckpoint !== undefined;
     if (current.id !== reference.campaign || current.root !== root || current.status !== 'ACTIVE' || current.pendingRestore ||
         !ctx.sessionManager?.getSessionId() || current.selection?.session !== ctx.sessionManager.getSessionId() ||
         !['run','campaign'].includes(current.selection.kind)) throw new Error('No autonomous test delegation for this session');
     if (exhausted(current.execution ?? {}) || current.planningStop?.checkpoint === current.checkpoint)
       throw new Error('Campaign planning budget unavailable or exhausted');
     const active = await optional(reservation(directory));
-    if (active) {
+    if (final) {
+      if (active || reference.finalCheckpoint!==current.checkpoint || reference.finalRevision!==current.revision ||
+          !Object.keys(current.steps).every(stage=>Object.hasOwn(current.results,stage)))
+        throw new Error('Select the current completed milestone checkpoint before binding final evidence');
+    } else if (active) {
       if (active.id !== id) throw new Error('Cannot bind evidence on behalf of another reservation');
       const task = await grantTask(ctx,current,directory,active);
       if (exhausted(task) || activeOperation(task) || task.lastOperation && !task.lastOperation.collected)
@@ -179,9 +184,9 @@ export async function bindInvariant(ctx, reference, args, signal) {
       throw new Error('Select a ready, unfinished milestone to bind an invariant');
     }
     const step = Object.hasOwn(current.steps, id) && current.steps[id];
-    if (!step || current.results[id] || !step.depends.every(dep => current.results[dep]) ||
+    if (!step || Boolean(current.results[id]) !== final || !step.depends.every(dep => current.results[dep]) ||
         !scopeList([args.path]) || !step.scope.some(scope => contains(scope,args.path)) || !OBLIGATIONS.includes(args.obligation))
-      throw new Error('Select a required obligation on an unfinished eligible milestone path');
+      throw new Error('Select a required obligation on an eligible milestone path');
     const file = pytestNodeFile(args.node);
     if (!args.reason?.trim() || args.reason.length > 1000 || !file)
       throw new Error('Supply an exact pytest test node and the behavior it establishes');
@@ -189,15 +194,26 @@ export async function bindInvariant(ctx, reference, args, signal) {
     const suite = catalogRevision(current)?.invariantSuites?.find(s => Object.hasOwn(s.scopes,id) && Object.hasOwn(s.files,file));
     if (!suite || !Object.hasOwn(tree.files, args.path)) throw new Error('No matching delegated test suite or target path');
     if (!active && digest(JSON.stringify(tree)) !== current.checkpoint) throw new Error('Checkout changed before invariant binding');
-    const paths = Object.keys(tree.files).filter(p => step.scope.some(scope => contains(scope,p)));
-    const risk = await invariantRisk({root},paths,{signal},{declarationsOnly:true});
+    // The final gate detects cross-file obligations on the complete campaign diff.
+    // The binding still belongs to the exact path and scope of its accepted stage.
+    const paths = final ? await finalInvariantPaths(directory,current,tree) :
+      Object.keys(tree.files).filter(p => step.scope.some(scope => contains(scope,p)));
+    const risk = await invariantRisk({root},paths,{signal},{declarationsOnly:!final});
     if (!risk.some(row => row.path === args.path && row.obligations.includes(args.obligation)))
       throw new Error('No such invariant obligation for this scoped path');
     const entry = {name:`${id} ${args.obligation} ${args.path}`, type:'invariant', milestones:[id], cwd:suite.cwd,
       scope:[args.path], argv:[...suite.argvPrefix,args.node], requirement:args.reason.trim(),
       invariants:[args.node], obligations:{[args.obligation]:args.node}};
-    await bindCatalogInvariant(current, entry, tree);
+    await bindCatalogInvariant(current, entry, tree, {final});
     await saveDurable(state(directory), current);
     return {campaign:current.id, directory, active:!!active, milestone:id, check:entry.name, node:args.node};
   });
+}
+
+
+async function finalInvariantPaths(directory,current,tree) {
+  const global=await read(join(directory,'global.json'));
+  if(global.source!==current.baseline || digest(JSON.stringify(global.baseline))!==current.baseline)
+    throw new Error('Original campaign baseline changed');
+  return changes(global.baseline,tree);
 }

@@ -493,3 +493,28 @@ test('a null artifact pin is re-pinned against the current checkpoint',async t=>
   assert.ok(checks.some(c=>c.name===script.name),JSON.stringify(missing));
   assert.deepEqual(missing,[]);
 });
+
+
+test('final invariant adds a checkpoint-pinned entry only to the final catalog projection', async t => {
+  const f = await fixture(t, {}, '', 'Status: active\n\n' + step('T2', 'engine/value.txt'));
+  const {bindCatalogInvariant} = await import('../plugins/deadlion/omp/campaign-check-catalog.mjs');
+  const argvPrefix = ['python3', '-m', 'pytest', '-v'], file = 'tests/test_value.py', node = file + '::test_value';
+  await grant(f, [child], {invariantSuites:[{milestones:['T2'],cwd:'.',argvPrefix,testFiles:[file]}]});
+  const task = await begin(f, 'T2');
+  await accepted(f,task,'engine/value.txt','correct');
+  const current = await read(state(f.directory));
+  const tree = await snapshot(f.cwd);
+  const entry = {name:'final value invariant',type:'invariant',cwd:'.',scope:['engine/value.txt'],
+    milestones:['T2'],argv:[...argvPrefix,node],invariants:[node],obligations:{loss_resync:node}};
+  await assert.rejects(bindCatalogInvariant(current,entry,tree), /unfinished/);
+  await bindCatalogInvariant(current,entry,tree,{final:true});
+  const final = await catalogForSteps(current,Object.values(current.steps),tree,false,true);
+  assert.equal(final.checks.at(-1).name,entry.name);
+  assert.deepEqual(final.missing,[]);
+  assert.ok(!(await catalogForSteps(current,Object.values(current.steps),tree)).checks.some(row=>row.name===entry.name));
+  await writeFile(join(f.cwd,file),'def test_value(): pass\n');
+  const edited = await snapshot(f.cwd);
+  await assert.rejects(bindCatalogInvariant(current,entry,edited,{final:true}), /checkpoint/);
+  assert.ok((await catalogForSteps(current,Object.values(current.steps),edited,false,true))
+    .missing.some(row=>row.entry.name===entry.name));
+});

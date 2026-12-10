@@ -25,6 +25,20 @@ SHELL_PARSE_SECONDS = 2.0  # Cumulative for a live or frozen measurement.
 SHELL_HEADER = re.compile(rb"#![ \t]*(?:/(?:usr/)?bin/|/usr/bin/env[ \t]+)(?:ba)?sh[ \t]*(?:\n|\Z)")
 SHELL_PREAMBLE = re.compile(rb"(?:[ \t]*(?:#[^\n]*)?\n)*")
 SHELL_DECLARATION = re.compile(rb"function(?![A-Za-z0-9_])|\(\s*[)#]")
+SHELL_FUNCTIONS_UNKNOWN = "Possible shell function declaration; function sizes unavailable"
+SHELL_FUNCTION_HEADER = re.compile(rb"(?:function[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b|([A-Za-z_][A-Za-z0-9_]*)\s*\()")
+SHELL_QUERY = """id: function
+language: Bash
+rule: {kind: function_definition}
+severity: hint
+message: Bash function
+---
+id: parse-error
+language: Bash
+rule: {kind: ERROR}
+severity: hint
+message: Bash parse error
+"""
 
 
 def load_budget():
@@ -149,34 +163,74 @@ def shell_syntax(raw, timeout, backticks):
     return None
 
 
-class ShellProof:
-    """Prove absence of static declarations, not sizes for unparsed functions."""
+def bash_functions(raw, parser, timeout):
+    with tempfile.TemporaryFile(dir="/var/tmp") as output:
+        result = subprocess.run(
+            ["/usr/bin/prlimit", f"--fsize={SHELL_RENDER_BYTES}", "--",
+             str(parser), "scan", "--stdin", "--inline-rules", SHELL_QUERY, "--json=compact"],
+            input=raw, cwd="/", env={}, stdout=output, stderr=subprocess.PIPE, timeout=timeout,
+        )
+        if result.returncode or result.stderr or output.tell() >= SHELL_RENDER_BYTES:
+            raise ValueError("Bash function parser did not produce bounded measurements")
+        output.seek(0)
+        rows = json.load(output)
+    if not rows or any(row["ruleId"] != "function" for row in rows):
+        raise ValueError("Bash function parser could not account for the declarations")
+    functions = []
+    for row in rows:
+        offset = row["range"]["byteOffset"]
+        start, end = offset["start"], offset["end"]
+        if not 0 <= start < end <= len(raw) or raw[start:end] != row["text"].encode():
+            raise ValueError("Bash function range does not match source bytes")
+        source = raw[start:end].replace(b"\\\n", b"")
+        header = SHELL_FUNCTION_HEADER.match(source)
+        if not header:
+            raise ValueError("Unsupported Bash function name or declaration")
+        name = next(group for group in header.groups() if group).decode("ascii")
+        text = row["text"]
+        lines = sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in text.splitlines())
+        functions.append(dict(name=name,key=name,lines=lines,fingerprint=fingerprint(text)))
+    return functions
 
-    def __init__(self):
+
+class ShellProof:
+    """Measure static declarations or retain an explicit inability to measure."""
+
+    def __init__(self, parser=None):
+        self.parser = parser
         self.observed = {}
         self.seconds = SHELL_PARSE_SECONDS
 
-    def issue(self, raw):
+    def measure(self, raw):
         if len(raw) > SHELL_BYTES or b"\0" in raw:
-            return "Shell source exceeds the syntax proof limits"
+            return [], "Shell source exceeds the syntax proof limits"
         # Only the initial comment/blank lines are unconditionally trivia. Later
         # lines starting with '#' can close a multiline quote and define a function.
         body = raw[SHELL_PREAMBLE.match(raw).end():].replace(b"\\\n", b"")
-        if SHELL_DECLARATION.search(body):
-            return "Possible shell function declaration; function sizes unavailable"
+        has_declaration = SHELL_DECLARATION.search(body)
+        if has_declaration and self.parser is None:
+            return [], SHELL_FUNCTIONS_UNKNOWN
         key = hashlib.sha256(raw).digest()
         if key in self.observed:
             return self.observed[key]
         if len(self.observed) >= SHELL_PARSE_LIMIT or self.seconds <= 0:
-            return "Shell syntax proof budget exhausted"
+            return [], "Shell syntax proof budget exhausted"
         start = time.monotonic()
+        functions = []
         try:
             issue = shell_syntax(raw, min(1.0, self.seconds), b"`" in body)
+            if not issue and has_declaration:
+                remaining = self.seconds - (time.monotonic() - start)
+                if remaining <= 0:
+                    raise ValueError("Bash syntax proof budget exhausted")
+                functions = bash_functions(raw, self.parser, min(1.0, remaining))
         except (OSError, subprocess.TimeoutExpired):
             issue = "Shell syntax checker unavailable or timed out"
+        except (ValueError, TypeError, KeyError) as error:
+            issue = str(error)
         self.seconds -= time.monotonic() - start
-        self.observed[key] = issue
-        return issue
+        self.observed[key] = functions, issue
+        return functions, issue
 
 
 def shell_script(path, raw):
@@ -190,9 +244,9 @@ def shell_script(path, raw):
 def function_sizes(size, path, text, lines, python, lizard, raw, shell):
     if python:
         return python_functions(size, text, lines)
+    if shell_script(path, raw):
+        return shell.measure(raw)
     if lizard is None or not lizard.get_reader_for(str(path)):
-        if shell_script(path, raw):
-            return [], shell.issue(raw)
         return [], "Lizard unavailable" if lizard is None else "No Lizard reader for this language"
     result = lizard.analyze_file.analyze_source_code(str(path), text)
     return [dict(name=item.long_name, key=item.long_name, lines=item.nloc,
@@ -214,9 +268,9 @@ def file_record(size, path, raw, lizard, shell):
                 language=path.suffix or "script", fingerprint=fingerprint(text)), lines
 
 
-def structures(root, names, budget, lizard, changed):
+def structures(root, names, budget, lizard, changed, bash_parser=None):
     size = budget.dl
-    shell = ShellProof()
+    shell = ShellProof(bash_parser)
     files, projects = {}, {}
     components = {"."}
     for name in names:
@@ -277,12 +331,12 @@ def read_blob(path):
         os.close(parent)
 
 
-def frozen_files(manifest, size, lizard):
+def frozen_files(manifest, size, lizard, bash_parser=None):
     rows = json.loads(manifest.read_bytes())
     if not isinstance(rows, list):
         raise ValueError("frozen manifest must contain an array")
     files = {}
-    shell = ShellProof()
+    shell = ShellProof(bash_parser)
     for row in rows:
         name = row["path"]
         path = Path(name)
@@ -308,6 +362,7 @@ def main():
         os.execv(sys.executable, [sys.executable, "-I", "-S", __file__, "--discover-lizard", *sys.argv[1:]])
     parser = argparse.ArgumentParser()
     parser.add_argument("--discover-lizard", action="store_true")
+    parser.add_argument("--bash-parser", type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--changed", type=changed_paths, metavar="JSON")
     group.add_argument("--scope", type=changed_paths, metavar="JSON")
@@ -318,11 +373,15 @@ def main():
         parser.error("expected version requires --frozen")
     root = Path.cwd()
     lizard = discover_lizard(root) if args.discover_lizard else None
+    bash_parser = args.bash_parser
+    if bash_parser is not None:
+        if not bash_parser.is_absolute() or bash_parser.resolve().is_relative_to(root):
+            parser.error("expected an installed Bash parser outside the checkout")
     budget = load_budget()
     if args.frozen is not None:
         if args.version is not None and args.version != getattr(lizard, "version", None):
             raise ValueError("frozen Lizard version mismatch")
-        result = frozen_files(args.frozen, budget.dl, lizard)
+        result = frozen_files(args.frozen, budget.dl, lizard, bash_parser)
     else:
         names = budget.dl.git_files(str(root))
         if names is None:
@@ -332,7 +391,7 @@ def main():
         if args.scope is not None and "." not in args.scope:
             changed = {name for name in names if name in args.scope or
                        any(str(parent) in args.scope for parent in Path(name).parents)}
-        result = structures(root, names, budget, lizard, changed)
+        result = structures(root, names, budget, lizard, changed, bash_parser)
     print(json.dumps(result, separators=(",", ":")))
 
 

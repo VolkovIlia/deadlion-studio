@@ -273,6 +273,7 @@ export function catalogRevision(current){
   if(challenge!==hash(revision) || revision.campaign!==current.id || revision.baseline!==current.baseline || revision.root!==current.root)
     throw new Error('Campaign check grant fingerprint changed');
   if(grant.bindings && grant.bindingHash!==hash(grant.bindings))throw new Error('Campaign invariant bindings changed');
+  if(grant.finalBindings && grant.finalBindingHash!==hash(grant.finalBindings))throw new Error('Final invariant bindings changed');
   return revision;
 }
 
@@ -284,26 +285,56 @@ export function attachPrerequisiteApproval(current,proposal,digest) {
   recordPrerequisites(current,proposal,prerequisiteProposal(current),digest);
 }
 
+async function finalInvariantPin(current,revision,entry,tree) {
+  const expected=invariantPin(revision,entry);
+  const path=invariantFile(entry), identity=tree.files[path]?.[1];
+  if(same(expected.files[path],identity))return expected;
+  // An accepted stage already authorized and executed this exact node. A
+  // final binding may narrow that check, using exactly its proven test bytes.
+  const [id]=entry.milestones, accepted=current.results[id];
+  const {directory}=await campaignWorkspace(current.root);
+  const receipt=await read(accepted.receipt);
+  const frozen=await read(join(directory,'checkpoint-'+id+'.json'));
+  const node=entry.invariants[0];
+  if(hash(receipt)!==accepted.receiptHash || receipt.status!=='PASS' || receipt.stableInputs!==true ||
+      receipt.task!==accepted.task || receipt.source!==accepted.source ||
+      receipt.receiptScope?.mission!==current.id || hash(frozen)!==accepted.source ||
+      !identity || !same(frozen.files[path]?.[1],identity) ||
+      !receipt.checks?.some(check=>{
+        const coverage=check.coverage, execution=coverage?.execution;
+        return check.status==='PASS' && check.executed && !check.reusedEvidence &&
+          coverage?.type==='functional' && same(coverage.argv?.slice(0,3),entry.argv.slice(0,3)) &&
+          entry.scope.every(target=>coverage.paths?.some(scope=>contains(scope,target))) &&
+          execution?.source==='pytest phase report' && execution.incomplete===false &&
+          execution.passedNames?.filter(name=>name===node).length===1;
+      }))throw new Error('Final invariant oracle differs from its accepted, executed test bytes');
+  return {...expected,files:{[path]:identity}};
+}
+
 // The caller holds the campaign lock and verifies the session and the named risk.
 // A binding selects a frozen baseline oracle; it cannot introduce a command.
-export async function bindCatalogInvariant(current,entry,tree){
+export async function bindCatalogInvariant(current,entry,tree,{final=false}={}){
   const revision=catalogRevision(current);
   if(!revision || !revision.invariantSuites.length)throw new Error('No delegated invariant suites for this campaign');
   validateEntry(entry,current);
   validatePolicy({checks:[entry]},modes,tree.files);
   const step=current.steps[entry.milestones?.[0]];
-  if(!step || revision.declarations[step.id]!==declaration(step) || current.results?.[step.id])
-    throw new Error('Invariant grant requires the original, unfinished milestone');
-  const expected=invariantPin(revision,entry);
+  if(!step || revision.declarations[step.id]!==declaration(step) ||
+      (final ? !current.results?.[step.id] || hash(tree)!==current.checkpoint : current.results?.[step.id]))
+    throw new Error(final ? 'Final invariant requires an accepted milestone and its current campaign checkpoint' :
+      'Invariant grant requires the original, unfinished milestone');
+  const expected=final ? await finalInvariantPin(current,revision,entry,tree) : invariantPin(revision,entry);
   if(!same(await pin(entry,current.root,tree,new Map()),expected))throw new Error('Delegated invariant oracle or runner changed');
-  const bindings=current.checkCatalog.bindings??[];
+  const field=final ? 'finalBindings' : 'bindings';
+  const bindings=current.checkCatalog[field]??[];
   if(bindings.some(row=>same(row,entry)))return;
+  const existing=[...current.checkCatalog.bindings??[],...current.checkCatalog.finalBindings??[]];
   if(revision.reservedNames.includes(entry.name) || revision.catalog.some(row=>row.name===entry.name) ||
       current.artifactPolicy?.revisions.at(-1)?.after.checks.some(row=>row.name===entry.name) ||
-      bindings.some(row=>row.name===entry.name) || approvedPrerequisiteName(current,entry.name))
+      existing.some(row=>row.name===entry.name) || approvedPrerequisiteName(current,entry.name))
     throw new Error('Conflicting campaign check name: '+entry.name);
-  current.checkCatalog.bindings=[...bindings,entry];
-  current.checkCatalog.bindingHash=hash(current.checkCatalog.bindings);
+  current.checkCatalog[field]=[...bindings,entry];
+  current.checkCatalog[final ? 'finalBindingHash' : 'bindingHash']=hash(current.checkCatalog[field]);
 }
 
 async function selectedCheck(current,entry,expected,tree,cache,requireArtifacts) {
@@ -435,6 +466,15 @@ export async function catalogForSteps(current,steps,tree,requireArtifacts=false,
     const finalSteps=steps.length===Object.keys(current.steps).length &&
       steps.every(step=>Object.hasOwn(current.results,step.id)) ? current.steps : undefined;
     missing.push(...await qualifyCodegenGroups(checks,revision,finalSteps));
+    if(final) for(const entry of current.checkCatalog.finalBindings??[]){
+      if(!steps.some(step=>namesStage(entry,step)))continue;
+      try {
+        const expected=await finalInvariantPin(current,revision,entry,tree);
+        if(!same(await pin(entry,current.root,tree,cache),expected))
+          throw new Error('Delegated final invariant oracle or runner changed');
+        checks.push(await select(entry,expected));
+      } catch(error){missing.push({entry,reason:`${entry.name}: ${error.message}`});}
+    }
   }
   return {checks,missing};
 }

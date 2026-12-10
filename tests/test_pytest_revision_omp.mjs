@@ -295,3 +295,24 @@ test('final oracle permits formatting and append-only tests but not weakened ass
   await preserveFinalOracle('tests/test_a.py',before,Buffer.from('def test_old():\n    assert 1==1\n\ndef test_new():\n    assert 2 == 2\n'));
   await assert.rejects(preserveFinalOracle('tests/test_a.py',before,Buffer.from('def test_old():\n    assert True\n')));
 });
+
+test('final oracle can append a method under an unchanged class asyncio marker', async () => {
+  const {preserveFinalOracle} = await import('../plugins/deadlion/omp/pytest-revision.mjs');
+  const before = original.replace('class TestRules:', '@pytest.mark.asyncio\nclass TestRules:');
+  const after = before.replace('\ndef test_excluded', addition + '\ndef test_excluded');
+  await preserveFinalOracle(file, Buffer.from(before), Buffer.from(after));
+  await assert.rejects(preserveFinalOracle(file, Buffer.from(before), Buffer.from(after.replace(
+    '@pytest.mark.asyncio\nclass', '@pytest.mark.skip\nclass'))));
+  const custom = before.replace('@pytest.mark.asyncio\nclass', '@custom_marker\nclass');
+  await assert.rejects(preserveFinalOracle(file, Buffer.from(custom),
+    Buffer.from(custom.replace('\ndef test_excluded', addition + '\ndef test_excluded'))));
+});
+
+test('a final oracle accepts only replacements proven by the corresponding differential receipt', async () => {
+  const {preserveFinalOracle} = await import('../plugins/deadlion/omp/pytest-revision.mjs');
+  const before = Buffer.from('def test_old():\n    assert 1 == 1\n');
+  const after = Buffer.from('def test_old():\n    assert 2 == 2\n\ndef test_new():\n    assert 3 == 3\n');
+  await preserveFinalOracle(file, before, after, [file + '::test_old']);
+  await assert.rejects(preserveFinalOracle(file, before, after, [file + '::test_other']),
+    /rewrites historical test definitions/);
+});

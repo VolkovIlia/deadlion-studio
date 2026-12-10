@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.91] - 2026-12-10
+
+- Deliver final verification results through native OMP jobs. On failure, return the receipt and recovery guidance so the agent can diagnose the issue, register and verify a scoped follow-up, and rerun the full gate.
+- Verify accepted changes to pytest oracles against authenticated checkpoint history. Require reviewed replacement tests and retain negative-control evidence. Bind exact invariant checks to the final checkout.
+- Preserve structural limits for Bash functions and recover measurements from the original baseline. Give final isolated pytest runs a bounded retry for analysis timeouts.
+
 ## [4.6.90] - 2026-12-10
 
 - Keep ordinary OMP requests and tools available in sessions with Deadlion enabled, including sessions with a persisted campaign.

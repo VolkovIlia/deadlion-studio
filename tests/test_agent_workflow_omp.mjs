@@ -149,12 +149,46 @@ test('native OMP ignores an unrelated turn with campaign history and lets the ag
   const started = await native.verify('operation', {op:'start'});
   assert.equal(started.job, 'native-job-2');
   const id = started.operation.id;
-  assert.match(started.next, /op=collect/);
+  assert.match(started.next, /delivers the collected verdict/);
   assert.equal(await native.call('tool_call', {toolName:'bash', input:{command:'df -h .'}}), undefined);
   assert.equal(await native.call('session_stop'), undefined);
-  assert.equal(JSON.parse(await jobs[1].result).state, 'COMPLETE');
-  const report = await native.verify('operation', {op:'collect', id});
+  const report = JSON.parse(await jobs[1].result);
+  assert.equal(report.operation, id);
   assert.equal(report.status, 'PASS');
   assert.equal((await read(state(f.directory))).status, 'COMPLETED');
+  await native.call('session_shutdown');
+});
+
+
+test('a native autonomous final job delivers a negative receipt and recovery to the agent', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'dl-final-recovery-'));
+  t.after(() => rm(temp,{recursive:true,force:true}));
+  const fault = join(temp,'fault');
+  const approved = {name:'note heading',type:'artifact',scope:['T1.md'],requirement:'Read the approved note.',
+    argv:['python3','-I','-c',`from pathlib import Path; assert Path('T1.md').read_text().startswith('# T1'); assert not Path(${JSON.stringify(fault)}).exists(), 'fixture failure'`]};
+  const f = await campaign(t,{single:true,policy:{checks:[approved]}});
+  await writeFile(join(f.cwd,'T1.md'),'# T1\nUpdated note.\n');
+  assert.match((await f.verify('verify')).next,/final verification/i);
+  const branch = [...f.branch], jobs=[];
+  const native = connected({ctx:{...f.ctx, startAsyncJob(_label,run) {
+    jobs.push(run({signal:new AbortController().signal,isShutdown:()=>false}));
+    return 'native-job';
+  }, sessionManager:{getBranch:()=>branch,getSessionId:()=> 'native-recovery'}},branch},{native:true});
+  assert.match((await native.verify('resume_campaign')).next,/final verification/i);
+  await writeFile(fault,'simulate an implementation failure');
+  const started=await native.verify('operation',{op:'start'});
+  const report=JSON.parse(await jobs[0]);
+  assert.equal(report.operation,started.operation.id);
+  assert.equal(report.status,'FAIL',JSON.stringify(report));
+  assert.equal(report.recovery.phase,'DEVELOPMENT');
+  assert.match(report.next,/Continue the campaign now/);
+  assert.ok(report.receipt);
+  assert.equal((await read(state(f.directory))).status,'ACTIVE');
+  assert.equal(await native.call('session_stop'),undefined);
+
+  await rm(fault);
+  await native.verify('operation',{op:'start'});
+  assert.equal(JSON.parse(await jobs[1]).status,'PASS');
+  assert.equal((await read(state(f.directory))).status,'COMPLETED');
   await native.call('session_shutdown');
 });

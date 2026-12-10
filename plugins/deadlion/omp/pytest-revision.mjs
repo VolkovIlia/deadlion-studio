@@ -230,10 +230,18 @@ export async function provePytestRevision({step,tests,before,after,run}) {
   }
 }
 
-export async function preserveFinalOracle(path,before,after){
+export async function preserveFinalOracle(path,before,after,replacements=[]){
   if(!Buffer.isBuffer(before) || !Buffer.isBuffer(after) || before.length+after.length>(8<<20))
     throw new Error('Missing or oversized historical oracle bytes: '+path);
-  await parseRows([[path,before.toString('base64'),after.toString('base64')]],'--preserve');
+  await parseRows([[path,before.toString('base64'),after.toString('base64'),replacements]],'--preserve');
+}
+
+
+export async function preserveNegativeAssertions(path,before,after,nodes){
+  if(!nodes.length)return;
+  if(!Buffer.isBuffer(before) || !Buffer.isBuffer(after) || before.length+after.length>(8<<20))
+    throw new Error('Missing or oversized negative control bytes: '+path);
+  await parseRows([[path,before.toString('base64'),after.toString('base64'),nodes]],'--assertions');
 }
 
 export function finalEvidence(result,step,prior,required=[]){

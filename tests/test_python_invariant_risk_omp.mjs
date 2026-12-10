@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
-import { access, chmod, link, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { invariantRisk } from '../plugins/deadlion/omp/gate.mjs';
 
 async function checkout(t, files) {
   const root = await mkdtemp(join(tmpdir(), 'dl-python-risk-'));
   t.after(() => rm(root, {recursive: true, force: true}));
-  for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root,path)),{recursive:true});
+    await writeFile(join(root,path),text);
+  }
   return root;
 }
 
@@ -163,4 +166,32 @@ test('the optional prose pass retains raw risk when its aggregate source budget 
   const paths = Array.from({length: 32}, (_, i) => `worker${i}.py`);
   for (const [i, path] of paths.entries()) await link(join(root, i % 2 ? 'doc.py' : 'comment.py'), join(root, path));
   assert.deepEqual(await invariantRisk({root}, paths), paths.map(path => loss(path)));
+});
+
+
+test('Python regex matches and pytest match arguments do not borrow a Rust enum', async t => {
+  await check(t, {
+    'states.rs': 'enum State { Pending, Done }',
+    'format.py': 'match = expression.match(value)\nif match: consume(match)\n',
+    'test_format.py': 'with pytest.raises(ValueError, match="closed"):\n    reject()\n',
+  }, []);
+});
+
+test('Python state dispatch still asks for terminal-state evidence', async t => {
+  await check(t, {'state.py':'def transition(state):\n    match state:\n        case "done": return state\n'}, [
+    {path:'state.py',classes:['state machine'],obligations:['terminal_state_absorption'],evidence:'heuristic'},
+  ]);
+});
+
+
+test('a test label and unrelated file I/O do not become runtime recovery obligations',async t=>{
+  await check(t,{
+    'tests/test_deal.py':'def test_lost_remains_terminal(): assert "lost" == "lost"\n',
+    'migration.py':'dropped_tables = find_drops()\n',
+    'download.py':'response.write(data)\n',
+    'worker.py':'def recover(): restore(queue)\n',
+  },[]);
+  await check(t,{'runtime.py':'def restore_revision(db): db.load(); db.save()\n'},[
+    {path:'runtime.py',classes:['persistence continuity'],obligations:['persistence_revision_continuity'],evidence:'heuristic'},
+  ]);
 });
