@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.90] - 2026-12-10
+
+- Keep ordinary OMP requests and tools available in sessions with Deadlion enabled, including sessions with a persisted campaign.
+- Let the OMP agent resume campaigns, start and cancel verification, wait on native OMP jobs, and collect receipts through `deadlion_verify`. Failed checks return guidance the agent can act on.
+- Route verification authorization through OMP tool approval and preserve exact scope and input checks.
+- Isolate contract generation from the live checkout, preserve approved codegen tooling, and make RPC collection durable when notifications are unavailable.
+
 ## [4.6.89] - 2026-12-08
 
 - Final campaign pytest verifies the accepted checkpoint chain and runs the actual final candidate, retaining explicitly historical differential evidence and requiring all prior test nodes to pass. Later accepted append-only or formatting-only oracle changes retain their proof; weakened definitions and tampered checkpoint blobs are rejected.
