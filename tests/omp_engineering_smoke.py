@@ -642,9 +642,14 @@ def native_final_code_recovery(server):
             9: ("deadlion_verify", {"action": "operation", "op": "start"}),
         }
 
-        def scripted_agent(index, _request):
+        def scripted_agent(index, request):
             if index == 3:
                 fault.write_text("exercise the stricter final integration condition")
+            if index in (4, 10):
+                last_tool = next(message for message in reversed(request["messages"]) if message["role"] == "tool")
+                started = json.loads(last_tool["content"])
+                if not started.get("job"):
+                    return "deadlion_verify", {"action": "operation", "op": "collect", "id": started["operation"]["id"]}
             return steps.get(index)
 
         server.calls, server.contracts, server.steps, server.context = 0, False, scripted_agent, []
@@ -654,7 +659,7 @@ def native_final_code_recovery(server):
              "Finish the test campaign"],
             cwd=source, env=env, capture_output=True, text=True, timeout=100,
         )
-        assert proc.returncode == 0 and server.calls == 12, (proc, server.calls)
+        assert proc.returncode == 0 and server.calls == 12, (proc, server.calls, server.context[-1][-2600:])
         assert "DEVELOPMENT" in server.context[5] and "action=replan" in server.context[5]
         assert "VERIFIED" in server.context[11] and "PASS" in server.context[11]
         assert fault.exists() and (source / "candidate").read_text() == "fixed\n"
