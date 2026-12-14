@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.92] - 2026-12-14
+
+- Bound Deadlion-owned native LSP waits even when the host ignores cancellation. Retain the in-flight slot until settlement so retries cannot multiply stalled requests or accept late diagnostics (#65).
+- Limit opportunistic LSP observation snapshots to a short budget and skip competing whole-tree scans. The verification gate still requires its existing evidence. Document the separate native OMP pre-execution wait and field-reproduction limits.
+- Fail closed at the final campaign gate when any analyzer batch has incomplete Python project graph context or Rust project call paths. Preserve individual batch coverage and resource-limit evidence rather than treating a partial graph as a successful scan (#64).
+- Add regression coverage for uncooperative cancellation, queued cancellation, snapshot fan-out, and incomplete project analysis.
+
 ## [4.6.91] - 2026-12-10
 
 - Deliver final verification results through native OMP jobs. On failure, return the receipt and recovery guidance so the agent can diagnose the issue, register and verify a scoped follow-up, and rerun the full gate.

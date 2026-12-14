@@ -20,3 +20,5 @@ in CI. A controlled uncooperative-host regression checks the plugin's own
 deadline, contention, cancellation and late-result behavior. Compare native
 OMP with/without Deadlion under the original build load before claiming the
 upstream symptom is fully resolved.
+
+The native `earlierCalls`-before-timeout ordering was also confirmed in the official OMP v19.6.1 source (`packages/coding-agent/src/lsp/tool.ts:415–431`, checked 2026-12-14). Merely upgrading from 19.5.0 does not eliminate this specific ordering gap.
