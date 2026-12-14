@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [4.6.92] - 2026-12-14
 
+- Verify native plan execution and resumed reads independently of OMP's plain or line-prefixed display format; preserve exact fixture content and successful completion checks.
+
 - Bound Deadlion-owned native LSP waits even when the host ignores cancellation. Retain the in-flight slot until settlement so retries cannot multiply stalled requests or accept late diagnostics (#65).
 - Limit opportunistic LSP observation snapshots to a short budget and skip competing whole-tree scans. The verification gate still requires its existing evidence. Document the separate native OMP pre-execution wait and field-reproduction limits.
 - Fail closed at the final campaign gate when any analyzer batch has incomplete Python project graph context or Rust project call paths. Preserve individual batch coverage and resource-limit evidence rather than treating a partial graph as a successful scan (#64).

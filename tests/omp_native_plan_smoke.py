@@ -7,8 +7,6 @@ import tempfile
 import threading
 from http.server import HTTPServer
 
-import pexpect
-
 from omp_engineering_smoke import PLUGIN, Transport, fixture
 
 
@@ -19,6 +17,10 @@ export default function probe(pi) {
   pi.on('mode_changed', e => log(['mode', e.state.plan.status]));
   pi.on('plan_review_requested', (e,ctx) => log(['approval', e.planContent,
     ctx.resolvePlanReview(e.reviewId,'execute')]));
+  pi.on('tool_result', e => {
+    if (e.toolName === 'todo' && e.input?.op === 'done')
+      log(['todo-done', e.input.task, e.isError === true]);
+  });
   pi.on('session_stop', (_,ctx) => {
     const mode = ctx.sessionManager.getBranch().findLast(x => x.type==='mode_change');
     if (mode?.data?.approvedPlanFilePath) {
@@ -27,6 +29,20 @@ export default function probe(pi) {
     }
   });
 }'''
+
+
+def candidate_read(content):
+    """Match the fixture's single-line contents, not host presentation.
+
+    OMP can return plain text (19.6.1) or line-prefixed text (older hosts).
+    A failed read mentioning the filename or a partial match is not evidence.
+    """
+    if isinstance(content, list):
+        if not content or any(not isinstance(part, dict) or part.get('type') != 'text'
+                              or not isinstance(part.get('text'), str) for part in content):
+            return False
+        content = ''.join(part['text'] for part in content)
+    return isinstance(content, str) and content.removesuffix('\n').removesuffix('\r') in ('baseline', '1:baseline')
 
 
 def steps(_step, request):
@@ -43,15 +59,17 @@ def steps(_step, request):
         return 'todo', {'op': 'init', 'items': ['Inspect candidate']}
     if last['role'] == 'tool' and 'Inspect candidate [in_progress]' in text:
         return 'read', {'path': 'candidate'}
-    if last['role'] == 'tool' and '1:baseline' in text:
+    if last['role'] == 'tool' and candidate_read(last.get('content')):
         return 'todo', {'op': 'done', 'task': 'Inspect candidate'}
 
 
 def results(context):
-    return [str(last['content']) for row in context if (last := json.loads(row)[-1])['role'] == 'tool']
+    return [last['content'] for row in context if (last := json.loads(row)[-1])['role'] == 'tool']
 
 
 def smoke(root, server):
+    import pexpect
+
     profile, source = fixture.setup(root, server.server_port)
     with (profile / 'config.yml').open('a') as config:
         config.write('startup:\n  setupWizard: false\n')
@@ -75,12 +93,14 @@ def smoke(root, server):
     assert ['mode', 'active'] in rows and ['approval', '# Fixture\nRead the candidate file.', True] in rows, rows
     session = next(row[1] for row in rows if row[0] == 'execution')
     observed = results(server.context)
-    assert any('Inspect candidate [in_progress]' in text for text in observed) and any('1:baseline' in text for text in observed), observed
+    assert any('Inspect candidate [in_progress]' in str(content) for content in observed), observed
+    assert any(candidate_read(content) for content in observed), observed
+    assert ['todo-done', 'Inspect candidate', False] in rows, rows
     server.steps = {server.calls: ('read', {'path': 'candidate'})}
     previous = server.calls
     subprocess.run(['omp', *args, '--resume', session, '-p', 'Read candidate again.'], cwd=source,
                    env=env, check=True, capture_output=True, timeout=25)
-    assert any('1:baseline' in text for text in results(server.context[previous:])), server.context[previous:]
+    assert any(candidate_read(content) for content in results(server.context[previous:])), server.context[previous:]
     assert all('Use the autonomous OMP workflow' not in row for row in server.context)
     assert not verdict.exists() and not list((root / 'state/deadlion').glob('*/task.json'))
     assert fixture.git(source, 'status', '--porcelain') == ''
