@@ -8,7 +8,7 @@ Deadlion Studio provides an engineering workflow for OMP, Claude Code and Codex.
 The core plugin takes a project from design to release. Its performance tools
 compare implementations against a fixed workload, correctness oracle and resource budget.
 
-**Deadlion Studio 4.6.16** adds durable operation recovery, checkpoint journals, campaign artifact approval and scoped algorithmic evidence. [Release downloads](https://github.com/VolkovIlia/deadlion-studio/releases/tag/v4.6.16) · [OMP recovery and migration](docs/omp-recovery.md)
+**Deadlion Studio** supports durable operation recovery, checkpoint journals, campaign artifact approval and scoped algorithmic evidence. Its separately installable **Deadlion TRIZ** plugin provides an English inventive problem-solving workflow. [Release downloads](https://github.com/VolkovIlia/deadlion-studio/releases) · [OMP recovery and migration](docs/omp-recovery.md)
 
 `dl-perf scale` measures how runtime, memory and operation counts change across input sizes and distributions. It reports which growth models fit the measured range and where the evidence cannot distinguish between them.
 
@@ -41,7 +41,7 @@ omp plugin install --scope user deadlion@deadlion-studio
 omp plugin list
 ```
 
-Look for `deadlion@deadlion-studio (4.6.16) (user)` under Marketplace Plugins. For an existing Marketplace install, run the following from the target project and restart OMP when the upgrade finishes.
+Look for `deadlion@deadlion-studio` with the installed version and user scope under Marketplace Plugins. For an existing Marketplace install, run the following from the target project and restart OMP when the upgrade finishes.
 
 ```sh
 omp plugin marketplace update deadlion-studio &&
@@ -68,6 +68,36 @@ omp plugin list
 
 Start OMP in your project and give the agent the goal. It plans, verifies, and repairs within the session's tool permissions and resource budgets. `/deadlion doctor` inspects available tools. For CI, `dl-omp --seconds N` bounds the run and returns exit code 0 after validating the receipt and current workspace. [Autonomous verification](docs/omp-recovery.md#autonomous-verification)
 
+### Optional: Deadlion TRIZ (OMP)
+
+TRIZ is a standalone, skills-only plugin. It does not require the core
+Deadlion plugin, a language server, additional runtime packages or MCP
+services. With the Marketplace already registered, install it directly:
+
+```sh
+omp plugin install --scope user deadlion-triz@deadlion-studio
+omp skill list
+```
+
+On a fresh profile first run `omp plugin marketplace add VolkovIlia/deadlion-studio`.
+Use `--scope project` instead of `--scope user` for a project-local install.
+Restart OMP and invoke:
+
+```text
+/skill:triz-inventive-solver Resolve the trade-off between throughput and latency.
+```
+
+Update and remove the plugin using the same Marketplace mechanism:
+
+```sh
+omp plugin marketplace update deadlion-studio
+omp plugin upgrade deadlion-triz@deadlion-studio
+omp plugin uninstall deadlion-triz@deadlion-studio
+```
+
+See [Deadlion TRIZ](plugins/deadlion-triz/README.md) for the method, explicit
+invocation and verification boundaries.
+
 ### Claude Code
 
 ```
@@ -79,7 +109,7 @@ Optional plugin, installed the same way (`/plugin install <name>@deadlion-studio
 
 | Plugin | Skills |
 |---|---|
-| `deadlion-triz` | `triz-inventive-solver` |
+| `deadlion-triz` | `triz-inventive-solver` (invoke `/deadlion-triz:triz-inventive-solver`) |
 
 ## Quick start
 

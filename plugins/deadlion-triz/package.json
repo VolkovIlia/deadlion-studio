@@ -1,0 +1,15 @@
+{
+  "name": "deadlion-triz",
+  "version": "4.1.0",
+  "private": true,
+  "description": "English TRIZ/ARIZ inventive problem solving for engineering and business contradictions, resource analysis and breakthrough innovation",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VolkovIlia/deadlion-studio.git",
+    "directory": "plugins/deadlion-triz"
+  },
+  "omp": {
+    "extensions": []
+  }
+}

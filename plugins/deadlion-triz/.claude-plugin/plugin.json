@@ -1,11 +1,18 @@
 {
   "name": "deadlion-triz",
-  "version": "4.0.0",
-  "description": "TRIZ inventive problem solving for contradictions and trade-offs",
+  "version": "4.1.0",
+  "description": "English TRIZ/ARIZ inventive problem solving for engineering and business contradictions, resource analysis and breakthrough innovation",
   "author": {
     "name": "Ilia Volkov",
     "email": "ilia.volkov@outlook.com"
   },
   "repository": "https://github.com/VolkovIlia/deadlion-studio",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "keywords": [
+    "triz",
+    "ariz",
+    "inventive-problem-solving",
+    "innovation",
+    "engineering"
+  ]
 }

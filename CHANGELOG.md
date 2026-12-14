@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.6.93] - 2026-12-14
+
+- Release Deadlion TRIZ 4.1.0 as a fully English, separately installable skills-only plugin through the existing Marketplace. The core version is advanced for the shared repository release; core verifier behavior is unchanged.
+- Translate the complete ARIZ workflow, 39 contradiction parameters, 40 inventive principles, cusp catastrophe model and Bartini LT reference. Correct the cusp sign and stability conditions and qualify nonstandard dimensional heuristics against physical validation.
+- Provide an OMP package manifest, standalone installation and invocation instructions for OMP and Claude Code, and release version consistency checks.
+- Exercise native Marketplace installation, installed skill/reference discovery, user and project scopes, upgrade and uninstall in the existing live OMP CI matrix; guard English content and reference links with static regression tests.
+
 ## [4.6.92] - 2026-12-14
 
 - Verify native plan execution and resumed reads independently of OMP's plain or line-prefixed display format; preserve exact fixture content and successful completion checks.
