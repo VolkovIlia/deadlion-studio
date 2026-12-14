@@ -316,3 +316,18 @@ test('final comparison replays a replaced oracle on final production before cred
   const migration=(await read(checked.receipt)).checks.find(row=>row.name==='plan: T3 Verify 1');
   assert.deepEqual(migration.oracleMigrations[0].replacements,{[retired]:[replacement]});
 });
+
+
+test('final analyzer batches cannot certify a resource-truncated project graph', async()=>{
+  const {finalAnalyzerCoverage}=await import('../plugins/deadlion/omp/gate.mjs');
+  const py=['/repo/first.py','/repo/second.py'], rust=['/repo/lib.rs'];
+  const complete={checked_tools:['python-complexity-graph','call-paths'],python_complexity_graph_coverage:{contextTruncated:false,unresolvedCalls:3}};
+  assert.deepEqual(finalAnalyzerCoverage(py,complete),[]);
+  assert.deepEqual(finalAnalyzerCoverage(rust,complete),[]);
+  assert.match(finalAnalyzerCoverage(py,{...complete,python_complexity_context_truncated:true})[0],/context incomplete/);
+  assert.match(finalAnalyzerCoverage(py,{...complete,python_complexity_graph_coverage:{contextTruncated:true}})[0],/context incomplete/);
+  assert.match(finalAnalyzerCoverage(py,{checked_tools:['python-complexity-graph']})[0],/context incomplete/);
+  assert.match(finalAnalyzerCoverage(rust,{...complete,call_paths_truncated:true})[0],/call paths incomplete/);
+  assert.match(finalAnalyzerCoverage(rust,{checked_tools:['ast-grep']})[0],/call paths incomplete/);
+  assert.deepEqual(finalAnalyzerCoverage(['/repo/index.ts'],{checked_tools:['ast-grep']}),[]);
+});

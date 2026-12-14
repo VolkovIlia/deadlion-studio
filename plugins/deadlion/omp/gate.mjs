@@ -242,16 +242,33 @@ function missingAnalyzers(task,sources,data,partitioned=false){
   return [...new Set(missing)];
 }
 
+// A complete local batch is not necessarily a complete project analysis.
+// Keep resource truncation separate from the documented limits of static
+// resolution (dynamic dispatch, unsupported CFG, etc.).
+export function finalAnalyzerCoverage(sources, report) {
+  const missing=[];
+  if(sources.some(p=>p.endsWith(".py"))){
+    const graph=report.python_complexity_graph_coverage;
+    if(!graph || graph.contextTruncated!==false || report.python_complexity_context_truncated)
+      missing.push("Python project call graph context incomplete");
+  }
+  if(sources.some(p=>p.endsWith(".rs")) &&
+      (report.call_paths_truncated || !report.checked_tools?.includes("call-paths")))
+    missing.push("Rust project call paths incomplete");
+  return missing;
+}
+
 async function campaignAnalyzerReview(task,sources,options){
   const batches=task.refactorFinal?await analyzerBatches(sources):[sources];
-  const reports=[], missing=new Set();
+  const reports=[], missing=new Set(), incomplete=new Set();
   for(const batch of batches){
     const report=await nativeReview(task,batch,options());
     if(report.files!==batch.length)throw new Error("Analyzer did not account for every requested source");
     for(const name of missingAnalyzers(task,batch,report,batches.length>1))missing.add(name);
+    if(task.refactorFinal)for(const reason of finalAnalyzerCoverage(batch,report))incomplete.add(reason);
     reports.push(report);
   }
-  if(reports.length===1)return {data:reports[0],missing:[...missing]};
+  if(reports.length===1)return {data:reports[0],missing:[...missing],incomplete:[...incomplete]};
   const unique=rows=>[...new Map(rows.map(row=>[JSON.stringify(row),row])).values()];
   const data={...reports[0],files:sources.length,
     diagnostics:unique(reports.flatMap(r=>r.diagnostics)),
@@ -264,21 +281,25 @@ async function campaignAnalyzerReview(task,sources,options){
     call_paths_truncated:reports.some(r=>r.call_paths_truncated),
     python_complexity_graph_coverage:undefined,
     batches:reports.map((r,i)=>({paths:batches[i].map(path=>relative(task.root,path)),checked_tools:r.checked_tools,
-      native_tools:r.native_tools,python_complexity_graph_coverage:r.python_complexity_graph_coverage}))};
+      native_tools:r.native_tools,python_complexity_graph_coverage:r.python_complexity_graph_coverage,
+      python_complexity_context_truncated:!!r.python_complexity_context_truncated,
+      call_paths_truncated:!!r.call_paths_truncated,
+      native_growth_coverage:r.native_growth_coverage,rust_recursion_coverage:r.rust_recursion_coverage}))};
   // Keep the global policy requirement as well: splitting must not remove a
   // required tool simply because none of the batches use its language.
   for(const name of missingAnalyzers(task,sources,data))missing.add(name);
-  return {data,missing:[...missing]};
+  return {data,missing:[...missing],incomplete:[...incomplete]};
 }
 
 async function checkAnalyzers(task, sources, options, checks) {
   if (sources.length) {
     try {
-      const {data,missing} = await campaignAnalyzerReview(task,sources,options);
-      checks.push({ name: "dl-analyze", status: missing.length ? "NOT VERIFIED" :
-        data.diagnostics.length || data.unavailable_tools?.length || data.python_complexity_context_truncated ? "WARNING" : "PASS", missing, data,
+      const {data,missing,incomplete} = await campaignAnalyzerReview(task,sources,options);
+      const reasons=[...(missing.length?["Required analyzer not installed or unsuccessful: "+missing.join(", ")]:[]),...incomplete];
+      checks.push({ name: "dl-analyze", status: reasons.length ? "NOT VERIFIED" :
+        data.diagnostics.length || data.unavailable_tools?.length || data.python_complexity_context_truncated ? "WARNING" : "PASS", missing, incomplete, data,
         coverage: { type: "static", paths: sources.map(path => relative(task.root, path)) },
-        reason: missing.length ? "Required analyzer not installed or unsuccessful: " + missing.join(", ") : undefined });
+        reason: reasons.length ? reasons.join("; ") : undefined });
       const strict = strictSymbolicCoverage(task, sources, data);
       if (strict) checks.push(strict);
     } catch (error) {
