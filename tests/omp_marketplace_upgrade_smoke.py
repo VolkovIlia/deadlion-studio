@@ -134,3 +134,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="deadlion-marketplace-upgrade-") as directory:
             upgrade(Path(directory), server)
             print("PASSED scoped offline Marketplace upgrade resumes the same task")
+    from omp_triz_marketplace_smoke import smoke as triz_smoke
+
+    with tempfile.TemporaryDirectory(prefix="deadlion-triz-marketplace-") as directory:
+        triz_smoke(Path(directory))
