@@ -1,143 +1,163 @@
 ---
 name: triz-inventive-solver
 description: >-
-  Solves inventive, engineering and business problems with TRIZ/ARIZ by
-  sharpening a chain of contradictions (administrative → technical → physical
-  → ideal final result → solution), su-field resource analysis, catastrophe
-  theory ("speed innovation") and analytic resource search in Bartini's LT
-  basis. Use when a strong, non-obvious, breakthrough solution to a hard
-  problem is needed, especially right after gathering fresh context by search:
-  "solve this problem", "find a breakthrough or unconventional solution", "how
-  to overcome this trade-off", "there is a contradiction: we need X and not-X",
-  "how to make it ideal or free", "resolve conflicting requirements", and any
-  technical, production, product or economic problem where ordinary
-  brainstorming yields only compromises instead of resolving the
-  contradiction. Works for business, product and organizational systems, not
-  only technology.
+  Solve inventive engineering, scientific, product and business problems using
+  TRIZ and ARIZ: administrative, technical and physical contradictions, the
+  Ideal Final Result, substance-field resources, Altshuller's 40 inventive
+  principles, cusp catastrophe models and Bartini's LT dimensional basis.
+  Use for hard trade-offs, conflicting requirements, breakthrough or
+  unconventional solutions, ideality, resource-driven invention, and systems
+  stuck on a development plateau. Apply after gathering current evidence when
+  the problem depends on recent facts. Suitable for technical and organizational
+  systems where ordinary brainstorming produces compromises rather than
+  resolving the underlying contradiction.
 ---
 
-# ТРИЗ / АРИЗ: решатель изобретательских задач
+# TRIZ / ARIZ: Inventive Problem Solver
 
-Это скил направленного поиска сильных решений. Его суть: вместо того чтобы
-искать компромисс между конфликтующими требованиями, ты формулируешь
-противоречие и **разрешаешь** его — получаешь решение, в котором система имеет
-оба нужных свойства сразу. Метод построен на АРИЗ (алгоритм решения
-изобретательских задач Альтшуллера), дополнен теорией катастроф для
-экономических/бизнес-систем и LT-базисом Бартини для аналитического поиска
-свойств решения.
+This skill guides the search for strong solutions. Instead of negotiating a
+compromise between conflicting requirements, formulate the contradiction and
+resolve it so the system can deliver both desired properties. The workflow
+uses an abbreviated version of Altshuller's Algorithm of Inventive Problem
+Solving (ARIZ), supplemented by catastrophe theory for system transitions and
+Bartini's LT dimensional basis for exploratory resource analysis. These are
+methods for generating and evaluating hypotheses, not guarantees of invention.
 
-## Когда применять
+## When to use
 
-Включай скил, когда задача обладает хотя бы одним признаком:
-- есть **компромисс/trade-off**, который кажется неизбежным («улучшаем A — ухудшается B»);
-- очевидные решения дают лишь паллиатив, а нужно качественно новое;
-- проблема современная и ты только что собрал по ней контекст поиском;
-- система застряла на «полке» развития (S-кривая выдохлась) и нужен скачок.
+Activate this skill when at least one condition applies:
 
-Если задача — простой факт или прямой how-to без конфликта, скил не нужен.
+- A trade-off seems inevitable: improving A degrades B.
+- Obvious solutions merely alleviate symptoms; a qualitatively new solution is needed.
+- The problem depends on current conditions and fresh context has just been gathered.
+- The system has reached a development plateau (the S-curve is flattening) and needs a discontinuous improvement.
 
-## Рабочий процесс (всегда в этом порядке)
+Do not use the full workflow for a simple factual question or a direct how-to
+without conflicting requirements.
 
-### Шаг 0. Контекст
-Если задача про современную проблему — сначала убедись, что собрал актуальные
-факты (поиск). Зафиксируй: что за система, кто/что в ней взаимодействует, какой
-**нежелательный эффект (НЭ)** надо устранить, какие есть ограничения и ресурсы.
+## Workflow (follow in order)
 
-### Шаг 1. Цепочка противоречий
-Проведи задачу по цепочке **АП → ТП → ФП → ИКР → решение**. Это ядро метода.
-Подробные правила формулировок, вепольный анализ и приёмы — в
-`references/ariz-algorithm.md` (читай его перед первым решением).
+### Step 0. Establish context
 
-1. **АП (административное / поверхностное противоречие)** — «нужно устранить НЭ,
-   но непонятно как». Сформулируй сам НЭ одним предложением.
-2. **ТП (техническое / противоречие требований)** — выбери **инструмент** и
-   **изделие**, сформулируй две зеркальные половины:
-   - ТП-1: если инструмент в состоянии S1 → полезное действие есть, но появляется вред;
-   - ТП-2: если инструмент в состоянии S2 → вреда нет, но пропадает польза.
-   Выбери ту половину, которая сохраняет главную полезную функцию, и **усиль её
-   до предела** (логика ИЛИ-ИЛИ: выбор половины = задача решена наполовину).
-3. **Ресурсы и Х-элемент** — найди, где и когда должно появиться изменение:
-   **оперативная зона (ОЗ)** — место конфликта; **оперативное время (ОВ)** — до/во
-   время/после конфликта; **вещественно-полевые ресурсы (ВПР)** — вещества и поля,
-   уже имеющиеся в системе и рядом. Х-элемент — это искомое изменение, которое
-   убирает вред, не трогая пользу. Бери дешёвые, уже присутствующие ресурсы.
-4. **ФП (физическое / обострённое противоречие)** — предъяви Х-элементу два
-   **противоположных свойства** (прилагательные: горячий/холодный, жёсткий/гибкий,
-   есть/нет, проницаемый/непроницаемый). Разреши его:
-   - **в пространстве** (свойство A в одной части ОЗ, B — в другой);
-   - **во времени** (A до конфликта, B — во время);
-   - **в структуре / по условию / переходом в надсистему**;
-   - **физическим/химическим/геометрическим эффектом**.
-5. **ИКР (идеальный конечный результат)** — сформулируй идеал: «Х-элемент **сам**,
-   не усложняя систему и не требуя затрат, устраняет вред, сохраняя пользу».
-   Идеальность = (польза) / (затраты + вред). Тяни решение к этому пределу.
-6. **Решение** — встрой найденный Х-элемент обратно в конкретную задачу. Дай
-   физически/организационно реализуемую формулировку.
+For a contemporary problem, first establish current facts from available
+sources. Identify the system, interacting components or stakeholders, the
+**undesirable effect (UE)**, constraints, and available resources. Distinguish
+observations from assumptions and mark unavailable evidence explicitly.
 
-### Шаг 2. Усиление приёмами (если ТП не разрешилось напрямую)
-Сопоставь конфликтующим характеристикам типовые **приёмы устранения
-противоречий** (40 принципов Альтшуллера) и матрицу противоречий. Список приёмов,
-правила работы с матрицей и бизнес-терминология — в
-`references/contradiction-principles.md`.
+### Step 1. Refine the contradiction
 
-### Шаг 3. Системные/экономические задачи — модель катастрофы
-Если задача про развитие фирмы, продукта, рынка или процесса (а не точечный
-дефект), смоделируй переход как **катастрофу типа «сборка»** на S-кривой:
-старое решение в «левой яме», новое — в «правой», между ними «холм»
-неустойчивости. Это вскрывает, какие два управляющих параметра (внутренний
-«напряг» и внешняя среда) запускают **скоростную инновацию** — скачок, а не
-плавное улучшение. Когда и как это применять, «флаги катастроф» и связь с ТП —
-в `references/catastrophe-model.md`.
+Follow the chain **AC → TC → PC → IFR → solution**. This is the core method.
+Read [ARIZ algorithm](references/ariz-algorithm.md) before the first analysis
+for formulation rules, substance-field analysis, and resolution methods.
 
-### Шаг 4. (Опционально, для сильных инженерных задач) — LT-базис Бартини
-Когда нужно определить **физическую природу** Х-элемента аналитически, а не
-угадыванием, закодируй конфликтующие свойства размерностями в LT-базисе
-(L — длина, T — время) и найди решение на пересечении пространственного,
-временного и ВПР-трендов таблицы Бартини. Это даёт класс решения (например
-«Х-элемент — расходуемый объём») и формулу связи ресурсов с точностью до
-константы. Метод, таблица размерностей и понятие «КПД Х-элемента» — в
-`references/bartini-lt-basis.md`.
+1. **AC (administrative or surface contradiction).** "The UE must be removed,
+   but it is unclear how." State the UE in one concrete sentence.
+2. **TC (technical contradiction, or conflict between requirements).**
+   Identify the **tool** and **product** (the object acted on), then formulate
+   two mirrored states:
+   - TC-1: tool state S1 provides a useful action but also creates harm.
+   - TC-2: tool state S2 removes the harm but also removes the benefit.
+   Select the state that preserves the main useful function and intensify it
+   to its admissible extreme. This is an OR decision about which problem
+   formulation to solve, not permission to violate safety or hard constraints.
+3. **Resources and X-element.** Find where and when the change must appear:
+   the **operational zone (OZ)**, the **operational time (OT)** before/during/after
+   the conflict, and the **substance-field resources (SFR)** already present in
+   the system or surroundings. The X-element is the sought change that removes
+   harm without impairing the benefit. Prefer inexpensive existing resources.
+4. **PC (physical or intensified contradiction).** Require two opposite
+   properties of the X-element: hot/cold, rigid/flexible, present/absent,
+   permeable/impermeable. Resolve the contradiction:
+   - In space (property A in one part of the OZ, B in another).
+   - In time (A before the conflict, B during it).
+   - In structure, by condition, or by moving to a supersystem or subsystem.
+   - By a physical, chemical, or geometric effect.
+5. **IFR (Ideal Final Result).** Formulate the ideal: "The X-element itself
+   removes the harm while preserving the benefit, without increasing system
+   complexity or resource consumption." Ideality is useful outcomes divided
+   by costs and harmful outcomes; move toward that limit.
+6. **Solution.** Return the X-element to the concrete system and describe a
+   physically or organizationally realizable mechanism. State its assumptions,
+   constraints, and a discriminating test.
 
-## Формат ответа
+### Step 2. Apply inventive principles if needed
 
-Структурируй решение ВСЕГДА так (заголовки можно адаптировать под язык запроса):
+If the TC is not resolved directly, map the improving and worsening
+characteristics to Altshuller's 40 inventive principles and contradiction
+matrix. Read [Contradiction principles](references/contradiction-principles.md).
+Do not invent matrix entries: identify a sourced cell or label the principle
+selection as a heuristic.
 
-```
-## Проблема и нежелательный эффект
-<НЭ одним абзацем + ключевой контекст>
+### Step 3. Systemic and economic problems: catastrophe model
 
-## Противоречие
-- Техническое (ТП): инструмент=…, изделие=…; ТП-1 … / ТП-2 …; выбрана половина …
-- Физическое (ФП): Х-элемент должен быть <свойство A> И <свойство B>
+For the evolution of a firm, product, market, or process rather than an isolated
+defect, consider a **cusp catastrophe** model and competing S-curves. The old and
+new alternatives may occupy two stable wells separated by an unstable barrier.
+Identify two candidate control parameters (an internal lever and an external
+condition) and the possible threshold for rapid innovation. Read
+[Catastrophe model](references/catastrophe-model.md) for conditions, warning
+signs and the relationship to the technical contradiction. Use the model only
+when the assumptions are plausible; do not claim a numerical transition
+threshold without a fitted model and data.
 
-## Ресурсы
-- Оперативная зона: …  · Оперативное время: …  · ВПР: …
+### Step 4. Optional advanced engineering analysis: Bartini's LT basis
 
-## Разрешение и ИКР
-<как разрешено противоречие (в пространстве/времени/…); формулировка ИКР>
+When the X-element must have a physically measurable property, explore the
+conflicting properties in Bartini's unconventional length-time (L, T) basis.
+Use the intersection of spatial, temporal and substance-field-resource trends
+to propose a class of solution (for example, a continuously replenished volume).
+Read [Bartini LT basis](references/bartini-lt-basis.md) for the dimensional
+table, the resource-balance heuristic and the X-element contribution measure.
+Treat dimensional relationships as hypotheses; validate them against standard
+units, governing laws and measurements before using them quantitatively.
 
-## Решения
-1. <сильное решение №1 — конкретное, реализуемое>
-2. <решение №2 — другая половина ТП / другой ресурс>
-3. <решение №3>
+## Response format
 
-## Идеальность и риски
-<оценка по критерию польза/(затраты+вред); что проверить; ограничения>
-```
+Use the following structure. The headings can follow the user's requested
+language; the canonical skill and references are written in English.
 
-Если задача экономическая/бизнесовая — добавь раздел **«Модель скачка»** с двумя
-управляющими параметрами и условием перехода в «правую яму».
+~~~markdown
+## Problem and undesirable effect
+<One paragraph stating the UE and relevant context.>
 
-## Принципы качества
+## Contradiction
+- Technical (TC): tool = …; product = …; TC-1 … / TC-2 …;
+  selected state and reason …
+- Physical (PC): the X-element must be <property A> AND <property B>.
 
-- **Не выдавай компромисс за решение.** Компромисс — это «и нашим, и вашим
-  поровну»; решение ТРИЗ даёт оба свойства полностью. Если предлагаешь золотую
-  середину — ты ещё не разрешил ФП.
-- **Несколько решений — норма.** Разные решатели делают разные элементы
-  противоречивыми, поэтому давай 2–4 принципиально разных решения, а не
-  вариации одного.
-- **Ресурсы важнее изобретательности.** Сильное решение использует то, что уже
-  есть в системе и почти бесплатно, а не добавляет новые дорогие подсистемы.
-- **Честность про физику/экономику.** Метод даёт качественное направление и
-  класс решения; численные значения и реализуемость надо проверять отдельно
-  (в т.ч. поиском по актуальным данным).
+## Resources
+- Operational zone: … · Operational time: … · SFR: …
+
+## Resolution and IFR
+<Separation principle or effect; Ideal Final Result.>
+
+## Solutions
+1. <Strong, concrete mechanism using an available resource.>
+2. <Distinct alternative using another resource or TC formulation.>
+3. <Additional distinct alternative where justified.>
+
+## Ideality, risks and validation
+<Benefits versus costs and harm; assumptions; measurable acceptance criteria;
+what would disprove each mechanism; limitations.>
+~~~
+
+For a business or economic system, add a **Transition model** section with
+the two control parameters and conditions for a transition to the new well
+when the cusp model is applicable.
+
+## Quality principles
+
+- **Do not present a compromise as a resolved contradiction.** A compromise
+  trades one property for another. A TRIZ solution seeks both properties in
+  the relevant conditions. If full resolution is unproven, say so.
+- **Generate distinct solutions.** Different solvers choose different
+  contradictory elements. Give two to four fundamentally different mechanisms,
+  not cosmetic variations, where the evidence supports them.
+- **Resources precede invention.** A strong solution reuses resources already
+  available rather than adding expensive subsystems.
+- **Be honest about physics and economics.** These methods identify
+  directions and solution classes; verify quantities and feasibility
+  separately, using current evidence when necessary.
+- **Compare with the baseline.** Specify how each candidate removes the UE,
+  preserves the main function, and changes costs, risk and constraints.
+  Do not invent experimental results or certify an untested hypothesis.

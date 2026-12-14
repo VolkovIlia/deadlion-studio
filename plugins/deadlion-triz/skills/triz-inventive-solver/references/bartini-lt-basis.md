@@ -1,146 +1,179 @@
-# LT-базис Бартини: аналитический поиск свойств Х-элемента
+# Bartini's LT Basis: Analytical Search for X-Element Properties
 
-Читай этот файл на Шаге 4 — для сильных инженерно-физических задач, когда нужно
-определить **природу** Х-элемента аналитически, а не угадыванием. Метод кодирует
-конфликтующие физические свойства размерностями в базисе длины L и времени T и
-находит класс решения на пересечении трендов таблицы Бартини.
+Read this reference at Step 4 for advanced engineering and physical problems
+where the nature of the X-element should be explored analytically rather than
+guessed. The method expresses conflicting properties in a length-time (L, T)
+basis and seeks solution classes at intersections of trends in Bartini's table.
 
-> Это самый продвинутый и нишевый блок. Применяй, когда конфликтующие свойства
-> физически измеримы (длина, температура, давление, скорость, расход…). Для
-> бизнес-/организационных задач он обычно не нужен.
+> This is a specialized exploratory method. Use it for measurable physical
+> properties (length, temperature, pressure, velocity, flow rate and so on).
+> It is generally unnecessary for organizational or business problems.
+> Bartini's dimensional assignments are nonstandard; they do not replace SI,
+> conservation laws, constitutive models or experimental evidence.
 
-## Идея
+## Idea
 
-После 1-й части АРИЗ у нас есть ТП с двумя конфликтующими свойствами и образ
-неизвестного Х-элемента. Аналогия: розыск преступника. Сначала ищем «по
-действиям» (что инструмент делает изделию — глаголы, это ТП). Потом «по приметам»
-(какие физические свойства у Х-элемента — это ФП). LT-базис формализует переход
-от ресурсов к **физическому свойству** Х-элемента через комбинирование
-размерностей.
+After the first part of ARIZ, we have a technical contradiction involving two
+properties and an unknown X-element. The analogy is a search by actions and
+then by identifying features: first determine what the tool does to the
+product (TC, verbs), then identify the properties of the X-element (PC,
+adjectives). The LT basis explores the transition from resources to physical
+properties by combining dimensional assignments.
 
-## Система кинематических величин Бартини
+## Bartini's system of kinematic quantities
 
-Все величины выражаются как **LⁿTᵐ** (метр и секунда — базис). Физически
-реализуемо в 3D-пространстве при |n+m| ≤ 3. Таблица: ось L — горизонтально, ось
-T — вертикально; её можно продолжать в любую сторону.
+In this convention, quantities are represented as **LⁿTᵐ**, with length and
+time as the chosen bases. The original scheme uses |n+m| ≤ 3 as a suggested
+condition for realizability in three-dimensional space; treat this as a
+heuristic of the scheme, not an established general physical law. The table
+has L on the horizontal axis and T on the vertical axis and may be extended.
 
-Ключевые размерности:
-
-| Величина | LT-размерность |
+| Quantity | LT assignment |
 |---|---|
-| Длина | L¹T⁰ |
-| Поверхность (площадь) | L²T⁰ |
-| Объём | L³T⁰ |
-| Скорость | L¹T⁻¹ |
-| Ускорение / напряжённость гравиполя | L¹T⁻² |
-| Масса | L³T⁻² |
-| Объёмный расход (м³/с) | L³T⁻¹ |
-| Массовый расход / ток | L³T⁻³ |
-| Сила | L⁴T⁻⁴ |
-| Давление | L²T⁻⁴ |
-| Энергия = стат. температура (пост. Больцмана безразмерна) | L⁵T⁻⁴ |
-| Удельный вес | L¹T⁻⁴ |
-| Динамическая вязкость | L²T⁻³ |
-| Эл. заряд | L³T⁻² |
-| Эл. ток | L³T⁻³ |
+| Length | L¹T⁰ |
+| Surface area | L²T⁰ |
+| Volume | L³T⁰ |
+| Velocity | L¹T⁻¹ |
+| Acceleration / gravitational field strength | L¹T⁻² |
+| Mass | L³T⁻² |
+| Volumetric flow rate | L³T⁻¹ |
+| Mass flow rate / current (in this convention) | L³T⁻³ |
+| Force | L⁴T⁻⁴ |
+| Pressure | L²T⁻⁴ |
+| Energy / statistical temperature (dimensionless Boltzmann constant convention) | L⁵T⁻⁴ |
+| Specific weight | L¹T⁻⁴ |
+| Dynamic viscosity | L²T⁻³ |
+| Electric charge | L³T⁻² |
+| Electric current | L³T⁻³ |
 
-В системе Бартини почти все мировые константы безразмерны (кроме скорости света
-и ускорения свободного падения). Это значит: восстановленная из размерностей
-формула верна **с точностью до постоянного безразмерного множителя**.
+The scheme absorbs many physical constants into its dimensional convention
+and treats most of them as dimensionless, with exceptions such as the speed
+of light and gravitational acceleration. This is not the standard SI
+treatment. Dimensional analysis can suggest relationships up to dimensionless
+functions or factors; it does not uniquely recover a governing equation.
 
-## Три тренда таблицы
+## Three trends in the table
 
-- **Строки** = пространственные тренды (фиксировано T, меняется L);
-- **Столбцы** = временные тренды (фиксировано L, меняется T);
-- **Диагонали** = тренды ВПР (вещественно-полевых ресурсов); на диагонали сумма
-  S = n+m постоянна. «Родительский» тренд передаёт Х-элементу значение S от
-  конфликтующих свойств-«родителей».
+- **Rows:** spatial trends (fixed T exponent, changing L exponent).
+- **Columns:** temporal trends (fixed L exponent, changing T exponent).
+- **Diagonals:** substance-field-resource (SFR) trends, for which S = n + m
+  is constant. A "parent" trend carries the combined diagonal index from the
+  conflicting properties.
 
-Решение Х-элемента ищется **на пересечении** пространственного, временного и
-ВПР-трендов.
+Seek a candidate X-element at the intersection of the spatial, temporal and
+SFR trends. Treat the choice of trends as a modeling assumption.
 
-## Логика «И-И» и баланс размерностей
+## AND logic and dimensional balance
 
-В отличие от выбора ИЛИ-ИЛИ в ТП, здесь действует логика **И-И**: оба
-конфликтующих фактора должны быть «хорошими» одновременно. При «И-И» размерности
-факторов **перемножаются**:
+Unlike the OR choice of the TC state, here the desired factors must both be
+good at once. The original LT heuristic combines their dimensions by
+multiplication:
 
-```
-Lⁿ¹Tᵐ¹ = C · (размерность фактора 1) · (размерность фактора 2)
-```
+~~~text
+L^n T^m = C × dimension(factor 1) × dimension(factor 2)
+~~~
 
-где C — произведение размерностей неучтённых факторов (по умолчанию C = L⁰T⁰).
+C represents the dimensions of omitted factors (initially taken as L⁰T⁰).
+Logical conjunction does not in general imply multiplication of physical
+quantities; this operation is a proposal rule in the LT heuristic.
 
-## Канонический пример: запайка ампул с лекарством
+## Canonical example: sealing medication ampoules
 
-**НЭ:** длинный язычок пламени перегревает лекарство; короткий — плохо запаивает
-капилляр. Инструмент = язычок пламени, изделие = ампула.
+**UE:** a long flame overheats the medication, while a short flame fails to
+seal the capillary adequately. The flame is the tool and the ampoule is the
+product.
 
-1. **Пространство.** Состояние изделия — длина капилляра, L¹T⁰. Геометрия
-   инструмента (поверхность контакта) на единицу больше — L²T⁰. Значит Х-элемент
-   должен быть на единицу больше инструмента — **объём, L³T⁰** (тренд
-   «точка→линия→поверхность→объём»). Вывод: Х-элемент — это объём, а не точка/линия.
-2. **Время.** Решение лежит где-то в столбце L³Tᵐ (двигаемся по временно́му тренду).
-3. **ВПР (И-И).** «И» длина капилляра хорошая (L¹T⁰), «И» температура оплавления
-   хорошая (L⁵T⁻⁴). Перемножаем:
-   `Lⁿ¹Tᵐ¹ = C·L⁵T⁻⁴·L¹T⁰`. При C=L⁰T⁰ → **L⁶T⁻⁴** (родительский тренд S=+2).
-   Пересечение родительского тренда с временны́м столбцом L³Tᵐ даёт клетку
-   **L³T⁻¹ = м³/с = объёмный расход**.
-4. **Решение:** Х-элемент — **расходуемый объём**. Физически: ампулы ставят в воду,
-   которая испаряется и отводит тепло; воду надо добавлять, лучше проточную. Прямого
-   указания «вода» нет — охладителем может быть и другая жидкость, газ, лёд. Решение
-   получается **на качественном уровне** (класс решения, а не рецепт).
+1. **Space.** The product's capillary length has assignment L¹T⁰. The tool's
+   contact surface has one more length exponent, L²T⁰. Extending the
+   point → line → surface → volume trend suggests a volume L³T⁰ for the
+   X-element rather than a point or line.
+2. **Time.** The candidate lies in the temporal column L³Tᵐ.
+3. **SFR (AND).** The capillary length (L¹T⁰) and melting temperature
+   (L⁵T⁻⁴ in this scheme) must both be suitable. The proposed product is
+   C × L⁵T⁻⁴ × L¹T⁰. With dimensionless C this is L⁶T⁻⁴, with diagonal index
+   S = +2. Its intersection with L³Tᵐ is L³T⁻¹, the assignment for volumetric
+   flow rate.
+4. **Solution class:** a replenished or consumable volume. Place the ampoules
+   in a cooling medium such as water, remove heat by evaporation or flow, and
+   replenish the coolant. Other liquids, gases or ice might also be suitable.
+   The heuristic suggests a qualitative class, not a particular material
+   or a validated pharmaceutical manufacturing process.
 
-## Численная оценка: формула связи ресурсов
+## Quantitative exploration: resource relationships
 
-Если процесс установившийся, дифуравнения тепломассообмена вырождаются в
-алгебраическую связь. Достраивая баланс размерностями свойств Х-элемента
-(объём V, удельная объёмная теплоёмкость U, динамическая вязкость W, энергия
-пламени Э, КПД η, постоянная Больцмана B), для примера запайки получаем:
+In a steady process, the governing heat and mass transfer equations may
+admit an algebraic reduction. In the original LT example, a speculative
+dimensional balance uses volume V, volumetric heat capacity U, dynamic
+viscosity W, flame energy E, a contribution coefficient η and the Boltzmann
+constant B:
 
-```
-R = B·η·Э / (V·U·W)
-```
+~~~text
+R = B × η × E / (V × U × W)
+~~~
 
-где R — объёмный расход охладителя. Формула верна **с точностью до постоянного
-множителя** (не учитывает безразмерные константы вроде числа Авогадро), но даёт:
-- **прямые/обратные пропорциональности** ресурсов (что растёт — что падает);
-- связь пространственных ресурсов с вещественными;
-- зафиксировав часть величин, получаешь связь между остальными.
+R denotes a candidate coolant volumetric flow. Within the original scheme this
+suggests direct and inverse resource relationships, a link between spatial and
+material resources, and a constrained optimization problem when some
+parameters are held fixed.
 
-Например: чтобы минимизировать расход охладителя, выбирай вещество с **максимальным
-произведением U·W** (объёмная теплоёмкость × вязкость). Подбор такого Х-элемента
-формально сводится к задаче **нелинейного программирования** (Лагранжа — при
-ограничениях-равенствах, Куна–Таккера — при неравенствах): минимум расхода/объёма/
-массы Х-элемента при ограничениях на его свойства-константы.
+For example, this proposed relation would favor large U × W to minimize R.
+That dependence is **not** a validated heat-transfer law. In conventional
+engineering, increased viscosity can impair heat transfer or raise pumping
+cost; it must not be assumed to reduce required flow. A first-pass steady
+sensible-heat balance in SI is instead:
 
-## КПД Х-элемента (мера идеальности решения)
+~~~text
+Q_dot = rho × c_p × R × delta_T
+R = Q_dot / (rho × c_p × delta_T)
+~~~
 
-Чтобы сравнивать решения РАЗНЫХ задач в рамках АРИЗ, вводится коэффициент
-полезного действия Х-элемента:
+This assumes a known net heat load, negligible other losses and no phase
+change; include latent heat, heat-transfer coefficients, geometry, fluid
+flow and allowable medication temperature when relevant. Estimate the
+parameters independently and validate the result experimentally. Do not use
+the LT formula for operating setpoints or safety-critical decisions.
 
-```
-η = D / (Y_K + D)
-```
+Once a defensible physical objective and constraints are established,
+optimization can minimize coolant flow, volume or mass. Lagrange multipliers
+apply to suitable equality-constrained problems and Karush–Kuhn–Tucker
+conditions to suitable inequality-constrained problems, subject to their
+regularity and optimality assumptions.
 
-- **Y_K** — усиление конфликта: выбор крайнего состояния инструмента (шаг 1.5 АРИЗ);
-- **D** — действие Х-элемента по устранению вреда (шаг 1.6).
+## X-element contribution (a measure of ideality)
 
-Трактовка: если задача решена уже на шаге 1.5 (предельным усилением инструмента),
-Х-элемент не нужен и η = 0 — это идеал. Чем больше приходится «доделывать»
-Х-элементом (больше D), тем больше η и тем **менее** идеально решение.
-**Чем меньше КПД Х-элемента, тем идеальнее решение.** В задаче о запайке η ≈
-(энергия охлаждения) / (энергия горелки). Для других задач — отношение объёмов,
-масс и т.п., характеризующих состояние инструмента в ТП.
+The original method calls the following ratio the X-element's "efficiency":
 
-## Алгоритм применения (кратко)
+~~~text
+eta_X = D / (Y_K + D)
+~~~
 
-1. Запиши конфликтующие свойства ТП размерностями LⁿTᵐ.
-2. Найди пространственный тренд Х-элемента (обычно +1 к геометрии инструмента).
-3. Найди временной столбец Х-элемента.
-4. Перемножь свойства (логика И-И) → родительский ВПР-тренд (S=n+m).
-5. Пересечение трендов = клетка размерности → **класс решения** (расход, давление,
-   объём, поле…).
-6. (Опц.) Дострой баланс свойствами Х-элемента → формула связи ресурсов (с точностью
-   до константы) → пропорциональности и задача оптимизации.
-7. Оцени КПД Х-элемента — насколько решение близко к идеалу.
+- **Y_K:** intensification of the conflict by choosing the tool's extreme
+  state (ARIZ step 1.5).
+- **D:** the X-element's contribution to eliminating the harm (step 1.6).
+
+Use comparable, nonnegative measures with the same units and a nonzero
+denominator. If intensifying the tool alone resolves the problem, D = 0
+and eta_X = 0. More additional corrective action raises the ratio and is
+less ideal according to this metric. Thus a lower X-element contribution
+ratio is preferable, unlike conventional thermodynamic efficiency.
+
+For ampoule sealing, a possible comparison is cooling energy divided by a
+defined total energy scale (the original approximation compares cooling and
+burner energy); other examples can use comparable volumes or masses. Do not
+compare ratios across unrelated problems without a common definition and
+normalization.
+
+## Application checklist
+
+1. Express the TC properties in the LT assignments LⁿTᵐ.
+2. Propose the spatial trend of the X-element (often one length exponent
+   above the tool's geometry in the original heuristic).
+3. Identify the temporal column.
+4. Combine the properties (AND heuristic) to propose the SFR diagonal S = n+m.
+5. Intersect the trends to obtain a candidate dimension and solution class
+   (flow, pressure, volume, field and so on).
+6. Optionally propose a resource balance, then check it using standard
+   dimensions and derive a model from governing laws before optimization.
+7. Compare additional X-element contributions and practical ideality.
+8. Record the assumptions, measurement requirements, feasible alternatives
+   and a test that can reject the proposed mechanism.

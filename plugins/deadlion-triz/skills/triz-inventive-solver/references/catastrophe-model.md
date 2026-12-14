@@ -1,90 +1,126 @@
-# Теория катастроф: модель «скоростной инновации»
+# Catastrophe Theory: A Model of Rapid Innovation
 
-Читай этот файл на Шаге 3, когда задача про развитие системы (фирма, продукт,
-рынок, процесс), а не про точечный дефект. Метод связывает АРИЗ с математической
-теорией катастроф и моделирует **скачок** развития, а не плавное улучшение.
+Read this reference at Step 3 when the problem concerns the evolution of a
+system (firm, product, market or process) rather than a local defect. It
+connects ARIZ with mathematical catastrophe theory to explore abrupt changes
+instead of incremental improvement. Use the model as a hypothesis and test
+whether the system's actual dynamics support it.
 
-## Что такое катастрофа
+## What is a catastrophe?
 
-Катастрофа — скачкообразное изменение системы как внезапный ответ на **плавное**
-изменение внешних/внутренних условий (управляющих параметров). Система переходит
-из одного устойчивого стационарного состояния в другое. Как идёт переходный
-процесс — для модели неважно; важны числа и качество состояний равновесия.
+A catastrophe is an abrupt qualitative change in a system's equilibrium as
+control parameters change smoothly. A system may jump between stable
+stationary states. The elementary equilibrium model describes the number and
+stability of equilibria, not the speed, trajectory or energy of a transition
+unless a dynamical model is separately specified.
 
-## Катастрофа типа «сборка»
+## Cusp catastrophe
 
-В изобретательских и экономических задачах используется каноническая катастрофа
-**«сборка»** с потенциальной функцией двух управляющих параметров λ и μ:
+The canonical **cusp** potential with two control parameters λ and μ is:
 
-```
-E(x, λ, μ) = x⁴/4 + λ·x²/2 + μ·x
-```
+~~~text
+E(x, λ, μ) = x^4/4 + λ x^2/2 + μ x
+~~~
 
-- **x** — координата катастрофы (то, влияние на что исследуем: выпуск, вероятность
-  аварии, состояние изделия и т.п.);
-- **λ** — обычно «внутренний» параметр (напряг/мощность/интенсивность процесса);
-- **μ** — обычно «внешний» параметр (влияние среды).
+- **x:** the state coordinate of interest (output, failure propensity,
+  product state and so on).
+- **λ:** often an internal control (stress, capacity, process intensity).
+- **μ:** often an external control (environmental conditions).
 
-Поведение:
-- при λ<0 — одна устойчивая яма (одно решение, докритическая область);
-- при λ=0 — катастрофа: появляются **две устойчивые ямы** и **холм неустойчивости**
-  между ними;
-- параметр μ наклоняет рельеф: при росте μ одна яма мельчает и при критическом
-  μ_кр = √(−4λ³/27) исчезает — снова одно состояние.
+For the gradient equilibrium interpretation, equilibria satisfy
 
-**Образ:** «шарик» в левой яме — старое решение/прототип; в момент катастрофы он
-перекатывается в правую яму — новое решение. Это инсайт, «озарение», скачок.
+~~~text
+dE/dx = x^3 + λ x + μ = 0
+d²E/dx² = 3x^2 + λ
+~~~
 
-**Связь с АРИЗ:** левая яма = минимум вреда в ТП-1, правая = минимум вреда в ТП-2;
-потенциальная функция = нежелательный эффект. Координата x = состояние изделия,
-λ ↔ свойство инструмента, μ ↔ свойство Х-элемента.
+Stable nondegenerate equilibria are local minima with positive second
+derivative. For the stated sign convention:
 
-## S-кривая и скоростная инновация
+- λ > 0 gives one stable well for any μ.
+- λ < 0 and |μ| < sqrt(-4 λ^3/27) give two stable wells separated by an
+  unstable maximum.
+- At |μ| = sqrt(-4 λ^3/27) with λ < 0, a well merges with the maximum
+  at a fold. Crossing the fold leaves one well.
+- At λ = μ = 0 the degenerate cusp point occurs; λ = 0 alone does not
+  imply two wells.
 
-Развитие любой системы идёт по S-кривой: I — медленный рост (новое тормозит
-старое), II — быстрый рост (противоречия преодолены), III — насыщение (система
-стареет, силы уходят на борьбу с новым). В конце III этапа — **бифуркация**:
+Equivalently, the three-distinct-equilibrium region satisfies
+4λ³ + 27μ² < 0. At a fold the occupied equilibrium can lose stability and
+the system can move to the remaining well.
 
-- движение по ветви 3 = **усовершенствование** (сопротивление катастрофе) — даёт
-  убывающую отдачу;
-- движение по ветви 1→2 = **овладение катастрофой**: переход к новому делу /
-  процессу / продукту с качественно новым свойством, сильно превышающим старое.
+**Image:** a ball in the left well represents the old solution or prototype;
+a transition to the right well represents a qualitatively different solution.
+Which branch is occupied depends on the system's history. The direction of
+the jump depends on how the control parameters change.
 
-**Скоростная инновация** = резкий скачок свойства производственно-экономической
-системы (переход к новой S-кривой), а не плавная оптимизация на старой.
+**Connection to ARIZ:** the two wells can represent low-harm states of TC-1
+and TC-2; the potential can represent a normalized undesirable effect; x
+represents the product state; λ and μ may correspond to tool and X-element
+properties. This mapping is illustrative and must be justified separately.
 
-## Как строить модель (рецепт)
+## S-curves and rapid innovation
 
-1. **Выбери потенциальную функцию** — величину, которую система минимизирует:
-   издержки/затраты (норм. фирма их снижает), время процесса, вероятность отказа.
-   «Хорошая» катастрофа = переход в более глубокую яму (меньше издержек). «Плохая»
-   катастрофа (например по прибыли как потенциалу) = сваливание в худшую яму — её
-   надо предотвращать.
-2. **Выбери координату x** — фактор, влияние которого исследуешь (выпуск, цена,
-   вероятность события…).
-3. **Выбери два управляющих параметра**: один **внутренний** (решения фирмы:
-   инвестиции, обучение, перестройка структуры, затраты на разработку), один
-   **внешний** (среда: стоимость сырья, налоги, действия конкурентов, погода/спрос).
-4. **Найди критическую полосу** значений внешнего параметра, где при фиксированном
-   внутреннем возможны ОБА состояния (старое и новое) — это и есть зона скачка
-   (бифуркационная диаграмма). Меняя внутренний параметр, ты деформируешь полосу:
-   усилив «напряг» (инвестиции/мощность), можно сместить порог и **организовать**
-   нужный скачок, преодолев холм неустойчивости.
+An S-curve is a common qualitative model of development:
 
-Вывод для рекомендаций: чтобы запустить скоростную инновацию, нужно не просто
-давить на один рычаг, а вывести пару (внутренний×внешний) в закритическую
-область, обеспечив энергию/ресурс на преодоление холма (барьера перехода).
+I. Slow early growth while the new approach competes with the old one.
 
-## Флаги катастроф (диагностика: грядёт ли скачок)
+II. Rapid growth after major limitations are overcome.
 
-Признаки того, что система близка к катастрофе / способна на скачок:
-1. несколько различных устойчивых состояний;
-2. неустойчивые состояния, из которых система выводится слабыми «толчками»;
-3. быстрое изменение системы при малых изменениях внешних условий;
-4. необратимость (нельзя вернуться к прежним условиям тем же путём);
-5. гистерезис (возврат в старое состояние дороже, чем был переход в новое);
-6. «критическое замедление» (много усилий — почти нет изменений: система у барьера);
-7. большой разброс результатов при одинаковых усилиях.
+III. Saturation as further effort yields diminishing returns.
 
-Если в задаче видны эти флаги — почти наверняка плавной оптимизацией не обойтись,
-нужна стратегия управляемого скачка.
+At saturation, a system may face a bifurcation between further improvement
+of the current solution and adoption of a new system or process. Continuing
+on the mature curve can yield diminishing returns; moving to another curve
+can yield a qualitatively new performance level. Neither the S-curve nor a
+plateau by itself establishes a mathematical cusp.
+
+**Rapid innovation** is the proposed abrupt transition of a production or
+economic system to a new operating regime rather than smooth optimization
+on the old one.
+
+## How to build the model
+
+1. **Choose a potential:** an observable or defensible normalized loss that
+   the system tends to minimize, such as cost, process time, or failure risk.
+   A desirable transition lowers the relevant loss. If maximizing profit,
+   define a consistent loss such as negative profit instead of confusing a
+   profit maximum with a potential minimum. Specify safety and other hard
+   constraints separately.
+2. **Choose x:** the state to study, such as output, price, an adoption
+   fraction, or an event propensity. Use units and scaling appropriate to
+   the system.
+3. **Choose two controls:** an internal lever (investment, training,
+   restructuring, development expenditure) and an external condition
+   (input cost, taxation, competitors, weather or demand). Justify why they
+   can change the shape and tilt of the potential.
+4. **Find the critical region:** if data support two stable equilibria under
+   the same controls, identify where they coexist and where folds occur.
+   Changing the internal control may shift the external threshold. Plan
+   an intervention that enables the desired transition, with resources and
+   safeguards to handle any transition cost or unstable region.
+
+The practical implication is to examine the interaction of internal and
+external controls rather than pushing a single lever indefinitely. Distinguish
+a modeled fold, a finite perturbation across a barrier and a speculative
+business analogy. Numerical thresholds require a fitted, validated model;
+the dimensionless canonical equation alone supplies no business forecast.
+
+## Catastrophe flags: signs worth investigating
+
+Possible indicators of a system capable of a discontinuous transition:
+
+1. Several distinct stable states under comparable conditions.
+2. Unstable states that small perturbations displace.
+3. Rapid response to small changes in external conditions.
+4. Apparent irreversibility or inability to retrace the same path.
+5. Hysteresis: the reverse transition occurs under different conditions;
+   returning to the old state can be harder or costlier.
+6. Critical slowing down: slow recovery after perturbations as a stable
+   state loses stability.
+7. Large outcome variability under apparently similar effort or conditions.
+
+These signs can motivate a managed-transition strategy, but none is sufficient
+to prove a cusp or guarantee rapid innovation. Compare alternative
+explanations, collect observations, and specify a reversible pilot where
+possible. Report uncertainty and the consequences of an unintended jump.

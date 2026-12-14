@@ -1,130 +1,159 @@
-# АРИЗ: детальный алгоритм решения изобретательской задачи
+# ARIZ: Detailed Inventive Problem-Solving Workflow
 
-Читай этот файл перед первым разбором задачи. Здесь правила формулировок,
-вепольный анализ и приёмы разрешения противоречий.
+Read this reference before analyzing the first problem. It describes
+formulation rules, substance-field analysis and contradiction resolution.
+The workflow is an abbreviated ARIZ-inspired method, not the complete
+historical ARIZ-85C procedure.
 
-## Что отличает изобретательскую задачу
+## What makes a problem inventive?
 
-В отличие от математической, изобретательская задача может содержать лишние
-данные, не иметь части нужных данных и иметь несколько верных ответов. АРИЗ —
-метод **направленного** поиска: задача переводится на абстрактный уровень
-(словесная физико-диалектическая модель), там решается типовыми шагами, а
-решение встраивается обратно. Поэтому один алгоритм работает с любыми задачами,
-а разные решатели для одной задачи получают разные решения — в зависимости от
-того, какие элементы они объявили противоречивыми.
+Unlike a well-posed mathematical exercise, an inventive problem can contain
+irrelevant information, lack necessary data, and admit several valid answers.
+ARIZ directs the search: abstract the concrete problem into a verbal
+physical/dialectical model, solve the abstract conflict using standard
+operations, and translate the result back into the original system. Different
+solvers may obtain different solutions by selecting different contradictory
+elements. This does not imply that every problem is solvable.
 
-## Цепочка обостряющихся противоречий
+## Chain of increasingly sharp contradictions
 
-```
-АП  →  ТП  →  ФП  →  ИКР  →  решение
-```
+~~~text
+AC → TC → PC → IFR → solution
+~~~
 
-Каждый следующий шаг конкретнее и «острее» предыдущего. По законам диалектики,
-чем острее противоречие, тем ближе решение. Обострение — это не усложнение, а
-сведение конфликта к двум взаимоисключающим физическим свойствам в одной точке.
+Each stage makes the conflict more specific. Intensification is not adding
+complexity; it means isolating mutually exclusive properties at the point
+where the conflict arises.
 
-### 1. АП — административное (поверхностное) противоречие
-Конфликт между потребностью в решении и его отсутствием: «надо что-то сделать,
-но неясно как». Задаётся через **нежелательный эффект (НЭ)** — недостаток,
-который надо устранить.
-*Пример:* нужно комфортно ездить в час пик, но есть НЭ — «давка» / «пробки».
+### 1. AC — Administrative (surface) contradiction
 
-### 2. ТП — техническое (углублённое) противоречие, «противоречие требований»
-Конфликт между свойствами/частями системы: улучшаем одно — ухудшается другое.
-Формулируется **двумя зеркальными половинами** через пару **инструмент ↔ изделие**.
-Инструмент действует (или бездействует) на изделие **полезно** и **вредно**.
+There is a need for a solution, but no known way to achieve it. Express the
+problem through a concrete **undesirable effect (UE)** to be eliminated.
 
-- **ТП-1:** если инструмент в состоянии S1 — он делает полезное действие на
-  изделие, НО делает и вредное.
-- **ТП-2:** если инструмент в состоянии S2 — вредного действия нет, НО пропадает
-  и полезное.
+*Example:* Comfortable rush-hour transportation is needed, but crowding and
+traffic congestion are undesirable effects.
 
-*Пример (автобус = инструмент, пассажиры + окружающий транспорт = изделие):*
-- ТП-1: комфортабельный (большой) автобус везёт много пассажиров (польза), но
-  мешает окружающему транспорту плохой манёвренностью (вред).
-- ТП-2: манёвренный (малый) автобус не мешает транспорту (нет вреда), но везёт
-  мало пассажиров (нет пользы).
+### 2. TC — Technical (deeper) contradiction, or conflict between requirements
 
-Изделие может быть двойным (пассажиры + транспорт) или одинарным (движущийся
-автобус везёт, но не даёт входить; неподвижный даёт входить, но не везёт).
+Improving one property or subsystem worsens another. Write **two mirrored
+states** of the **tool ↔ product** pair. The tool acts (or fails to act) on
+the product, producing useful and harmful effects.
 
-**Граф-схема ТП:** инструмент и изделие — точки; полезное действие — плавная
-линия, вредное — волнистая; состояние инструмента подписывается под ним.
+- **TC-1:** in tool state S1, the useful action exists, but so does the harmful
+  action.
+- **TC-2:** in tool state S2, the harmful action disappears, but so does the
+  useful action.
 
-**Выбор половины.** Реши, какой НЭ устраняем, и выбери половину, сохраняющую
-**главную полезную функцию**. Логика ИЛИ-ИЛИ: выбор половины = задача наполовину
-решена. Затем **усиль выбранное полезное свойство до предела** (самый большой /
-самый горячий / самый быстрый — какой только допускают ограничения). Это шаг 1.5
-АРИЗ. С математической точки зрения мы выбираем знак искомой величины Х, дальше
-ищем её значение.
+*Example (tool = bus; product = passengers and surrounding traffic):*
 
-### 3. Поиск Х-элемента в ресурсах
-**Х-элемент** — некое изменение в системе (новый элемент, изменение состояния
-существующего элемента или внешней среды), которое:
-- не мешает полезному действию выбранного ТП;
-- устраняет вредное действие (или не даёт ему возникнуть).
+- TC-1: a large, comfortable bus carries many passengers (benefit) but has
+  poor maneuverability and impedes surrounding traffic (harm).
+- TC-2: a small, maneuverable bus does not impede traffic as much (less harm)
+  but carries fewer passengers (lost benefit).
 
-Где искать Х-элемент:
-- **ВПР (вещественно-полевые ресурсы).** *Вещества* — элементы системы; *поля* —
-  их действия друг на друга. Поля бывают: механические, термические, химические,
-  электрические, магнитные. Механические поля: давления, трения, центробежных
-  сил, архимедовых сил, тяжести.
-- **Оперативная зона (ОЗ)** — пространственный ресурс: где именно находится
-  конфликт и должен появиться Х-элемент (его место, форма, геометрия).
-- **Оперативное время (ОВ)** — временной ресурс: когда появляется Х-элемент —
-  до конфликта, во время или после.
+The product can comprise two targets (passengers and traffic) or one target
+(a moving bus transports passengers but prevents boarding; a stationary bus
+permits boarding but does not transport them).
 
-Правило: бери **дешёвые, уже присутствующие** ресурсы. Идеальный Х-элемент почти
-ничего не стоит.
+**TC diagram:** represent the tool and product as nodes; use a smooth line for
+a useful action and a wavy line for a harmful action. Label the tool state.
 
-### Вепольный анализ (минимальная модель системы)
-Работоспособная техническая система = **веполь**: два вещества + поле между ними
-(В1 — поле П — В2). Примеры: «Солнце греет Землю» = В1(Солнце) –Птерм– В2(Земля);
-«автобус везёт пассажиров» = В1(автобус) –Пмех(давления)– В2(пассажир).
-Анализ системы как веполя помогает увидеть, какого элемента не хватает (неполный
-веполь), какое поле вредно, и куда вставить Х-элемент. В бизнес-системах это
-называют **элепольным** анализом (элеполь = элемент + поле).
+**Select a state.** Identify the UE to remove and select the state preserving
+the **main useful function**. The OR decision narrows the problem. Then
+intensify the selected useful property to the limit allowed by the constraints
+(the largest, hottest or fastest admissible state). This is related to ARIZ
+step 1.5. Mathematically, it can be viewed as selecting the direction or sign of
+the unknown X before determining its value; this is an analogy, not a proof.
 
-### 4. ФП — физическое (обострённое) противоречие
-Предъявляется к Х-элементу: два **противоположных физических свойства** в одной
-ОЗ. В отличие от ТП (что Х-элемент *делает* — глаголы), ФП описывает, *какой* он
-(прилагательные/причастия): лёгкий/тяжёлый, горячий/холодный, жёсткий/гибкий,
-прозрачный/непрозрачный, проницаемый/непроницаемый, присутствует/отсутствует.
-Строго два противоположных свойства максимально обостряют конфликт.
+### 3. Find the X-element among available resources
 
-**Приёмы разрешения ФП:**
-- **в пространстве** — в одной части ОЗ свойство A, в другой B
-  (*автобус: центр гибкий — «гармошка», края жёсткие → сочленённый автобус*);
-- **во времени** — сначала A, потом B
-  (*на остановке жёсткий/неподвижный, в движении гибкий/подвижный*);
-- **в структуре / отношениях** — система как целое имеет A, части — B (или наоборот);
-- **переходом в надсистему / подсистему**;
-- **по условию** — при условии C свойство A, иначе B;
-- **физическим/химическим/геометрическим эффектом** (фазовые переходы,
-  тепловое расширение, капиллярность, эффект памяти формы и т.п.).
+The **X-element** is an unknown change: a new component, a change of state in
+an existing component, or a change in its environment. It must:
 
-### 5. ИКР — идеальный конечный результат
-Формула идеала: **«Х-элемент САМ, без усложнения системы и без затрат, устраняет
-вредное действие в течение ОВ в пределах ОЗ, сохраняя полезное действие»**.
-Идеальность системы:
+- Preserve the selected TC's useful action.
+- Eliminate or prevent the harmful action.
 
-```
-Идеальность = Σ(полезные функции) / (Σ затрат + Σ вреда)
-```
+Search among:
 
-Тяни решение к максимуму идеальности: функция выполняется, а «машины» для неё
-будто и нет. Чем меньше вклад/затраты Х-элемента, тем идеальнее решение.
+- **SFR (substance-field resources).** Substances are the system's elements;
+  fields are their interactions. Examples include mechanical, thermal,
+  chemical, electrical and magnetic fields. Mechanical interactions include
+  pressure, friction, centrifugal effects, buoyancy and gravity.
+- **OZ (operational zone).** The spatial resource: where the conflict and
+  X-element must occur, including position, shape and geometry.
+- **OT (operational time).** The temporal resource: before, during or after
+  the conflict.
 
-### 6. Решение
-Встрой Х-элемент обратно в конкретную задачу и дай реализуемую формулировку.
-Решение получается **на качественном уровне** — это направление и класс решения;
-конкретные материалы/числа подбираются и проверяются отдельно.
+Prefer inexpensive, existing resources. An ideal X-element consumes almost
+no additional resources.
 
-## Чек-лист самопроверки
-- [ ] НЭ сформулирован как конкретный недостаток, а не как «хочу хорошо»?
-- [ ] ТП записано двумя зеркальными половинами через инструмент/изделие?
-- [ ] Выбрана половина, сохраняющая главную функцию, и усилена до предела?
-- [ ] Найдены ОЗ, ОВ, ВПР? Х-элемент берётся из дешёвых имеющихся ресурсов?
-- [ ] ФП = два противоположных свойства, и указан способ разрешения?
-- [ ] Решение разрешает противоречие (оба свойства!), а не идёт на компромисс?
-- [ ] Даны 2–4 принципиально разных решения?
+### Substance-field analysis (Su-Field)
+
+A minimal functional model consists of two substances and an interacting field
+(S1 — F — S2). Examples: the Sun heats Earth (Sun — thermal interaction —
+Earth); a bus transports a passenger (bus — mechanical/contact interaction —
+passenger). Such a model can reveal an incomplete interaction, a harmful
+field, or a place to insert the X-element. A business analogue is
+**element-field analysis**: the nodes are actors, assets or processes, and the
+field represents their interaction.
+
+### 4. PC — Physical (intensified) contradiction
+
+Require **two opposing properties** of the X-element in the operational zone.
+While a TC describes what the element *does* (verbs), a PC describes what it
+*is* (adjectives or participles): light/heavy, hot/cold, rigid/flexible,
+transparent/opaque, permeable/impermeable, present/absent.
+
+Use two genuinely opposing properties to sharpen the conflict.
+
+**Resolution methods:**
+
+- **Separation in space:** one part of the OZ has A, another B. Example:
+  a flexible central articulation and rigid passenger sections in an
+  articulated bus.
+- **Separation in time:** first A, then B. Example: a bus is stationary
+  during boarding and mobile while transporting passengers.
+- **Separation in structure or relations:** the whole has A and the parts
+  have B, or vice versa.
+- **Transition to the supersystem or subsystem.**
+- **Separation by condition:** under condition C the element has A, otherwise B.
+- **Physical, chemical or geometric effect:** phase transition, thermal
+  expansion, capillarity, shape memory and similar mechanisms.
+
+### 5. IFR — Ideal Final Result
+
+State the ideal:
+
+**The X-element itself removes the harmful action during the OT within the
+OZ, preserving the useful action, without added system complexity or cost.**
+
+~~~text
+Ideality = sum(useful outcomes) / [sum(costs) + sum(harmful outcomes)]
+~~~
+
+When comparing solutions numerically, define common normalized scales or
+weights; do not add unlike physical units. The expression otherwise serves
+as a qualitative ideality heuristic.
+
+Move toward the ideal: the function is delivered as though its supporting
+machine did not exist. The smaller the additional resource burden of the
+X-element, the closer the solution is to the ideal.
+
+### 6. Solution
+
+Translate the X-element back into the concrete problem and describe a feasible
+mechanism. The method generates a qualitative direction or solution class;
+specific materials, operating conditions and quantities must be chosen and
+verified separately. Define a baseline and a test that can distinguish a real
+resolution from a disguised compromise.
+
+## Self-check
+
+- [ ] Is the UE a concrete deficiency rather than "make it better"?
+- [ ] Is the TC written in two mirrored tool/product states?
+- [ ] Is the state preserving the main useful function selected and intensified within constraints?
+- [ ] Are OZ, OT and SFR identified? Does the X-element reuse inexpensive available resources?
+- [ ] Does the PC specify two opposing properties and a resolution method?
+- [ ] Does the mechanism resolve both relevant properties rather than merely trade them off?
+- [ ] Are two to four genuinely different solution mechanisms considered where justified?
+- [ ] Are assumptions, practical limits and falsifiable validation criteria stated?
