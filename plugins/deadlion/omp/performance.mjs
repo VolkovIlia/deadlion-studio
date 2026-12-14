@@ -8,6 +8,7 @@ import { editPaths, feedback } from "./diagnostics.mjs";
 import { execute } from "./process.mjs";
 import { diagnosticRequest, diagnostics, fileIdentity, requiredPythonProbe, hover, observedDiagnostic, saveDiagnostic } from "./lsp.mjs";
 import { design, permitsDesignTool } from "./design.mjs";
+import { diagnosticSnapshotAttempt, withLspDeadline } from "./lsp-deadline.mjs";
 import { semgrepResult } from "./semgrep.mjs";
 import { verify, verifyToolInputs } from "./gate.mjs";
 import { requalify } from "./requalify.mjs";
@@ -559,8 +560,8 @@ export class EngineeringSession {
     if (task.semgrepTools?.includes(event.toolName))
       this.pendingLsp.set(event.toolCallId, { task: task.id, source: await hashTree(task) });
     if (ctx.agent?.kind !== "sub" && diagnosticRequest(event)) {
-      const source = await this.diagnosticSnapshot(task, ctx);
-      const fileHash = await fileIdentity(task.root, event.input.file).catch(() => undefined);
+      const fileHash = await this.diagnosticFileIdentity(task, ctx, event.input.file);
+      const source = fileHash && await this.diagnosticSnapshot(task, ctx);
       if (source || fileHash)
         this.pendingLsp.set(event.toolCallId, { task: task.id, source, file: event.input.file, fileHash });
     }
@@ -908,12 +909,20 @@ export class EngineeringSession {
       }
     }
     const report = await observedDiagnostic(task, event, pending,
-      () => this.diagnosticSnapshot(task, ctx), file => fileIdentity(task.root, file));
+      () => this.diagnosticSnapshot(task, ctx), file => this.diagnosticFileIdentity(task, ctx, file));
     if (report) await this.recordDiagnostic(task, ctx, report);
   }
 
   diagnosticSnapshot(task, ctx) {
-    return hashTree(task, { timeout: Math.min(3000, timeLeft(task)), signal: this.signal(ctx) }).catch(() => undefined);
+    const timeout = Math.min(500, timeLeft(task));
+    if (timeout <= 0) return;
+    return diagnosticSnapshotAttempt(task.root, this.signal(ctx), signal => hashTree(task, { timeout, signal }), timeout);
+  }
+
+  diagnosticFileIdentity(task, ctx, file) {
+    const timeout = Math.min(500, timeLeft(task));
+    if (timeout <= 0) return;
+    return withLspDeadline(this.signal(ctx), timeout, signal => fileIdentity(task.root, file, signal)).catch(() => undefined);
   }
 
   async recordDiagnostic(task, ctx, report) {

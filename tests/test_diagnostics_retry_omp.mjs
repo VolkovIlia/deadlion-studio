@@ -60,3 +60,16 @@ test("a locally timed-out response cannot clear a diagnostic",async()=>{
   assert.equal(attempts,2);
   assert.equal(report.status,"FAIL");
 });
+
+test("never-settling native diagnostics returns inconclusive and does not start another request", async () => {
+  let attempts=0, finish;
+  try {
+    const report=await diagnosticSummary("/never-settling","main.cpp",undefined,"omp/99.0.0",()=>{
+      attempts++;
+      return new Promise(resolve=>{finish=resolve;});
+    },[15,15]);
+    assert.equal(report.status,"INCONCLUSIVE");
+    assert.match(report.reason,/deadline/);
+    assert.equal(attempts,1);
+  } finally { finish?.(clean); }
+});

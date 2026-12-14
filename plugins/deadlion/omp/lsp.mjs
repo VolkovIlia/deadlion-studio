@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { nativeRustDiagnostics } from "./rust-diagnostics.mjs";
 import { nativePyrightLaunch } from "./pyright-launch.mjs";
+import { nativeLspAttempt, withLspDeadline } from "./lsp-deadline.mjs";
 
 export const diagnosticRequest = event =>
   event.toolName === "lsp" && event.input?.action === "diagnostics" && typeof event.input.file === "string";
@@ -24,11 +25,12 @@ export function mergeDiagnostic(previous, report) {
 // Diagnostics describe file bytes, not incidental tree state. The file identity
 // is cheap enough to bind at call and result time even on a slow host, while the
 // tree hash remains the strong binding when the full snapshot fits its budget.
-export async function fileIdentity(root, file) {
+export async function fileIdentity(root, file, signal) {
   const full = resolve(root, file);
   const info = await lstat(full).catch(() => undefined);
   if (!info?.isFile()) return undefined;
-  return [info.mode & 0o7777, createHash("sha256").update(await readFile(full)).digest("hex")];
+  signal?.throwIfAborted();
+  return [info.mode & 0o7777, createHash("sha256").update(await readFile(full, { signal })).digest("hex")];
 }
 
 export async function observedDiagnostic(task, event, pending, snapshot, identity) {
@@ -59,8 +61,11 @@ async function sessionTool(cwd) {
 }
 
 export async function permitsInspection(cwd, input) {
-  const tool = await sessionTool(cwd);
-  return tool.approval(input) === "read";
+  return withLspDeadline(undefined, 1000, async signal => {
+    const tool = await sessionTool(cwd);
+    signal.throwIfAborted();
+    return tool.approval(input) === "read";
+  });
 }
 
 async function query(cwd, input, signal) {
@@ -74,11 +79,9 @@ export async function hover(cwd, file, target, signal, request = query) {
   let failure;
   for (let attempt = 0; attempt < 2; attempt++) {
     signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(3000);
-    const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      const result = await request(cwd, input, attemptSignal);
-      attemptSignal.throwIfAborted();
+      const result = await nativeLspAttempt(cwd, signal, 3000, attemptSignal => request(cwd, input, attemptSignal));
+      signal?.throwIfAborted();
       const text = (result.content ?? []).filter(c => c.type === "text").map(c => c.text).join("\n");
       if (result.details?.success && result.details.serverName && text.trim())
         return { source: result.details.serverName, target, text };
@@ -101,12 +104,10 @@ export async function diagnosticSummary(cwd, file, signal, runtime, request = qu
   let last;
   for (const ms of attemptMs) {
     signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(ms);
-    const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const input = { action: "diagnostics", file, timeout: Math.max(1, Math.floor(ms / 1000)) };
     try {
-      const result = await request(cwd, input, attemptSignal);
-      attemptSignal.throwIfAborted();
+      const result = await nativeLspAttempt(cwd, signal, ms, attemptSignal => request(cwd, input, attemptSignal));
+      signal?.throwIfAborted();
       const report = lspObservation({ ...result, input, toolName: "lsp" }, runtime);
       if (report && ["FAIL", "PASS", "WARNING"].includes(report.status)) return report;
       last = report;
@@ -121,14 +122,18 @@ export async function diagnosticSummary(cwd, file, signal, runtime, request = qu
 
 export async function diagnostics(cwd, file, signal, runtime) {
   if (file.endsWith(".rs")) {
-    const native = await nativeRustDiagnostics(cwd, file, signal, runtime);
+    const native = await nativeLspAttempt(cwd, signal, 11000, attemptSignal =>
+      nativeRustDiagnostics(cwd, file, attemptSignal, runtime)).catch(error => {
+        signal?.throwIfAborted();
+        return {source:"omp:rust-analyzer-pull",file,server:"rust-analyzer",status:"INCONCLUSIVE",reason:error.message};
+      });
     if (native.status !== "INCONCLUSIVE") return native;
     // Older or incompatible hosts may still expose a useful negative
     // diagnostic. A summary can never replace a complete positive Rust pull.
     if (!native.apiUnavailable || signal?.aborted) return native;
     try {
       const input = { action: "diagnostics", file, timeout: 4 };
-      const result = await query(cwd, input, signal);
+      const result = await nativeLspAttempt(cwd, signal, 4000, attemptSignal => query(cwd, input, attemptSignal));
       const summary = lspObservation({ ...result, input, toolName: "lsp" }, runtime);
       return summary?.status === "FAIL" ? {...summary, nativeAttempt:native.reason} : native;
     } catch { return native; }
