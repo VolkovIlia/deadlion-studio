@@ -84,7 +84,7 @@ Use `--scope project` instead of `--scope user` for a project-local install.
 Restart OMP and invoke:
 
 ```text
-/skill:triz-inventive-solver Resolve the trade-off between throughput and latency.
+/skill:deadlion-triz-core Resolve the trade-off between throughput and latency.
 ```
 
 Update and remove the plugin using the same Marketplace mechanism:
@@ -109,7 +109,7 @@ Optional plugin, installed the same way (`/plugin install <name>@deadlion-studio
 
 | Plugin | Skills |
 |---|---|
-| `deadlion-triz` | `triz-inventive-solver` (invoke `/deadlion-triz:triz-inventive-solver`) |
+| `deadlion-triz` | `deadlion-triz-core` (invoke `/deadlion-triz:deadlion-triz-core`); diagnostics and compatibility entry points are also included |
 
 ## Quick start
 

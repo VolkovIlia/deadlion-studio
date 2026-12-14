@@ -1,0 +1,6 @@
+interface:
+  display_name: Deadlion TRIZ Solver
+  short_description: Resolve difficult trade-offs
+  default_prompt: Apply the TRIZ/ARIZ workflow to this problem. Formulate the contradiction, identify resources and the ideal final result, and propose distinct testable solutions.
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,6 @@
+interface:
+  display_name: Deadlion TRIZ Healthcheck
+  short_description: Diagnose installed TRIZ skills
+  default_prompt: Diagnose the installed Deadlion TRIZ plugin; distinguish publication, discovery, source, runtime reads, identity, control, and solver behavior, and report raw errors and fault codes.
+policy:
+  allow_implicit_invocation: false

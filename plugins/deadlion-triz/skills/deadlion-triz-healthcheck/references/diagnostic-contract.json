@@ -1,0 +1,186 @@
+{
+  "protocol": 3,
+  "expected_version": "4.1.11",
+  "plugin_name": "deadlion-triz",
+  "skill_roots": {
+    "probe": "deadlion-triz-probe",
+    "health": "deadlion-triz-healthcheck",
+    "core": "deadlion-triz-core",
+    "solver": "deadlion-triz-solver",
+    "legacy": "triz-inventive-solver"
+  },
+  "runtime_checks": {
+    "probe": {
+      "skill": "deadlion-triz-probe",
+      "marker": "DLTRIZ-4111-PROBE-4D7B"
+    },
+    "probe_ref": {
+      "skill": "deadlion-triz-probe",
+      "relative_path": "references/probe.txt",
+      "parent": "probe",
+      "marker": "DLTRIZ-4111-REF-A9C2"
+    },
+    "health": {
+      "skill": "deadlion-triz-healthcheck",
+      "marker": "DLTRIZ-4111-HEALTH-83F1"
+    },
+    "core": {
+      "skill": "deadlion-triz-core",
+      "marker": "DLTRIZ-4111-CORE-6E2A"
+    },
+    "solver": {
+      "skill": "deadlion-triz-solver",
+      "marker": "DLTRIZ-416-SOLVER-7B31"
+    },
+    "solver_ref": {
+      "skill": "deadlion-triz-solver",
+      "relative_path": "references/runtime-check.md",
+      "parent": "solver",
+      "marker": "DLTRIZ-416-REFERENCE-5D8E"
+    },
+    "solver_expanded": {
+      "skill": "deadlion-triz-solver",
+      "relative_path": "references/expanded-method.md",
+      "parent": "solver",
+      "identity": "source_content_match"
+    },
+    "legacy": {
+      "skill": "triz-inventive-solver",
+      "identity": "source_content_match"
+    },
+    "ariz": {
+      "skill": "triz-inventive-solver",
+      "relative_path": "references/ariz-algorithm.md",
+      "parent": "legacy",
+      "identity": "source_content_match"
+    },
+    "principles": {
+      "skill": "triz-inventive-solver",
+      "relative_path": "references/contradiction-principles.md",
+      "parent": "legacy",
+      "identity": "source_content_match"
+    },
+    "catastrophe": {
+      "skill": "triz-inventive-solver",
+      "relative_path": "references/catastrophe-model.md",
+      "parent": "legacy",
+      "identity": "source_content_match"
+    },
+    "bartini": {
+      "skill": "triz-inventive-solver",
+      "relative_path": "references/bartini-lt-basis.md",
+      "parent": "legacy",
+      "identity": "source_content_match"
+    },
+    "contract": {
+      "skill": "deadlion-triz-healthcheck",
+      "relative_path": "references/diagnostic-contract.json",
+      "parent": "health",
+      "identity": "source_content_match"
+    }
+  },
+  "required_source_files": [
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    "assets/icon.png",
+    "package.json",
+    "plugin.json",
+    "skills/deadlion-triz-core/SKILL.md",
+    "skills/deadlion-triz-core/agents/openai.yaml",
+    "skills/deadlion-triz-healthcheck/SKILL.md",
+    "skills/deadlion-triz-healthcheck/agents/openai.yaml",
+    "skills/deadlion-triz-healthcheck/references/diagnostic-contract.json",
+    "skills/deadlion-triz-healthcheck/scripts/diagnose.py",
+    "skills/deadlion-triz-healthcheck/scripts/test_diagnose.py",
+    "skills/deadlion-triz-probe/SKILL.md",
+    "skills/deadlion-triz-probe/agents/openai.yaml",
+    "skills/deadlion-triz-probe/references/probe.txt",
+    "skills/deadlion-triz-solver/SKILL.md",
+    "skills/deadlion-triz-solver/agents/openai.yaml",
+    "skills/deadlion-triz-solver/references/expanded-method.md",
+    "skills/deadlion-triz-solver/references/runtime-check.md",
+    "skills/triz-inventive-solver/SKILL.md",
+    "skills/triz-inventive-solver/agents/openai.yaml",
+    "skills/triz-inventive-solver/references/ariz-algorithm.md",
+    "skills/triz-inventive-solver/references/bartini-lt-basis.md",
+    "skills/triz-inventive-solver/references/catastrophe-model.md",
+    "skills/triz-inventive-solver/references/contradiction-principles.md"
+  ],
+  "fixture": {
+    "cusp": {
+      "a": -3,
+      "b": 2,
+      "discriminant_expression": 0,
+      "factorization": "(x-1)^2*(x+2)",
+      "roots": [
+        {
+          "x": -2,
+          "classification": "strict_local_minimum",
+          "second_derivative": 9
+        },
+        {
+          "x": 1,
+          "classification": "stationary_inflection",
+          "second_derivative": 0
+        }
+      ]
+    },
+    "lt": {
+      "combined_exponents": [
+        6,
+        -4
+      ],
+      "diagonal": 2,
+      "intersection": [
+        3,
+        -1
+      ],
+      "resource": "volumetric_flow",
+      "heuristic_only": true
+    }
+  },
+  "observation_format": {
+    "published_version": "string or null; compared to the independently obtained contract version",
+    "release_id": "string or null",
+    "discovered_skills": "array of actually discovered skill names or null",
+    "discovery_complete": "boolean; true only after all pages in the declared scope have been read",
+    "discovery_scope": "automatic (default-invocable catalogue) or all (all roots independently resolved)",
+    "source_files": "array of observed source paths or null",
+    "source_complete": "boolean; true only for the complete independently retrieved source inventory",
+    "runtime": "object keyed by runtime_checks; each value follows reader_observation below",
+    "controls": "array of reader_observation values with different_plugin=true; one per actual reader context",
+    "control": "optional single-control shorthand when controls is omitted",
+    "behavior": "PASS|FAIL|NOT_TESTED; requires behavior_skill and genuine runtime identity PASS",
+    "behavior_skill": "core|solver|legacy; the exact installed skill whose behavior was tested",
+    "math": "PASS|FAIL|NOT_TESTED; computed independently of runtime"
+  },
+  "discovery_scopes": {
+    "automatic": [
+      "deadlion-triz-core"
+    ],
+    "all": [
+      "deadlion-triz-probe",
+      "deadlion-triz-healthcheck",
+      "deadlion-triz-core",
+      "deadlion-triz-solver",
+      "triz-inventive-solver"
+    ]
+  },
+  "reader_observation": {
+    "origin": "installed_reader; source or archive origins never establish runtime identity",
+    "reader_api": "skills.read | api_tool.read_resource | omp.read | executor.installed_file",
+    "reader_context": "nonempty actual session or verified environment identifier, identical for a matching control",
+    "surface": "cloud | executor; target and control must match; omp.read requires executor",
+    "uri": "Exact advertised resource URI, verified absolute installation path, or discovered OMP skill://<name>[/relative-path]:raw URI. Preserve the actual requested locator.",
+    "locator_origin": "advertised | verified_installation; either is valid for Cloud, only verified_installation for executor.installed_file",
+    "request_valid": "true only when the actual request conforms to the currently available tool schema",
+    "call_completed": "true only when the actual read call returned a result, including a resource-read error",
+    "error_stage": "null for PASS; read for a completed valid call returning a read error; invocation, locator, aborted, transport or an unknown stage cannot prove runtime failure",
+    "read": "PASS|FAIL|NOT_TESTED; FAIL requires error_stage=read and valid provenance",
+    "marker": "exact observed marker for a marker-based runtime check, never copied from source",
+    "source_content_match": "boolean for checks requiring comparison of actual runtime bytes with independent source",
+    "error": "raw error text, preserved without guessing a server-side cause",
+    "different_plugin": "true only for an independent control from a different installed plugin",
+    "attempts": "optional chronological array of complete reader_observation records; when nonempty it is authoritative, and the last valid completed read is selected; invalid attempts remain visible but do not invalidate a later valid PASS"
+  }
+}

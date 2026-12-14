@@ -1,0 +1,6 @@
+interface:
+  display_name: Deadlion TRIZ Runtime Probe
+  short_description: Test runtime resource access
+  default_prompt: Verify the minimal installed runtime probe and its reference, recording actual read results.
+policy:
+  allow_implicit_invocation: false

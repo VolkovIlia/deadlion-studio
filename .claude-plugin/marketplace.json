@@ -16,7 +16,7 @@
       "name": "deadlion-triz",
       "source": "./plugins/deadlion-triz",
       "description": "English TRIZ/ARIZ inventive problem solving, contradiction analysis, resource discovery and breakthrough engineering and business solutions",
-      "version": "4.1.0"
+      "version": "4.1.11"
     }
   ]
 }

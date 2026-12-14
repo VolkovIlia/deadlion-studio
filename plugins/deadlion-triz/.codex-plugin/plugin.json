@@ -1,0 +1,33 @@
+{
+  "interface": {
+    "displayName": "Deadlion TRIZ",
+    "shortDescription": "Inventive problem solving",
+    "longDescription": "Resolve technical, physical and business contradictions with an ARIZ-inspired workflow, Altshuller’s 40 inventive principles, substance-field resource analysis, the Ideal Final Result, and optional catastrophe and Bartini LT models. Compare distinct solution mechanisms and specify validation criteria.",
+    "developerName": "Ilia Volkov",
+    "category": "Productivity",
+    "capabilities": [],
+    "defaultPrompt": [
+      "Apply TRIZ to resolve a difficult engineering trade-off.",
+      "Analyze a business contradiction and propose distinct solution mechanisms."
+    ],
+    "logo": "./assets/icon.png",
+    "composerIcon": "./assets/icon.png"
+  },
+  "name": "deadlion-triz",
+  "version": "4.1.11",
+  "description": "English TRIZ/ARIZ inventive problem solving for engineering and business contradictions, resource analysis and breakthrough innovation",
+  "author": {
+    "name": "Ilia Volkov",
+    "email": "ilia.volkov@outlook.com"
+  },
+  "keywords": [
+    "triz",
+    "ariz",
+    "inventive-problem-solving",
+    "innovation",
+    "engineering"
+  ],
+  "repository": "https://github.com/VolkovIlia/deadlion-studio",
+  "license": "Apache-2.0",
+  "skills": "./skills"
+}

@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Update the independently versioned Deadlion TRIZ package to 4.1.11 from the verified ChatGPT 4.1.10 distribution: add the self-contained core, explicit runtime probe and healthcheck, retained compatibility solvers, standard/Codex manifests, and packaged resources.
+- Support Oh My Pi's native `read`/`skill://` mechanism in TRIZ diagnostics with reader-specific provenance and controls. Document OMP discovery and optional manual-only auxiliary skills without introducing unsupported frontmatter or runtime dependencies.
+- Expand native TRIZ Marketplace lifecycle coverage to every skill and reference, exact installed content, optional manual selection, scope isolation and upgrades; run diagnostic regression cases in the repository test suite.
+
 ## [4.6.93] - 2026-12-14
 
 - Release Deadlion TRIZ 4.1.0 as a fully English, separately installable skills-only plugin through the existing Marketplace. The core version is advanced for the shared repository release; core verifier behavior is unchanged.

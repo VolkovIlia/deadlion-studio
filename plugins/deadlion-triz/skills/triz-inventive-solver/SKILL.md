@@ -1,16 +1,6 @@
 ---
 name: triz-inventive-solver
-description: >-
-  Solve inventive engineering, scientific, product and business problems using
-  TRIZ and ARIZ: administrative, technical and physical contradictions, the
-  Ideal Final Result, substance-field resources, Altshuller's 40 inventive
-  principles, cusp catastrophe models and Bartini's LT dimensional basis.
-  Use for hard trade-offs, conflicting requirements, breakthrough or
-  unconventional solutions, ideality, resource-driven invention, and systems
-  stuck on a development plateau. Apply after gathering current evidence when
-  the problem depends on recent facts. Suitable for technical and organizational
-  systems where ordinary brainstorming produces compromises rather than
-  resolving the underlying contradiction.
+description: "Apply TRIZ and ARIZ to hard engineering, scientific, product or business trade-offs. Resolve contradictions through the Ideal Final Result, substance-field resources, 40 inventive principles, cusp catastrophe models and Bartini LT dimensional analysis. Use for inventive solutions, development plateaus and resource-driven innovation."
 ---
 
 # TRIZ / ARIZ: Inventive Problem Solver
@@ -34,6 +24,29 @@ Activate this skill when at least one condition applies:
 
 Do not use the full workflow for a simple factual question or a direct how-to
 without conflicting requirements.
+
+## Loading the skill and its references
+
+Use this installed skill and its bundled references as the primary source.
+Resolve each reference relative to this SKILL.md, using its exact case and path.
+Do not require a repository, external network, shell, or MCP server to use this
+skill. Load only the references relevant to the problem. The four packaged
+references are:
+
+- `references/ariz-algorithm.md`
+- `references/contradiction-principles.md`
+- `references/catastrophe-model.md`
+- `references/bartini-lt-basis.md`
+
+If a reference cannot be opened, report its exact path and continue with the
+core workflow and the compact fallback below. Never claim to have opened a
+file, used a matrix cell, or executed a test without evidence. A fallback
+analysis is not evidence that the installed references loaded successfully.
+
+When explicitly asked to check the installed plugin, attempt to open all four
+references through the host's normal skill mechanism. Report separate PASS,
+FAIL, or NOT TESTED statuses for the skill and each reference, based on actual
+read results. The package inventory alone does not establish runtime access.
 
 ## Workflow (follow in order)
 
@@ -110,6 +123,49 @@ Read [Bartini LT basis](references/bartini-lt-basis.md) for the dimensional
 table, the resource-balance heuristic and the X-element contribution measure.
 Treat dimensional relationships as hypotheses; validate them against standard
 units, governing laws and measurements before using them quantitatively.
+
+## Compact method fallback (only when reference reads fail)
+
+The main workflow is usable without a separate reference read. The following
+condensed rules preserve the essential methods, but do not replace the full
+reference documents.
+
+- ARIZ: choose the mirrored technical contradiction preserving the main useful
+  function, identify S1-F-S2 (two substances and their interaction), distinguish
+  useful and harmful effects, identify OZ/OT/SFR, formulate the physical
+  contradiction, separate its properties, and test the X-element against the
+  baseline. Ideality is a qualitative ratio of useful outcomes to costs plus
+  harms; do not divide or add incompatible physical units.
+- Altshuller's principles, numbered in order: 1 segmentation; 2 taking out;
+  3 local quality; 4 asymmetry; 5 merging; 6 universality; 7 nested doll;
+  8 anti-weight; 9 preliminary anti-action; 10 preliminary action;
+  11 beforehand cushioning; 12 equipotentiality; 13 the other way round;
+  14 spheroidality; 15 dynamics; 16 partial or excessive action;
+  17 another dimension; 18 mechanical vibration; 19 periodic action;
+  20 continuity of useful action; 21 skipping; 22 blessing in disguise;
+  23 feedback; 24 intermediary; 25 self-service; 26 copying;
+  27 cheap short-lived objects; 28 mechanics substitution;
+  29 pneumatics and hydraulics; 30 flexible shells and thin films;
+  31 porous materials; 32 color changes; 33 homogeneity;
+  34 discarding and recovering; 35 parameter changes; 36 phase transitions;
+  37 thermal expansion; 38 strong oxidants; 39 inert atmosphere;
+  40 composite materials. Select by heuristic unless an actual verified
+  contradiction-matrix cell is available. A full matrix is not bundled.
+- Cusp model: for potential E = x^4/4 + a*x^2/2 + b*x, equilibria satisfy
+  x^3 + a*x + b = 0. A positive 3*x^2 + a is sufficient for a strict nondegenerate local minimum; a zero value requires higher-order or local sign analysis.
+  Three distinct stationary points exist when 4*a^3 + 27*b^2 < 0;
+  the two outer points are minima. Folds satisfy 4*a^3 + 27*b^2 = 0
+  with a < 0. Do not infer a real transition threshold without data and a
+  fitted model. These equations describe a normalized illustrative model.
+- Bartini LT: the dimensional convention is exploratory, not an SI physical
+  law. For quantities expressed as L^r T^s, a diagonal has r+s constant;
+  multiply proposed resource dimensions only as a heuristic and intersect
+  the resulting diagonal with the selected spatial or temporal trend. Common
+  assignments include length L, area L^2, volume L^3, velocity L T^-1,
+  volumetric flow L^3 T^-1, force L^4 T^-4, pressure L^2 T^-4 and
+  energy L^5 T^-4 in this convention. Derive the actual governing equations
+  in standard units and validate them independently. No numerical threshold,
+  optimization result, or physical feasibility follows from this heuristic alone.
 
 ## Response format
 
