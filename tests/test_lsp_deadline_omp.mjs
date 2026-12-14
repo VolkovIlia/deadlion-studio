@@ -42,6 +42,6 @@ test("observation snapshots skip fan-out and discard late bindings", async () =>
   assert.equal(await diagnosticSnapshotAttempt("/tree", undefined, () => { calls++; return "wrong"; }), undefined);
   assert.equal(calls, 1);
   finish("old snapshot");
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(await diagnosticSnapshotAttempt("/tree", undefined, () => "fresh"), "fresh");
 });
